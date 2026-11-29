@@ -1,3 +1,4 @@
+import RecordFdb.Types
 /-!
 # record-fdb — M0 key / encoding model (spec)
 
@@ -6,10 +7,7 @@ injectivity, and no-NULL (absence is a missing tuple, never a sentinel). Expande
 milestones; CI's `spec` job builds this.
 -/
 
-namespace RecordFdb
-
-/-- Order-preserving byte encoding of one attribute (a tuple-layer element). -/
-abbrev Bytes := List UInt8
+namespace RecordFdb.Record
 
 /-- A stored record value: the catalog version it was written under, then attribute payloads
     positionally — zero metadata within a version (no field names/tags/count). -/
@@ -53,4 +51,4 @@ theorem absent_is_none {α : Type} (k : EntityKey) :
     omission, never by a stored sentinel. -/
 example : lookup [(7, (0 : UInt8))] 7 ≠ (none : Option UInt8) := by decide
 
-end RecordFdb
+end RecordFdb.Record
