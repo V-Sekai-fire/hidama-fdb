@@ -84,15 +84,30 @@ eventual consistency, write batching, per-tenant FDB clusters, forking fdbserver
   org_name=V-Sekai-fire` (bare path; the `pr` permission set does not exist). Push via **plain git**,
   NOT the rfds `mix` tooling (it auto-stamps Claude attribution).
 
-## Open risks (from the design/verification passes)
-- **R2:** wiring the long-lived zone host into the simulator's process-spawn path (for failover tests).
-- **U3:** in-sim BUGGIFY determinism of a libriscv *guest* — still to prove (needs the stored-proc
-  layer running under `fdbserver -r simulation`). Controls to enforce: fixed-point only; trap guest
-  F/D opcodes AND reject float/libm symbol imports; pin the AOT toolchain; forbid in-sim compilation.
-- **U5:** Windows/Flow llvm-mingw cross-build — toolchain absent + FDB has no in-tree mingw path
-  (NON-load-bearing; fallback = native-MSVC or ship the Linux binary).
-- **U6:** Nix flake build of the fork + Flow — adapt nixpkgs' FDB 7.3.68 derivation; `nix build` unrun.
-- **400K commits/s** — NOT provable on WSL; measure on a tuned multi-proxy FDB cluster on real Linux.
+## Open risks (updated 2026-11-29 for the resolved architecture; see `docs/hidama-design.md`)
+
+Closed by the spikes / architecture: R1 (dissolved by 5010 — ECALL is a Flow `wait()`), R3 (decided,
+5006), the integer/float/interp≡JIT parts of U3 (5004/5009/5010). Dirty-guest determinism is a
+non-goal by design (their output is committed data, reloaded not replayed).
+
+Still open, each **needs a spike**:
+- **R-INT-STORAGE (load-bearing):** the Flow RISC-V interpreter's ECALL must drive a real FDB
+  `Storage` op — `get`/`set`/`commit` against the ambient transaction — and resume with the result,
+  deterministically under sim. 5010 proved the interpreter + a *trivial* ECALL (`delay(0)`), not a
+  real storage host-call. This is the actual authoritative-zone mechanism. → `spike/5011-*`.
+- **R-INT-DEPTH:** interpreter completeness + perf — full RV64 (M/A, loads/stores against a memory
+  arena), an ELF loader, and instructions/sec on a real compiled guest. An interpreter is slow; the
+  open question is whether it ticks a real zone fast enough or needs the JIT even server-side.
+- **R2:** register a zone host as a *true simulated process* so `MachineAttrition` kills the
+  lease-holder mid-tick (5008 proved the lease/fence logic with competing actors, not process-kill).
+- **R-CONSTRAINT:** constraint-authoritative — validate a write via ownership/authority REBAC
+  (RFD 2200) + relational invariants *inside* the strict-serializable commit (the store is the
+  referee). Unproven for real game rules, and for its cost at 400K/s.
+- **U5:** Windows/Flow llvm-mingw cross-build — the toolchain is now in nix (installed); author a
+  `CMAKE_SYSTEM_NAME=Windows` toolchain file, gate MSVC flags behind `MSVC` not `WIN32`.
+- **U6:** Nix flake build of the fork + Flow — adapt nixpkgs' FDB derivation; `nix build` unrun.
+- **400K commits/s** — NOT spikeable on this desk; measure on a tuned multi-proxy FDB cluster on
+  real Linux. Measure-later, not a blocker.
 
 ## Next steps
 1. Build the **Lean→`.actor.cpp` emitter** (handle-based AST + the await/retry/choose sugar + the
