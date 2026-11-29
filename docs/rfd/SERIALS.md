@@ -18,6 +18,10 @@ renumber it.
 | 5004 | [`spike/5004-float-determinism/`](../../spike/5004-float-determinism/README.md) — U3: float vs fixed-point determinism | 2026-11-29 |
 | 5005 | [`5005-quic-in-flow.md`](5005-quic-in-flow.md) — U4: QUIC/HTTP-3 in Flow, or external (decided: external) | 2026-11-29 |
 | 5006 | [`5006-transport-in-sim.md`](5006-transport-in-sim.md) — R3: transport in the simulation (decided: in-sim request streams) | 2026-11-29 |
+| 5007 | [`spike/5007-insim-determinism/`](../../spike/5007-insim-determinism/README.md) — in-sim BUGGIFY determinism of HidamaWorkload | 2026-11-29 |
+| 5008 | [`spike/5008-zone-failover/`](../../spike/5008-zone-failover/README.md) — R2: zone-authority lease, fencing, failover (pure Flow) | 2026-11-29 |
+| 5009 | [`spike/5009-zone-float-determinism/`](../../spike/5009-zone-float-determinism/README.md) — hardware-float guest interp≡JIT determinism | 2026-11-29 |
+| 5010 | [`spike/5010-flowrv/`](../../spike/5010-flowrv/README.md) — a RISC-V (RV64I) interpreter as a Flow ACTOR | 2026-11-29 |
 
 ## Retired
 

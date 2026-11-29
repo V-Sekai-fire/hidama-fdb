@@ -130,3 +130,49 @@ Not runnable spikes; recorded as findings in `docs/rfd/5005-quic-in-flow.md` and
 
 Both reopen only if a failure mode lives in the transport↔failover interaction (e.g. a request
 retried over a migrated QUIC connection double-applying across a lease hand-off).
+
+---
+
+## 2026-11-29 — RFD66606-5007 — in-sim BUGGIFY determinism
+
+HidamaWorkload runs seed-reproducibly under a locally built fdbserver: seed 12345 → Unseed 82409,
+99999 → 44959, each reproduced across two runs, diverging across seeds. Re-establishes the
+simulator-determinism foundation on a local build. See `spike/5007-insim-determinism/` (also carries
+the FDB 7.3 / Fedora-44 build recipe). PASS.
+
+## 2026-11-29 — RFD66606-5008 — R2 zone-authority lease / fencing / failover
+
+`ZoneFailoverWorkload` (pure Flow): competing instances contend a version-fenced ETNF lease and emit
+idempotency-keyed durable events under BUGGIFY. seed 12345 → Unseed 5311, 99999 → 36564, each
+reproduced; **0 assertion failures** — `check()` confirmed no two owners ever share a lease version
+(fencing / single-writer held). In the resolved model the lease is an *authority* REBAC relation
+(RFD 2200). PASS. Follow-on: register the zone host as a true simulated process for MachineAttrition.
+
+## 2026-11-29 — RFD66606-5009 — hardware-float guest determinism under the JIT
+
+Owner asked: if we're careful, is a hardware-float guest deterministic? A double-math zone tick
+(FMA-prone `a*b - c*d`) built rv64gc/lp64d, run under libriscv's interpreter and clang-.so JIT:
+bit-identical (`c1c050524203b421`), interp≡JIT, reproducible. So within one pinned libriscv +
+clang-flags build, hardware float is deterministic — soft-float is the fallback (no runtime shipped
+on the drive). The drive's riscv64 sysroot libgcc is lp64d (hardware), so soft-float linking isn't
+available here. PASS (with the pin-the-toolchain caveat).
+
+## 2026-11-29 — RFD66606-5010 — RISC-V (RV64I) interpreter as a Flow ACTOR
+
+The pivot: write the VM in Flow. `FlowRV.actor.cpp` interprets a register-only RV64I guest; its ECALL
+is a `wait()` in the actor loop (so **R1 dissolves** — guest state is actor state, no native unwind),
+and the whole VM is **Sim2-deterministic by construction** (no pinned-toolchain dance). Result ==
+independent C++ reference (`11139`); seed 12345 → Unseed 32023, 99999 → 85856, reproduced; 0 asserts.
+So hidama's authoritative zone VM can be a Flow interpreter; the libriscv JIT is reserved for the
+client/dirty tier. PASS. Follow-on: full RV64 + ELF loader + memory arena; perf.
+
+## 2026-11-29 — Architecture resolved (this session)
+
+One guest substrate (RISC-V), two hosts: **hidama** runs *authoritative* zones as a Flow RISC-V
+interpreter (5010, deterministic); **clients/personas** run guests on the libriscv JIT in
+godot-sandbox (speed, dirty). Personas (players/NPCs/agents) are clients, not stored procs. The zone
+**relay only routes** (RFD 2493, trustless plain-C). **Ownership vs authority are distinct REBAC
+relations** (RFD 2200), checked in the strict-serializable commit — the referee is the store, not a
+server sim. Erlang-NIF split: well-behaved guests (on-reactor, metered, pinned) vs dirty guests
+(off-reactor, predicted, result-as-durable-event; no determinism needed). Reduce non-sandbox Flow to
+the interpreter + host-call shim + relay. For any engine-level rewrite: Lean4 + shader-slang.
