@@ -23,7 +23,7 @@ Status: **early build (M0)**. FOSS, MIT.
   (libfdb_c) for production, `MemStorage` for tests.
 - **Interfaces:** a C ABI (`librecordfdb`), an HTTP/3 (QUIC) RPC, and an Elixir **Ecto adapter**.
 
-Design: see [`docs/RFD.md`](docs/RFD.md).
+Design: see [`docs/RFD.md`](docs/RFD.md). Numbered RFDs (site 5, 5NNN serials): [`docs/rfd/`](docs/rfd/SERIALS.md).
 
 ## Layout
 
