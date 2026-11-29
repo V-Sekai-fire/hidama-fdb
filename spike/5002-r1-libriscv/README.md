@@ -1,4 +1,4 @@
-# R1 spike — libriscv suspend/resume under JIT
+# RFD66606-5002 — R1: libriscv suspend/resume under the JIT
 
 Proves the **load-bearing assumption** of `docs/design/stored-procs-under-flow-engine.md`
 (risk **R1**, and the determinism controls of **U3**) in isolation, before the stored-proc

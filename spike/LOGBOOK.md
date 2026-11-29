@@ -1,0 +1,78 @@
+# hidama spike logbook
+
+A lab notebook for the de-risking spikes. One entry per experiment: hypothesis, apparatus,
+procedure, raw observation, result, and any correction to the design-of-record. Each spike has a
+globally-unique serial from `docs/rfd/SERIALS.md` (site 5, arc `1.3.6.1.4.1.66606.1.5`); its
+apparatus lives under `spike/<serial>-<slug>/` and is re-runnable.
+
+Append-only. Newest last. Durations ISO 8601.
+
+---
+
+## 2026-11-29 — RFD66606-5002 — R1: libriscv suspend/resume under the JIT
+
+**Hypothesis.** A RISC-V guest can suspend at an `ECALL`, hand control to the host for one
+storage op, and resume at the saved PC with registers + PC + instruction counter preserved —
+under the binary translator (JIT), not only the interpreter. (The load-bearing assumption of
+`docs/design/stored-procs-under-flow-engine.md`.)
+
+**Apparatus.** `spike/5002-r1-libriscv/` — freestanding integer-only RV64 guest over vendored
+libriscv (`~/fire/6-datasource/libriscv`, rev `0d897923`); host harness runs it under interpreter
+and JIT and checks suspend/resume, interpreter≡JIT parity, reproducibility, and sliced metering.
+clang 22 cross-compiles the guest; `ld.lld` links it. `build.sh` is the apparatus.
+
+**Procedure + observations.**
+- First JIT run FAILED one check: `tcc: error: mprotect failed` — libriscv's in-process libtcc JIT
+  is blocked by SELinux W^X on Fedora, and it silently fell back to the interpreter
+  (`is_binary_translation_enabled()` = false).
+- **Correction / fix:** disabled libtcc (`RISCV_LIBTCC=OFF`) and used the emit-C → `clang` → `.so`
+  → `dlopen` backend — which is the backend the design prefers anyway (auditable, reproducible),
+  and loads executable code from a file so SELinux does not block it.
+- Re-run: JIT active confirmed; translator invoked `clang -O2 -shared ...`; guest did **1496**
+  ECALL suspend/resume cycles through translated code; instruction counter monotonic 15 → 21798;
+  final result `32423530`; interpreter ≡ JIT byte-identical host-call stream + final state;
+  reproducible; 256-instruction slicing reproduced the unsliced result.
+
+**Result: PASS.** R1 mechanism holds under the JIT. The emitted C (`evidence/translated.c`,
+`do_syscall`) shows the counter being written back to the heap `Machine` before the host-call and
+control returning on `stop()` — so the mechanism is visible, not just behavioural.
+
+**Still owed (not this spike):** drive suspend/resume from a real Flow `ACTOR` `wait()`; in-sim
+BUGGIFY guest determinism under `fdbserver -r simulation` (the remaining half of U3).
+
+---
+
+## 2026-11-29 — RFD66606-5003 — U2: emitter output through the actor compiler
+
+**Hypothesis.** The stock Flow actor compiler accepts the four emitter-output "sugars"
+(await→`wait`, retry→status loop, choose→`select`, handle-FFI) with no new syntax, and rejects
+malformed output.
+
+**Apparatus.** `spike/5003-emitter-actorcompiler/` — three hand-written representative probes
+(`emit_ok`, `emit_return_in_loop`, `emit_bad`) and `run.sh`, which takes BOTH the fork's compilers
+from the same ref and diffs their output. Needs mono+mcs and python3; no FDB build.
+
+**Procedure + observations.**
+- Built the C# actorcompiler (`flow/actorcompiler/*.cs`) with `mcs`. All four actors in `emit_ok`
+  compiled; `emit_bad` → `error FAC1000: Actor missingReturn fails to return a value`.
+- **Correction to the handoff:** (a) "FAC1000" is real — it is the actor compiler's *universal*
+  error code, not a specific rule; (b) the handoff's "no `return` inside a compound stmt → FAC1000"
+  is wrong: `emit_return_in_loop` (a `return` from inside a `loop`) compiles cleanly (the compiler
+  has explicit `loopDepth` machinery for exactly this). The real invariant the emitter lint should
+  mirror is "every emitted ACTOR returns a value" (and the choose/when and break/continue rules).
+- **Correction to my own first pass (user was right):** the fork `main` was force-updated to
+  `865819b29` and carries a **Python** port, `flow/actorcompiler_py` (invoked
+  `python3 -m flow.actorcompiler_py in out`); my worktree was on an older branch
+  (`hidama-sim-spike`, `f61eaebf6`) that predates it. The port is a hand-written tokenizer/parser
+  (`BracketParser`/`AngleBracketParser`/`ActorParser`) — **no libclang**.
+- Ran both compilers from `v-sekai-fire/main` over the probes. After normalizing the output path
+  that `#line N "path"` legitimately embeds, C# and Python output is **byte-identical** on both
+  good probes; both reject `emit_bad` with `FAC1000` (Python appends `(line 12)` to the message — a
+  diagnostic-format delta the port's `parity.sh` would flag on stderr).
+
+**Result: PASS.** The emitter sugars survive the actor compiler, and the Python port is at
+content-parity with the C# compiler. `flow/actorcompiler_py/parity.sh` is the CI oracle.
+
+**Open:** the design-of-record (`docs/hidama-design.md` l.367 "the actorcompiler is C#";
+`HANDOFF.md`) predates the Python port and needs updating; `clang -fsyntax-only` of the generated
+`.g.cpp` against the fork's flow headers not yet run here (needs the fdbclient/flow include tree).
