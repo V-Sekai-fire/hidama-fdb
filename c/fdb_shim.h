@@ -39,6 +39,21 @@ fs_err fs_clear(fs_txn *txn, const uint8_t *key, int klen);
 /* atomic_add: server-side conflict-free mutation (hot aggregates). */
 fs_err fs_atomic_add(fs_txn *txn, const uint8_t *key, int klen, const uint8_t *delta, int dlen);
 
+/*
+ * get_range over the half-open key interval [begin, end). The resulting key/value
+ * array is borrowed (owned by the txn's pending future) and stays valid until the
+ * next op / commit on this txn; read it out immediately via fs_range_kv. out_more
+ * is 1 when FDB truncated the batch (5 s / 10 MB envelope) — the caller must then
+ * resume from the last key. No snapshot read, no GRV cache (strict serializability).
+ */
+fs_err fs_get_range(fs_txn *txn, const uint8_t *begin, int blen,
+                    const uint8_t *end, int elen, int limit,
+                    int *out_count, int *out_more);
+
+/* Index accessor into the last fs_get_range result; keeps FDBKeyValue out of this ABI. */
+void fs_range_kv(fs_txn *txn, int i, const uint8_t **key, int *klen,
+                 const uint8_t **val, int *vlen);
+
 #ifdef __cplusplus
 }
 #endif
