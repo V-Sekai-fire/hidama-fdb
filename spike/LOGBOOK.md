@@ -76,3 +76,15 @@ content-parity with the C# compiler. `flow/actorcompiler_py/parity.sh` is the CI
 **Open:** the design-of-record (`docs/hidama-design.md` l.367 "the actorcompiler is C#";
 `HANDOFF.md`) predates the Python port and needs updating; `clang -fsyntax-only` of the generated
 `.g.cpp` against the fork's flow headers not yet run here (needs the fdbclient/flow include tree).
+
+---
+
+## 2026-11-29 — Decisions
+
+- **libclang is a non-goal** (owner), for code generation and for binding extraction. The emitter
+  emits text from the typed Lean AST; the actor compiler and the host-call catalog are hand-written.
+  libclang cannot parse `ACTOR`/`wait`/`choose` syntax regardless. Recorded in
+  `docs/hidama-design.md` Non-goals and `HANDOFF.md`. The proposed RFD66606-5005 libclang host-call
+  binding extractor is dropped before allocation.
+- **Actor compiler = the fork's Python port** `flow/actorcompiler_py` (U2 / 5003): build needs no C#
+  toolchain; the C# compiler stays only as the `parity.sh` oracle.

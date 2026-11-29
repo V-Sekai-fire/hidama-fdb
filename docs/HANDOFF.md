@@ -19,11 +19,15 @@ eventual consistency, write batching, per-tenant FDB clusters, forking fdbserver
 - **FDB client/source = the fork `V-Sekai-fire/datasource-foundationdb`** (Windows fixes), NOT
   upstream. Checkout: `/mnt/fire/1-transport/meshing-pen/6-datasource/foundationdb` (FDB 7.3.82);
   binaries `~/fdb-fork`.
-- **Authoring = emitter-first:** a Lean handle-based AST that emits Flow `.actor.cpp` (actorcompiler
-  + gcc finish). NO new AST node kinds — Flow-awareness is **emitter sugar + a hand-written host-call
-  shim** (C++/fdbclient): await→`wait()`+`ACTOR`; retry→a `CommitResult` status-code `while` loop
-  (shim turns Flow `Error`→code, no exceptions); choose→a `select(futures)→(index,value)` host-call;
-  pointers/structs/strings/FFI = handles. Lean stays authoring + verification.
+- **Authoring = emitter-first:** a Lean handle-based AST that emits Flow `.actor.cpp` (actor compiler
+  + gcc finish). The actor compiler is now the fork's **Python** port `flow/actorcompiler_py` (byte-
+  parity with the C# one, `parity.sh` is the oracle; proven by the U2 spike RFD66606-5003) — the
+  build needs **no C# toolchain**. NO new AST node kinds — Flow-awareness is **emitter sugar + a
+  hand-written host-call shim** (C++/fdbclient): await→`wait()`+`ACTOR`; retry→a `CommitResult`
+  status-code `while` loop (shim turns Flow `Error`→code, no exceptions); choose→a
+  `select(futures)→(index,value)` host-call; pointers/structs/strings/FFI = handles. **libclang is a
+  non-goal** (codegen and bindings): the emitter emits text and the catalog is hand-written. Lean
+  stays authoring + verification.
 - **Stored procedures = vendored libriscv C++** (reversed the old "port libriscv to Lean" — the
   C++/Flow engine removes the language crossing). A step-metered **re-entrant VM driven by a Flow
   ACTOR** (async host-call = stop-at-`ECALL` → `wait()` → write-back → re-enter; fibers rejected);
