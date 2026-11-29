@@ -1,0 +1,250 @@
+name: ci-flow
+
+# Builds the FoundationDB fork + Flow (C++) toolchain on GitHub-hosted runners and fans out a
+# BUGGIFY simulation matrix. The point is to keep heavy builds OFF the local desk and on the org's
+# 20-job hosted allotment. The hidama engine will become an FDB Flow layer run under FDB's
+# deterministic simulator; until that code exists this workflow (a) proves the fork + Flow builds
+# reproducibly on a clean runner and (b) establishes the seed-matrix simulation pipeline that a
+# future HidamaWorkload test file slots straight into.
+#
+# Runner allotment: V-Sekai-fire is a GitHub *Free* org, so the 20 "runners" are GitHub-HOSTED
+# standard Linux runners (ubuntu-latest, 2 vCPU / ~7 GB) with a cap of 20 concurrent jobs. There are
+# no self-hosted runners registered. A full FDB build on a 2-core runner is ~1.5-2 h wall-clock, so
+# the fork is built ONCE (cached + uploaded as an artifact) and the matrix only runs simulations.
+# hidama-fdb is a public repo, so GitHub-hosted Actions minutes are free (unmetered) here.
+#
+# Cross-repo checkout: the FDB fork (V-Sekai-fire/datasource-foundationdb) is PUBLIC, so it is
+# checked out with the workflow's own ${{ github.token }} (public read needs no extra grant). If the
+# fork is ever made private, create a repo secret FDB_FORK_TOKEN (a PAT or fine-grained token with
+# contents:read on datasource-foundationdb) and set `token: ${{ secrets.FDB_FORK_TOKEN }}` on the
+# fork-checkout step below.
+#
+# Nix: the direct cmake + mono recipe here is the proven one. A Nix-flake build of the fork is a
+# still-open feasibility question (see flake.nix / the Lean-spec ci.yml) and is a deferred follow-up,
+# NOT used by this workflow.
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/ci-flow.yml'
+  workflow_dispatch:
+    inputs:
+      fdb_ref:
+        description: 'datasource-foundationdb ref (branch/tag/sha) to build'
+        default: 'main'
+        type: string
+      sim_seeds:
+        description: 'Space-separated simulation seeds (first run kept modest; scales to 20)'
+        default: '1001 1002 1003 1004 1005 1006 1007 1008'
+        type: string
+      sim_test:
+        description: 'Simulation test file inside the fork (a future HidamaWorkload.toml slots here)'
+        default: 'tests/fast/CycleTest.toml'
+        type: string
+
+# One run per ref; a newer push/dispatch cancels an in-flight run so we do not waste the allotment.
+concurrency:
+  group: ci-flow-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  FDB_FORK_REPO: V-Sekai-fire/datasource-foundationdb
+
+jobs:
+  # ---------------------------------------------------------------------------------------------
+  # build-fdb-flow: one 2-core runner builds Flow + fdbserver with the proven direct recipe
+  # (cmake + ninja + gcc-13/C++20; the actorcompiler is C# so mono-devel is required; boost builds
+  # from source automatically; jemalloc off; TLS/RocksDB/AWS off). Result is cached on the fork
+  # commit and uploaded so the matrix never rebuilds.
+  # ---------------------------------------------------------------------------------------------
+  build-fdb-flow:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    outputs:
+      fdb_sha: ${{ steps.resolve.outputs.sha }}
+    steps:
+      - name: Resolve fork commit
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FDB_REF: ${{ github.event.inputs.fdb_ref || 'main' }}
+        run: |
+          set -euo pipefail
+          sha=$(gh api "repos/${FDB_FORK_REPO}/commits/${FDB_REF}" -q '.sha')
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Building $FDB_FORK_REPO @ $sha"
+
+      # Cache the built fdbserver + the chosen tests, keyed on the fork commit and this recipe file.
+      # A hit lets us skip the (slow) toolchain install + compile entirely.
+      - name: Restore built fdbserver
+        id: cache-bin
+        uses: actions/cache@v4
+        with:
+          path: out
+          key: fdbserver-${{ runner.os }}-${{ steps.resolve.outputs.sha }}-${{ hashFiles('.github/workflows/ci-flow.yml') }}
+
+      - name: Check out the FDB fork
+        if: steps.cache-bin.outputs.cache-hit != 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: V-Sekai-fire/datasource-foundationdb
+          ref: ${{ steps.resolve.outputs.sha }}
+          # Public repo: the workflow token is enough. For a private fork, swap in a
+          # secrets.FDB_FORK_TOKEN with contents:read (see header comment).
+          token: ${{ github.token }}
+          path: fdb-src
+          fetch-depth: 1
+
+      - name: Install build toolchain
+        if: steps.cache-bin.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          # gcc-13/g++-13 (default on ubuntu-24.04) for C++20; mono-devel for the C# actorcompiler;
+          # the rest are what FDB's cmake/superbuild + boost-from-source need.
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build gcc-13 g++-13 mono-devel \
+            libssl-dev python3 m4 curl zip unzip tar pkg-config ccache
+          gcc-13 --version | head -1
+          mono --version | head -1
+
+      - name: Cache ccache
+        if: steps.cache-bin.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: ccache-${{ runner.os }}-${{ steps.resolve.outputs.sha }}
+          restore-keys: |
+            ccache-${{ runner.os }}-
+
+      - name: Configure (direct cmake + mono recipe)
+        if: steps.cache-bin.outputs.cache-hit != 'true'
+        env:
+          CC: gcc-13
+          CXX: g++-13
+          CCACHE_DIR: /home/runner/.ccache
+        run: |
+          set -euo pipefail
+          # -DUSE_JEMALLOC=OFF is load-bearing (per the local spike). TLS/RocksDB/AWS and the
+          # language bindings are turned off to cut build time; unknown -D vars are harmless (cmake
+          # just reports them unused across FDB point releases).
+          cmake -S fdb-src -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=gcc-13 \
+            -DCMAKE_CXX_COMPILER=g++-13 \
+            -DUSE_JEMALLOC=OFF \
+            -DUSE_CCACHE=ON \
+            -DWITH_TLS=OFF \
+            -DWITH_ROCKSDB=OFF \
+            -DWITH_ROCKSDB_EXPERIMENTAL=OFF \
+            -DWITH_AWS_BACKUP=OFF \
+            -DWITH_DOCUMENTATION=OFF \
+            -DBUILD_JAVA_BINDING=OFF \
+            -DBUILD_PYTHON_BINDING=OFF \
+            -DBUILD_GO_BINDING=OFF \
+            -DBUILD_RUBY_BINDING=OFF \
+            -DBUILD_C_BINDING=OFF
+
+      - name: Build Flow, then fdbserver
+        if: steps.cache-bin.outputs.cache-hit != 'true'
+        env:
+          CCACHE_DIR: /home/runner/.ccache
+        run: |
+          set -euo pipefail
+          # Flow first (proves the actorcompiler/mono + C++20 layer), then the simulator binary.
+          ninja -C build flow
+          ninja -C build fdbserver
+
+      - name: Stage artifact (binary + sim tests)
+        if: steps.cache-bin.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p out/tests
+          # fdbserver lands under build/bin on 7.3; fall back to a search if the layout shifts.
+          bin=$(find build -type f -name fdbserver -perm -u+x | head -1)
+          test -n "$bin"
+          cp "$bin" out/fdbserver
+          # Bundle the fast sim tests so matrix jobs need only the artifact (no fork re-checkout).
+          cp -r fdb-src/tests/fast out/tests/fast
+          out/fdbserver --version | head -2 || true
+
+      - name: Upload fdbserver artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fdbserver
+          path: out
+          retention-days: 3
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------------------------------------
+  # sim-matrix: fan the deterministic simulator out across seeds, one seed per hosted runner. The
+  # matrix is generated from the sim_seeds input so the same workflow runs a modest 8-seed proof now
+  # and scales to the full 20-job allotment by passing up to 20 seeds. A future HidamaWorkload.toml
+  # slots in by bundling it into the build artifact and pointing sim_test at it (or adding a `test`
+  # matrix dimension).
+  # ---------------------------------------------------------------------------------------------
+  seeds:
+    needs: build-fdb-flow
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.gen.outputs.matrix }}
+    steps:
+      - name: Build seed matrix
+        id: gen
+        env:
+          SEEDS: ${{ github.event.inputs.sim_seeds || '1001 1002 1003 1004 1005 1006 1007 1008' }}
+        run: |
+          set -euo pipefail
+          json=$(printf '%s\n' $SEEDS | jq -R . | jq -s -c .)
+          echo "matrix=$json" >> "$GITHUB_OUTPUT"
+          echo "seeds: $json"
+
+  sim-matrix:
+    needs: [build-fdb-flow, seeds]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false            # one bad seed must not hide the others
+      max-parallel: 20            # exploit the full hosted allotment
+      matrix:
+        seed: ${{ fromJson(needs.seeds.outputs.matrix) }}
+    env:
+      SIM_TEST: ${{ github.event.inputs.sim_test || 'tests/fast/CycleTest.toml' }}
+    steps:
+      - name: Download fdbserver artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: fdbserver
+          path: out
+
+      - name: Run BUGGIFY simulation (seed ${{ matrix.seed }})
+        run: |
+          set -euo pipefail
+          chmod +x out/fdbserver
+          # The bundled tests live at out/tests/fast/...; SIM_TEST is given relative to the fork
+          # root (tests/fast/CycleTest.toml) so it maps onto out/tests/fast/CycleTest.toml.
+          test_rel="${SIM_TEST#tests/}"
+          test_path="out/tests/${test_rel}"
+          test -f "$test_path" || { echo "::error::sim test not found: $test_path"; exit 1; }
+          mkdir -p sim-logs
+          echo "fdbserver -r simulation -s ${{ matrix.seed }} -b on -f $test_path"
+          # -b on = BUGGIFY. The simulator exits non-zero on a failed test; we also fail if any
+          # trace event is logged at Severity=40 (error).
+          out/fdbserver -r simulation -s ${{ matrix.seed }} -b on \
+            -f "$test_path" -L sim-logs
+          if grep -rl 'Severity="40"' sim-logs >/dev/null 2>&1; then
+            echo "::error::Severity 40 events in trace for seed ${{ matrix.seed }}"
+            exit 1
+          fi
+
+      - name: Upload sim traces on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sim-traces-seed-${{ matrix.seed }}
+          path: sim-logs
+          retention-days: 3
+          if-no-files-found: ignore
