@@ -73,13 +73,19 @@ eventual consistency, write batching, per-tenant FDB clusters, forking fdbserver
   NOT the rfds `mix` tooling (it auto-stamps Claude attribution).
 
 ## Open risks (from the design/verification passes)
-- **R1 (load-bearing):** libriscv VM suspend/resume at `ECALL` **under JIT** — API conclusive (godot
-  ships it), not yet run end-to-end. Prove with a standalone libriscv write-back run.
+- **R1 (load-bearing):** libriscv VM suspend/resume at `ECALL` **under JIT** — **PROVEN in isolation**
+  (2026-11-29), `spike/r1-libriscv/` on branch `spike/r1-libriscv-suspend-resume`. A freestanding
+  integer-only RV64 guest over vendored libriscv (emit-C→clang→`.so`→`dlopen` backend; libtcc off —
+  its in-process JIT is SELinux-W^X-blocked) did 1496 ECALL suspend/resume cycles through translated
+  code with PC/registers/instruction-counter preserved, and interpreter ≡ JIT host-call stream + final
+  state. Remaining before building on it: drive suspend/resume from a real Flow `ACTOR` `wait()`, and
+  prove in-sim BUGGIFY guest determinism under `fdbserver -r simulation`.
 - **R2:** wiring the long-lived zone host into the simulator's process-spawn path (for failover tests).
 - **R3:** external-transport-in-sim — resolved: keep QUIC external.
-- **U3:** JIT determinism — integer/fixed-point is bit-deterministic; **trap guest F/D opcodes**, pin
-  the AOT toolchain, forbid in-sim compilation; the in-sim BUGGIFY determinism of a *guest* is still
-  to prove.
+- **U3:** JIT determinism — integer/fixed-point is bit-deterministic (corroborated by the R1 spike:
+  interpreter ≡ JIT, reproducible across runs, deterministic instruction-count slicing); **trap guest
+  F/D opcodes**, pin the AOT toolchain, forbid in-sim compilation; the in-sim BUGGIFY determinism of a
+  *guest* is still to prove.
 - **U5:** Windows/Flow llvm-mingw cross-build — toolchain absent + FDB has no in-tree mingw path
   (NON-load-bearing; fallback = native-MSVC or ship the Linux binary).
 - **U6:** Nix flake build of the fork + Flow — adapt nixpkgs' FDB 7.3.68 derivation; `nix build` unrun.
@@ -90,8 +96,9 @@ eventual consistency, write batching, per-tenant FDB clusters, forking fdbserver
    host-call shim) + a build-time compile-check (emit → actorcompiler → gcc).
 2. Build the **FdbStorage engine** as Flow actors over `fdbclient` NativeAPI, tested as a
    `TestWorkload` under sim (seed-deterministic), reusing the `HidamaWorkload` pattern in `docs/sim/`.
-3. Prove **R1 + U3** with a targeted spike (a JIT'd libriscv guest that suspends/resumes at host-calls
-   and stays deterministic under BUGGIFY) before building the stored-proc layer on it.
+3. **R1 proven in isolation** (`spike/r1-libriscv/`) — the JIT'd libriscv guest suspends/resumes at
+   host-calls, state preserved, interpreter ≡ JIT. Still owed before the stored-proc layer: run that
+   guest from a Flow `ACTOR` and assert **in-sim BUGGIFY** determinism (needs the Flow toolchain, U3).
 4. Then M2 (relational-logic query + ETNF conformance), REBAC, the Ecto adapter, the benchmarks game;
    400K on a real cluster; the Fly crash-fault deploy.
 
