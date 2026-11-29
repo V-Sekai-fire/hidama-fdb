@@ -1,0 +1,27 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# All jobs run under the Nix flake so builds are reproducible (toolchains pinned by flake.lock).
+jobs:
+  spec:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: DeterminateSystems/nix-installer-action@main
+      - uses: DeterminateSystems/magic-nix-cache-action@main
+      - name: Build the Lean spec (theorems)
+        run: nix develop --command bash -lc 'cd spec && lake build'
+
+  # Integration gates (smoke / strong-consistency / ETNF / 400K) run against a real FDB from the
+  # flake on a plain Linux runner; added as the milestones land.
+  flake-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: DeterminateSystems/nix-installer-action@main
+      - name: nix flake check
+        run: nix flake check
