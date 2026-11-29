@@ -22,6 +22,7 @@ renumber it.
 | 5008 | [`spike/5008-zone-failover/`](../../spike/5008-zone-failover/README.md) — R2: zone-authority lease, fencing, failover (pure Flow) | 2026-11-29 |
 | 5009 | [`spike/5009-zone-float-determinism/`](../../spike/5009-zone-float-determinism/README.md) — hardware-float guest interp≡JIT determinism | 2026-11-29 |
 | 5010 | [`spike/5010-flowrv/`](../../spike/5010-flowrv/README.md) — a RISC-V (RV64I) interpreter as a Flow ACTOR | 2026-11-29 |
+| 5011 | [`spike/5011-flowrv-storage/`](../../spike/5011-flowrv-storage/README.md) — the Flow RISC-V interpreter does real FDB storage (get/set/commit via ECALL) | 2026-11-29 |
 
 ## Retired
 
