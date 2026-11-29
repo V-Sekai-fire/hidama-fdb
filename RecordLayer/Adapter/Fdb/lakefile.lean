@@ -76,7 +76,7 @@ extern_lib libfdbadapter pkg := do
 
 @[default_target]
 lean_lib FdbStorage where
-  roots := #[`FdbStorage, `CAbi]
+  roots := #[`FdbStorage, `CAbi, `SplitRecord]
 
 /-
   librecordfdb.so — the embeddable C ABI (`record_layer.h`). We whole-archive the Lean
@@ -122,3 +122,7 @@ lean_exe fdbmanywriter where
 @[default_target]
 lean_exe fdbrange where
   root := `Range
+
+@[default_target]
+lean_exe fdbsplit where
+  root := `Split
