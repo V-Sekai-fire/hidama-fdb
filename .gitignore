@@ -1,6 +1,5 @@
 # Lean
-/spec/.lake/
-/RecordLayer/.lake/
+.lake/
 **/build/
 *.olean
 
