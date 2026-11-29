@@ -18,6 +18,44 @@ This document is the design of record. The RFD register entry RFD66606-2503 in
   (`libhinoko`), the Rust HTTP/3 RPC, and the plan to port libriscv into Lean. A later design pass,
   recorded below, resolves the stored-procedure question and reverses the libriscv-into-Lean plan.
 
+## Resolved architecture (2026-11-29, spikes RFD66606-5002..5010)
+
+A design pass this session, backed by the spikes in `spike/` and the logbook, resolves how guests,
+zones and authority fit together. It supersedes the "game-sim-as-stored-proc runs server-side in a
+vendored libriscv VM" framing below.
+
+- **One guest substrate (RISC-V), two hosts.** Guest logic is a RISC-V ELF (built at double, per
+  the rfds). It runs in one of two hosts: **hidama** runs *authoritative* zone guests as a **RISC-V
+  interpreter written as a Flow `ACTOR`** (RFD66606-5010) — an ECALL is a `wait()`, so the guest
+  suspend/resume that was risk R1 is trivial, and the VM is Sim2-deterministic by construction; and
+  **clients** run guests on the **libriscv JIT in godot-sandbox** for speed.
+- **Personas are clients, not stored procedures.** Players, NPCs and agents run the Godot engine
+  (with their godot-sandbox guests) client-side. hidama does not host them. The heavy/ML guests
+  (SAM2, mujoco, …) are client-side or dirty-tier, never a server stored proc.
+- **Two guest classes, after Erlang's NIFs.** *Well-behaved* guests run on the reactor,
+  instruction-metered, suspend at host-calls, deterministic (the authoritative zone tick). *Dirty*
+  guests run off-reactor (thread pool), non-deterministic, their result committed as an idempotent
+  versionstamped durable event and consumed via prediction + reconciliation (reload-to-cache on
+  recovery, never replay-to-apply) — so they need no determinism guarantee.
+- **The zone relay only routes** (RFD66606-2493): trustless plain C, no engine, holds no key, can
+  drop or delay but cannot forge. It carries frames between owners; it does not simulate or judge.
+- **Ownership and authority are distinct REBAC relations** (RFD66606-2200), not a server role. A
+  write lands iff the writer holds the *authority* relation over the object, checked inside the
+  strict-serializable commit — the **store is the referee** (constraint-authoritative), not a server
+  sim. The zone-authority lease (RFD66606-5008) is an authority relation.
+- **Minimise non-sandbox Flow.** The only new native Flow is the interpreter, the emitter-generated
+  host-call shim, and the relay. Zone logic, ownership/authority policy (REBAC tuples + checks) and
+  personas live under the sandbox or as data in the store.
+- **Determinism, scoped.** hidama's Flow interpreter is deterministic by Sim2 (5010); where a guest
+  runs on the JIT and feeds durable state, pin the toolchain / `-ffp-contract=off` (5009); dirty
+  guests need no determinism (their output is data). Integer/fixed-point is bit-deterministic
+  (5004); soft-float is the deterministic fallback with no runtime constraint (5004).
+- **Engine-level rewrites** (if ever): Lean4 + shader-slang.
+
+The sections below describe the pre-resolution design; read them through this lens — in particular,
+"Stored procedures and the game-sim under Flow" is the authoritative-zone *well-behaved* case, now
+hosted by the Flow RISC-V interpreter rather than vendored libriscv.
+
 ## The relational contract on FoundationDB
 
 The contract is the relational model, not a product. Relations hold sets of tuples under their

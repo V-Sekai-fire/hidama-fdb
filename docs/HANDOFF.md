@@ -4,6 +4,14 @@ Date: 2026-11-29. Status: **architecture decided, Flow feasibility proven, engin
 This doc is the entry point for whoever takes over. (Repo is still named `record-fdb` locally; the
 GitHub repo is `hidama-fdb`.)
 
+**Resolved architecture (2026-11-29):** see `docs/hidama-design.md` → "Resolved architecture" and the
+spikes `spike/5002..5010` + `spike/LOGBOOK.md`. In short: one RISC-V guest substrate, two hosts —
+hidama runs *authoritative* zones as a **Flow RISC-V interpreter** (5010, which dissolves R1 and is
+Sim2-deterministic), clients/personas run guests on the **libriscv JIT** in godot-sandbox; the zone
+**relay only routes** (RFD 2493); **ownership vs authority are REBAC relations** checked in the
+commit (RFD 2200), so the store is the referee; dirty/heavy guests run off-reactor and reconcile via
+prediction. Engine-level rewrites, if ever: Lean4 + shader-slang.
+
 ## What hidama is
 A strong-consistency relational-logic store on FoundationDB for OLTP MMORPG — the Apple FDB Record
 Layer *pattern* reimplemented, not the product. Name: hidama (火玉, "fireball"). Contract = the
@@ -77,19 +85,10 @@ eventual consistency, write batching, per-tenant FDB clusters, forking fdbserver
   NOT the rfds `mix` tooling (it auto-stamps Claude attribution).
 
 ## Open risks (from the design/verification passes)
-- **R1 (load-bearing):** libriscv VM suspend/resume at `ECALL` **under JIT** — **PROVEN in isolation**
-  (2026-11-29), `spike/r1-libriscv/` on branch `spike/r1-libriscv-suspend-resume`. A freestanding
-  integer-only RV64 guest over vendored libriscv (emit-C→clang→`.so`→`dlopen` backend; libtcc off —
-  its in-process JIT is SELinux-W^X-blocked) did 1496 ECALL suspend/resume cycles through translated
-  code with PC/registers/instruction-counter preserved, and interpreter ≡ JIT host-call stream + final
-  state. Remaining before building on it: drive suspend/resume from a real Flow `ACTOR` `wait()`, and
-  prove in-sim BUGGIFY guest determinism under `fdbserver -r simulation`.
 - **R2:** wiring the long-lived zone host into the simulator's process-spawn path (for failover tests).
-- **R3:** external-transport-in-sim — resolved: keep QUIC external.
-- **U3:** JIT determinism — integer/fixed-point is bit-deterministic (corroborated by the R1 spike:
-  interpreter ≡ JIT, reproducible across runs, deterministic instruction-count slicing); **trap guest
-  F/D opcodes**, pin the AOT toolchain, forbid in-sim compilation; the in-sim BUGGIFY determinism of a
-  *guest* is still to prove.
+- **U3:** in-sim BUGGIFY determinism of a libriscv *guest* — still to prove (needs the stored-proc
+  layer running under `fdbserver -r simulation`). Controls to enforce: fixed-point only; trap guest
+  F/D opcodes AND reject float/libm symbol imports; pin the AOT toolchain; forbid in-sim compilation.
 - **U5:** Windows/Flow llvm-mingw cross-build — toolchain absent + FDB has no in-tree mingw path
   (NON-load-bearing; fallback = native-MSVC or ship the Linux binary).
 - **U6:** Nix flake build of the fork + Flow — adapt nixpkgs' FDB 7.3.68 derivation; `nix build` unrun.
@@ -100,10 +99,7 @@ eventual consistency, write batching, per-tenant FDB clusters, forking fdbserver
    host-call shim) + a build-time compile-check (emit → actorcompiler → gcc).
 2. Build the **FdbStorage engine** as Flow actors over `fdbclient` NativeAPI, tested as a
    `TestWorkload` under sim (seed-deterministic), reusing the `HidamaWorkload` pattern in `docs/sim/`.
-3. **R1 proven in isolation** (`spike/r1-libriscv/`) — the JIT'd libriscv guest suspends/resumes at
-   host-calls, state preserved, interpreter ≡ JIT. Still owed before the stored-proc layer: run that
-   guest from a Flow `ACTOR` and assert **in-sim BUGGIFY** determinism (needs the Flow toolchain, U3).
-4. Then M2 (relational-logic query + ETNF conformance), REBAC, the Ecto adapter, the benchmarks game;
+3. Then M2 (relational-logic query + ETNF conformance), REBAC, the Ecto adapter, the benchmarks game;
    400K on a real cluster; the Fly crash-fault deploy.
 
 ## Conventions
