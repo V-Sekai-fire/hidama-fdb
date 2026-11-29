@@ -88,3 +88,28 @@ content-parity with the C# compiler. `flow/actorcompiler_py/parity.sh` is the CI
   binding extractor is dropped before allocation.
 - **Actor compiler = the fork's Python port** `flow/actorcompiler_py` (U2 / 5003): build needs no C#
   toolchain; the C# compiler stays only as the `parity.sh` oracle.
+
+---
+
+## 2026-11-29 — RFD66606-5004 — U3: float vs fixed-point determinism
+
+**Hypothesis.** Float guest logic is non-deterministic across toolchain/flag changes; fixed-point
+is immune; and float use is detectable for a lint.
+
+**Apparatus.** `spike/5004-float-determinism/` — `dot.c` compiled twice differing only in FP flags;
+plus RV64 float/integer/soft-float guests inspected with `llvm-objdump`/`llvm-nm`.
+
+**Observations.**
+- Float dot diverged: `-ffp-contract=off` → `bits=40c388000000287a`; `-ffast-math` →
+  `bits=40c3880000000287`. Fixed-point dot identical (`9758354334600`) across both.
+- Hardware-float guest: 3 F/D opcodes; integer guest: 0 → opcode lint has a clean signal.
+- **Soft-float question (owner):** "if the JIT uses standard-library soft-floats, will it work?"
+  Yes — a soft-float guest is integer-only (0 F/D opcodes, imports `__adddf3 __muldf3 __fixdfsi`),
+  so it inherits 5002's interpreter≡JIT bit-reproducibility; it is deterministic. BUT the opcode
+  lint misses it (0 F/D opcodes) — the design's **float/libm symbol-import lint** is the control
+  that catches it. Both controls are needed.
+
+**Result: PASS.** The determinism controls are justified (float diverges, fixed-point doesn't) and
+enforceable (opcodes for hardware float, symbol imports for soft-float).
+
+**Still owed:** running a guest under `fdbserver -r simulation` with BUGGIFY (U3's in-sim half).

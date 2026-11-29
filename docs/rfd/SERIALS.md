@@ -15,6 +15,7 @@ renumber it.
 | 5001 | [`5001-fdbstorage-ffi-shim.md`](5001-fdbstorage-ffi-shim.md) | 2026-11-29 |
 | 5002 | [`spike/5002-r1-libriscv/`](../../spike/5002-r1-libriscv/README.md) — R1: libriscv suspend/resume under the JIT | 2026-11-29 |
 | 5003 | [`spike/5003-emitter-actorcompiler/`](../../spike/5003-emitter-actorcompiler/README.md) — U2: emitter output through the actor compiler | 2026-11-29 |
+| 5004 | [`spike/5004-float-determinism/`](../../spike/5004-float-determinism/README.md) — U3: float vs fixed-point determinism | 2026-11-29 |
 
 ## Retired
 
