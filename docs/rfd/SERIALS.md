@@ -13,6 +13,11 @@ renumber it.
 | Serial | Document | Registered |
 | --- | --- | --- |
 | 5001 | [`5001-fdbstorage-ffi-shim.md`](5001-fdbstorage-ffi-shim.md) | 2026-11-29 |
+| 5002 | [`spike/5002-r1-libriscv/`](../../spike/5002-r1-libriscv/README.md) — R1: libriscv suspend/resume under the JIT | 2026-11-29 |
+| 5003 | [`spike/5003-emitter-actorcompiler/`](../../spike/5003-emitter-actorcompiler/README.md) — U2: emitter output through the actor compiler | 2026-11-29 |
+| 5004 | [`spike/5004-float-determinism/`](../../spike/5004-float-determinism/README.md) — U3: float vs fixed-point determinism | 2026-11-29 |
+| 5005 | [`5005-quic-in-flow.md`](5005-quic-in-flow.md) — U4: QUIC/HTTP-3 in Flow, or external (decided: external) | 2026-11-29 |
+| 5006 | [`5006-transport-in-sim.md`](5006-transport-in-sim.md) — R3: transport in the simulation (decided: in-sim request streams) | 2026-11-29 |
 
 ## Retired
 

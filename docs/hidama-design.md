@@ -353,6 +353,9 @@ burst, sustained persistence and the reaction spike.
   fork forfeits its upgrades and reliability. The sanctioned server-side compute is the atomic
   mutation.
 - OLAP and scan-heavy workloads: the storage is specialized for the small hot working set of OLTP.
+- libclang: not used, for code generation or for binding extraction. The emitter emits text from the
+  typed Lean AST, and the actor compiler and host-call catalog are hand-written; libclang cannot
+  parse the `ACTOR`/`wait`/`choose` syntax anyway.
 
 ## Open questions and residual risks
 
@@ -363,8 +366,10 @@ Open design questions:
   is dropped. The failover workload is driven through in-sim Flow request streams, and the external
   QUIC path is tested separately through the Fly.io crash-fault deploy.
 - Windows cross-build: a Flow layer cross-built through llvm-mingw is not yet proven.
-- The Nix flake needs rework to build FoundationDB and Flow from the fork together with mono,
-  because the actorcompiler is C#.
+- The Nix flake needs rework to build FoundationDB and Flow from the fork. The fork now carries a
+  Python port of the actor compiler, `flow/actorcompiler_py`, at byte-parity with the C# compiler
+  (its `parity.sh` is the oracle; confirmed by RFD66606-5003), so the build no longer needs mono or
+  a C# toolchain and the flake targets `python3` instead.
 
 Residual risks on the stored-procedure VM, to verify before the flagship milestone:
 
