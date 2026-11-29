@@ -176,3 +176,16 @@ relations** (RFD 2200), checked in the strict-serializable commit — the refere
 server sim. Erlang-NIF split: well-behaved guests (on-reactor, metered, pinned) vs dirty guests
 (off-reactor, predicted, result-as-durable-event; no determinism needed). Reduce non-sandbox Flow to
 the interpreter + host-call shim + relay. For any engine-level rewrite: Lean4 + shader-slang.
+
+---
+
+## 2026-11-29 — RFD66606-5011 — Flow RISC-V interpreter does real FDB storage
+
+Closes R-INT-STORAGE (the top open risk of the resolved architecture). `FlowRVStore.actor.cpp`
+extends the 5010 interpreter so the guest's ECALLs drive the Storage contract against the ambient
+FDB transaction: op 20 set (sync), op 21 commit (`wait(tr.commit())`), op 22 get (`wait(tr.get)` →
+write-back). A register-only guest sets 16 keys (i → 3i+1), commits, reads them back and sums.
+seed 12345 → Unseed 41220, 99999 → 50950, each reproduced; Report=Expect=376, Present=16 (keys
+actually committed to the simulated FDB), 0 asserts. So the authoritative-zone storage host-call
+path works end to end under the simulator: ECALL = wait() on a real FDB future, deterministic.
+Follow-on: range/atomic ops, the 5008 lease as the authority guard on commit, full RV64 + ELF.
