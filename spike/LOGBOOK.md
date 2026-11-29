@@ -113,3 +113,20 @@ plus RV64 float/integer/soft-float guests inspected with `llvm-objdump`/`llvm-nm
 enforceable (opcodes for hardware float, symbol imports for soft-float).
 
 **Still owed:** running a guest under `fdbserver -r simulation` with BUGGIFY (U3's in-sim half).
+
+---
+
+## 2026-11-29 — RFD66606-5005 / 5006 — U4 & R3: transport decisions
+
+Not runnable spikes; recorded as findings in `docs/rfd/5005-quic-in-flow.md` and
+`docs/rfd/5006-transport-in-sim.md`.
+
+- **U4 (5005):** keep QUIC/HTTP-3 external (C `ngtcp2`+`nghttp3` at a stateless gateway). Flow's
+  simulator has deterministic UDP but no QUIC lib and stubbed in-sim TLS; bringing QUIC under Sim2
+  buys no coverage of hidama's own logic. In-sim RPC stays on Flow TCP `IConnection`.
+- **R3 (5006):** the failover workload is driven by in-sim Flow request streams, so lease hand-off,
+  fencing and durable-event idempotency are inside Sim2 and seed-reproducible; the external QUIC
+  path is tested out-of-sim via the Fly.io crash-fault deploy.
+
+Both reopen only if a failure mode lives in the transport↔failover interaction (e.g. a request
+retried over a migrated QUIC connection double-applying across a lease hand-off).
