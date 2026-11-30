@@ -16,7 +16,7 @@ open Hidama.Adapter.Fdb
 /-- Zero-pad to width 6 so lexical key order matches numeric order. -/
 def pad (n : Nat) : String :=
   let s := toString n
-  String.mk (List.replicate (6 - min 6 s.length) '0') ++ s
+  String.ofList (List.replicate (6 - min 6 s.length) '0') ++ s
 
 /-- Write `n` keys in commit batches of `batch` (keeps each txn well inside 10 MB). -/
 partial def writeAll (db : Db) (n batch : Nat) : IO Unit := do

@@ -17,7 +17,7 @@ open Hidama.Adapter.Fdb
 
 /-- Cheap multiplicative hash → hex, to scatter keys across the keyspace. -/
 def spread (w s : Nat) : String :=
-  String.mk (Nat.toDigits 16 ((w * 2654435761 + s * 40503 + 1) % 65536))
+  String.ofList (Nat.toDigits 16 ((w * 2654435761 + s * 40503 + 1) % 65536))
 
 /-- FDB range results are sorted, so a duplicate key would be adjacent. -/
 def hasAdjDup (rows : Array (ByteArray × ByteArray)) : Bool := Id.run do
