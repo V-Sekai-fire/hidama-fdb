@@ -15,8 +15,11 @@ Does the entity-server's authoritative state model in **ETNF** (no NULLs, satell
 3. the mutation committed over the **5011 Flow-actor storage path** (ECALL get/set/commit)?
 
 ## The packet (contract, 100 B, integral — models exactly, no floats)
-From `EntityPacket/Codec.lean`: `gid`@0 · `pos`@4 (3×Int64 µm) · `vel`@28 (3×Int16, scale 500000 µm/tick)
-· `hlc`@40 (hybrid logical clock) · `class+owner`@44 · `sub_index`@48 · `rot`@52 (3×Int16) · 42 B payload@58.
+Canonical fields (source of truth `V-Sekai-fire/contract-entity-packet`): `gid` · `pos` (pumx/pumy/pumz,
+Int64 µm) · `vel` (velx/vely/velz, Int16) · **`accel` (accx/accy/accz)** · `hlc` · `class_owner` ·
+`sub_index` · `rot` (rotx/roty/rotz, Int16) · `payload` (+ reserved). **NOTE:** the copy vendored in
+`transport-feed-entity-servers/datasources/entity-packet` is **stale** — missing `accel`, inconsistent
+golden CSV; that subtree needs updating. This model follows the upstream contract.
 
 ## The store is a logic database; ETNF normalization sits on top
 The store is a relational-**logic** database (goal-directed Datalog/miniKanren — "a relational DB is a
@@ -28,8 +31,9 @@ facts (`Transform`, `Clock`) guarded by the `Owner` predicate. M2 = normalizatio
 
 ## ETNF model (one relation per fact, keyed by `(zone, gid)`; no NULLs)
 - **Entity**`(zone, gid) → class` — existence + kind. (zone = world instance.)
-- **Transform**`(zone, gid) → pos_x, pos_y, pos_z, rot_x, rot_y, rot_z` — authoritative pose (µm / i16).
-- **Motion**`(zone, gid) → vel_x, vel_y, vel_z` — for the relay's dead-reckoning (RFD 2443 Makima kernel).
+- **Transform**`(zone, gid) → pumx, pumy, pumz, rotx, roty, rotz` — authoritative pose (µm / i16).
+- **Motion**`(zone, gid) → velx, vely, velz, accx, accy, accz` — velocity + **acceleration** for the
+  relay's dead-reckoning (RFD 2443 Makima kernel).
 - **Owner**`(zone, gid) → owner` — the REBAC/authority tuple (RFD 2200): only the owner may commit the entity.
 - **Clock**`(zone, gid) → hlc` — the version stamp the strict-serializable commit advances.
 - **SubIndex**`(zone, gid) → sub_index` — present only when the entity has sub-components (**satellite**: a
