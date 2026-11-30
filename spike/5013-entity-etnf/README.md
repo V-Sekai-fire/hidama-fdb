@@ -18,6 +18,14 @@ Does the entity-server's authoritative state model in **ETNF** (no NULLs, satell
 From `EntityPacket/Codec.lean`: `gid`@0 · `pos`@4 (3×Int64 µm) · `vel`@28 (3×Int16, scale 500000 µm/tick)
 · `hlc`@40 (hybrid logical clock) · `class+owner`@44 · `sub_index`@48 · `rot`@52 (3×Int16) · 42 B payload@58.
 
+## The store is a logic database; ETNF normalization sits on top
+The store is a relational-**logic** database (goal-directed Datalog/miniKanren — "a relational DB is a
+logic engine", RFD). **Normalization (ETNF) is layered on the logic engine, not a query bolted onto a
+table store:** the relations below are **logic predicates**, normalized to ETNF — one fact per relation,
+no NULLs (a missing optional is an absent tuple, e.g. the `SubIndex`/`Payload` satellites). The AOI read
+is a goal-directed **logic query** over these predicates; the tick-commit **asserts** the authoritative
+facts (`Transform`, `Clock`) guarded by the `Owner` predicate. M2 = normalization on the logic engine.
+
 ## ETNF model (one relation per fact, keyed by `(zone, gid)`; no NULLs)
 - **Entity**`(zone, gid) → class` — existence + kind. (zone = world instance.)
 - **Transform**`(zone, gid) → pos_x, pos_y, pos_z, rot_x, rot_y, rot_z` — authoritative pose (µm / i16).
