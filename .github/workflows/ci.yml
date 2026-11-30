@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  merge_group:
 
 # All jobs run under the Nix flake so builds are reproducible (toolchains pinned by flake.lock).
 jobs:
