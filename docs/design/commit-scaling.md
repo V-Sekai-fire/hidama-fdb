@@ -83,6 +83,14 @@ up out of the storage layer. **This is the terminus:** the store scales as the R
 proxies + GRV whacked, throughput follows committers), and the next thing to build/scale is the
 **zone-sim / logic tier (M2)**, which does not exist yet. The mole now lives in the M2 milestone.
 
+### Round 4 — committer saturation (still committer-bound)
+Pushing to 16 client machines on the same 6-node / 24-proc cluster: 8→4,028, 12→10,439, 16→**12,929
+commits/s** (p99 ~6–9 s), with the busiest *process* at only **40%** of its core. The store never
+became the wall — throughput flattens (12→16: +24% for +33% committers) on the **client tier**, not
+FDB. This also proves **over-provisioning**: `performance-4x` cores sat at ≤40% while the bottleneck
+was the cheap committer side. Routine rounds should use cheaper presets (shared-cpu / fewer nodes);
+dedicated cores are worth it only for a deliberate saturation run.
+
 ## Terminology (game vs FDB — do not conflate)
 - **zone** — one world instance (VRChat-style), ~83 players.
 - **shard** — a *collection of zones* (a realm/grouping); in the store = **one logical database** =
@@ -106,13 +114,22 @@ cluster, bounded by its **single sequencer's version rate**.
 |---|---|
 | players/shard | ~40K (10 Hz) → ~100K (interest-managed / pushed to ~1M commits/s) |
 | zones/shard | ~480 – 1,200 (÷ ~83) |
-| $/hr/shard | ~$1.2 (400K ≈ 20% of a 13-node FDB) → ~$3 (1M ≈ ½ cluster), Fly est. |
-| players per store-$/hr | ~33K (flat across the range) |
-| $/hr/zone | ~$0.0025 |
+| $/hr/shard | ~$0.95 (400K ≈ 20% of a 13-node) → ~$2.4 (1M ≈ ½ cluster) |
+| players per store-$/hr | ~21K–42K |
+| $/hr/zone | ~$0.0025–0.005 |
 
-Grow the population by **adding shards (logical DBs)** past one sequencer's ceiling — linear: ~33K
+Prices use real Fly rates (iad, USD): performance-4x **$0.1833/hr** (8 GB incl.), performance-8x
+**$0.3667/hr** (16 GB), performance-16x **$0.7334/hr** (32 GB), shared-cpu-4x **$0.0122/hr** (1 GB
+incl.); extra RAM **+$6/GB-mo** (≈$0.0082/GB-hr); volumes $0.15/GB-mo; 6PN/IPv6 free, same-region
+transfer free. The $/hr/shard above assumes performance-8x FDB nodes; a 13-node cluster is ~$4.77/hr.
+
+Grow the population by **adding shards (logical DBs)** past one sequencer's ceiling — linear: ~21–42K
 players per store-$/hr. Un-calibrated: the per-shard sequencer ceiling (needs a saturating run) and the
 **zone-sim tier $/hr** (the dominant, un-built M2 multiplier). Store cost alone is a small fraction.
+
+**Spike run cost (real):** cluster 6× performance-4x = $1.10/hr, which the rounds showed over-provisioned
+(≤40% CPU); clients shared-cpu-4x@2 GB = $0.02/hr each. Routine rounds belong on shared-cpu
+(cluster ≤$0.1/hr) — reserve performance-* only for a deliberate CPU-saturation run.
 
 ## The whack-a-mole sequence and where it ends
 Add the limiting role, the mole jumps: **commit_proxy → resolver → log_server → storage** (each

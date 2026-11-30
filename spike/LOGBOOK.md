@@ -244,3 +244,12 @@ Terminology corrected in docs/design/commit-scaling.md: zone = world instance; s
 zones = one logical DB (one FDB key-prefix); FDB storage shards are separate auto-managed infra — an
 earlier note conflated the two. Cost model (store side): ~33K players per $/hr, ~$0.0025/zone/hr,
 ~40-100K players/shard, grow by adding logical-DB shards.
+
+## 2026-11-30 — RFD66606-5012 (cont.) — committer-saturation round + real Fly prices
+
+Round 4 (16 client machines, fixed 6-node/24-proc cluster, cp=4 grv=4 res=4 log=4): 8→4,028, 12→10,439,
+16→12,929 commits/s, busiest process only 40% of its core. Store never the wall — throughput flattens on
+the client tier; the cluster is over-provisioned (performance-4x at ≤40%). Corrected the cost model to
+real Fly prices (performance-4x $0.1833/hr, shared-cpu-4x $0.0122/hr, +$6/GB-mo RAM): ~21-42K players per
+store-$/hr, spike cluster $1.10/hr (wasteful). Routine rounds belong on shared-cpu; dedicated cores only
+for a deliberate saturation run (a lowest-cost shared-cpu-1x machine-count sweep is the next evidence).

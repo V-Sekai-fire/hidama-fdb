@@ -63,6 +63,12 @@ store scales per the RFD; the next thing to build/scale is the sim tier, which d
 [`docs/design/commit-scaling.md`](../../docs/design/commit-scaling.md) for the terminology (zone/shard/
 FDB-storage-shard) and the players/$hr/zone/shard cost model.
 
+**Round 4 — committer saturation** (`evidence/fly_whackamole4.txt`). 16 client machines on the same
+6-node/24-proc cluster: 8→4,028, 12→10,439, 16→**12,929 commits/s** (p99 ~6–9 s), busiest process only
+at **40%** of its core. The store still is not the wall — throughput flattens on the client tier, not
+FDB. Confirms the cluster is **over-provisioned** (`performance-4x` cores ≤40%): routine rounds should
+use shared-cpu / fewer nodes; dedicated cores only for a deliberate saturation run.
+
 ## Result
 Commit throughput is bound by the **commit-path pipeline** (commit-proxy/resolver/log count), the exact
 quantity the model sizes — the cp=1→4 slope (3.4×) **validates the model's structure** on real
