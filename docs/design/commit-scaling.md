@@ -92,6 +92,12 @@ proxies + GRV whacked, throughput follows committers), and the next thing to bui
   worrying about FDB storage shards (those are automatic, given no hot keys).
 
 ## Cost model — players / $hr / zone / shard
+**Scope (current): one shard.** The whole game is assumed to live in a single logical database for now;
+multi-shard (many logical DBs) is future. So the per-shard figures below are the **system** figures, and
+the single logical DB's **sequencer version-rate is the whole-game ceiling** — the one number still to
+measure (the spike was offer-bound, never reaching it). Hot-key avoidance is therefore mandatory: with
+one shard a contended key cannot be escaped by sharding.
+
 Per **shard** (= one logical DB, spread internally across FDB storage teams): commit rate = players × r
 (r ≈ 10 Hz sustained, RFD). One logical DB sustains ~400K commits/s (RFD gate) up to ~1.25M on a tuned
 cluster, bounded by its **single sequencer's version rate**.
