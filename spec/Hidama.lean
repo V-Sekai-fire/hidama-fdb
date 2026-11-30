@@ -6,5 +6,7 @@ import Hidama.Storage
 import Hidama.Mem
 import Hidama.Scaling
 import Hidama.EntityPacket
+import Hidama.Hlc
 import Hidama.EntityEtnf
 import Hidama.PositionalKey
+import Hidama.EntityOps

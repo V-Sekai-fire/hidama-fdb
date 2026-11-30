@@ -2,6 +2,7 @@ import Hidama.Types
 import Hidama.Storage
 import Hidama.Tuple
 import Hidama.EntityPacket
+import Hidama.Hlc
 /-!
 # hidama — the entity-server's authoritative state in ETNF (spike 5013, M2)
 
@@ -12,7 +13,8 @@ One fact per relation, keyed `(zone, gid)`, no NULLs. The 100-byte packet
 * `Transform (zone,gid) → pumx,pumy,pumz, rotx,roty,rotz` — authoritative pose
 * `Motion (zone,gid) → velx,vely,velz, accx,accy,accz` — for the relay's dead-reckoning
 * `Owner (zone,gid) → owner` — the REBAC authority tuple
-* `Clock (zone,gid) → hlc` — the version stamp the commit advances
+* `Clock (zone,gid) → hlcMs, hlcCounter` — the HLC's two components (physical ms + counter),
+  which the commit advances by distinct rules (stored as two attributes, not one packed int)
 * `SubIndex (zone,gid) → sub_index` — **satellite**: a row exists iff non-zero
 * `Payload (zone,gid) → bytes` — **satellite**: a row exists iff it carries content
 
@@ -31,6 +33,9 @@ open Hidama.EntityPacket (Packet Class splitClassOwner)
 /-- Big-endian fixed-width unsigned bytes — order-preserving under byte-lex, so keys sort by value. -/
 def beBytes (width n : Nat) : List UInt8 :=
   (List.range width).reverse.map (fun i => UInt8.ofNat ((n >>> (i * 8)) % 256))
+
+/-- Big-endian bytes → Nat (the inverse of `beBytes` for values within the width). -/
+def beToNat (bs : List UInt8) : Nat := bs.foldl (fun acc b => acc * 256 + b.toNat) 0
 
 /-- The seven ETNF relations, each a distinct one-byte key subspace. -/
 inductive Rel | entity | transform | motion | owner | clock | subIndex | payload
@@ -78,7 +83,8 @@ def assert (s : Store) (zone gid : UInt32) (e : Ent) : Store := Id.run do
   s := Store.set s (key .owner zone gid) (u32le e.owner)
   s := Store.set s (key .transform zone gid) (transformVal e)
   s := Store.set s (key .motion zone gid) (motionVal e)
-  s := Store.set s (key .clock zone gid) (u64le e.hlc)
+  s := Store.set s (key .clock zone gid)
+         (let h := Hlc.unpack e.hlc; beBytes 6 h.l ++ beBytes 2 h.c)
   if e.subIndex ≠ 0 then s := Store.set s (key .subIndex zone gid) (u32le e.subIndex)
   if e.payload.any (· != 0) then s := Store.set s (key .payload zone gid) e.payload
   return s
@@ -103,7 +109,7 @@ def read (s : Store) (zone gid : UInt32) : Option Ent := do
       rot := (EntityPacket.getI16 ta 24, EntityPacket.getI16 ta 26, EntityPacket.getI16 ta 28)
       vel := (EntityPacket.getI16 ma 0, EntityPacket.getI16 ma 2, EntityPacket.getI16 ma 4)
       accel := (EntityPacket.getI16 ma 6, EntityPacket.getI16 ma 8, EntityPacket.getI16 ma 10)
-      hlc := EntityPacket.getU64 cb.toArray 0
+      hlc := Hlc.pack ⟨beToNat (cb.take 6), beToNat (cb.drop 6)⟩
       subIndex := si
       payload := pl }
 
