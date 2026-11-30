@@ -24,6 +24,7 @@ renumber it.
 | 5010 | [`spike/5010-flowrv/`](../../spike/5010-flowrv/README.md) — a RISC-V (RV64I) interpreter as a Flow ACTOR | 2026-11-29 |
 | 5011 | [`spike/5011-flowrv-storage/`](../../spike/5011-flowrv-storage/README.md) — the Flow RISC-V interpreter does real FDB storage (get/set/commit via ECALL) | 2026-11-29 |
 | 5012 | [`spike/5012-commit-scaling/`](../../spike/5012-commit-scaling/README.md) — commit-path scaling: single-row commits/s vs cluster size, calibrating the Lean/MiniZinc sizing model | 2026-11-30 |
+| 5013 | [`spike/5013-entity-etnf/`](../../spike/5013-entity-etnf/README.md) — entity-server in ETNF: model the 100-byte entity packet as relations + AOI query + authoritative tick-commit (M2 first slice) | 2026-11-30 |
 
 ## Retired
 
