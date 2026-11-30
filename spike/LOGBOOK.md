@@ -261,3 +261,11 @@ busiest process ≤34% CPU. ~74% of round 4's throughput (12,929 on 6× performa
 ~37K commits/s per $/hr vs ~9K — about 4× more cost-efficient on the cheapest preset. Machine-count
 bottleneck is still the committer (client) tier even here; the burstable cluster idles. Answer to the
 scale-down question: run on shared-cpu, scale committer machines, dedicated cores buy ~nothing.
+
+## 2026-11-30 — RFD66606-5012 (cont.) — terminology realigned to FoundationDB
+
+Superseding the earlier entries' wording: **shard = a datacenter** (FDB datacenter / Fly region),
+**zone = a world instance**. The game runs in one datacenter = one shard = one logical database;
+multi-datacenter (multi-shard) is a NON-GOAL, so the single logical DB's sequencer version-rate is the
+hard product ceiling (no "add a datacenter" lever — keyspace design is the only way to raise it). FDB's
+internal storage shards (key-ranges) are a separate, auto-managed concept. See docs/design/commit-scaling.md.
