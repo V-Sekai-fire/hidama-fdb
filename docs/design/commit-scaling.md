@@ -24,7 +24,20 @@ prediction + the relay/transport, and no durable commit rides the WAN. So:
 - `spec/Hidama/Scaling.lean` — capacity model. `required = demand / (ρ·(1−retry)·shardBalance)`;
   role counts `n_cp,n_res,n_tlog,n_ss`. MMO factors (ρ≈0.5 tail SLA, retry, hot-datacenter) inflate 400K
   demand to ~1.48M provisioned → ~223 processes.
-- `spec/scaling.mzn` — cost-optimal fleet (proven: ~14× perf-16x) and a budget-capped prototype planner.
+- `spec/scaling.mzn` — cost-optimal fleet (MiniZinc-**optimal**, not empirically proven: ~14× perf-16x,
+  ≈ $13.86/hr) and a budget-capped prototype planner.
+
+> **⚠ The fleet size and $/hr are a planning artifact, not a measurement — and the evidence below
+> contradicts them.** The MiniZinc fleet is only as good as its service-rate constants (`mu_cp=100k`,
+> `mu_ss=150k/s`, …), and those are **uncalibrated placeholders**: the whack-a-mole rounds never drove
+> the store to CPU saturation, so they "do not pin absolute µ" (see §Round 1). In **every** measured
+> run the **store was never the bottleneck** — 6 nodes / 24 processes carried ~13K commits/s with the
+> busiest process at **≤40% CPU**, and the all-`shared-cpu-1x` stack carried ~9.6K at **≤34%**. That is
+> flatly inconsistent with needing 223 dedicated cores. Read the 223-process / 14× perf-16x fleet as an
+> **upper-bound sketch over conservative constants**, not a provisioning target: the true store ceiling
+> (and the single-sequencer wall above it) is unmeasured in both directions, and the machine count that
+> actually scales with players is the committer / zone-sim tier (M2), which this model does **not** size.
+> Calibrating `mu*` against a saturation run is the open task — spike 5013 step C4.
 
 ## Measured whack-a-mole (spike 5012, real Fly 6PN, MMO VR-player load, 600 committers)
 | commit path | commits/s | p99 |
