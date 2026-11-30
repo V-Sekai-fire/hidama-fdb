@@ -212,3 +212,15 @@ model's `n_cp`/`n_res`/`n_tlog`. Node/process count matters only as slots to rec
 roles. Calibrating the `µ_cp` slope (commits/s per commit proxy) needs ≥3 commit proxies hosted on
 enough processes AND distributed clients to saturate them; deferred to stay at $0. Model structure in
 `spec/RecordFdb/Scaling.lean` + `spec/scaling.mzn` stands; the knob is `configure commit_proxies=`.
+
+## 2026-11-30 — RFD66606-5012 (cont.) — real-Fly 6PN whack-a-mole + doc consolidation
+
+On a low-latency Fly 6PN cluster (6× perf-4x, 24 procs via the multi-process entrypoint; 2 async MMO
+VR-player clients = 600 committers) the commit path IS whackable, unlike the local bridge: escalating
+cp=1→4 took commits/s 796→2,680 (3.4×) and p99 9,109ms→273ms (33×). Plateau ~2,700 at cp=4 (cp=6
+regresses, storage starved on 24 procs); the next limit is offer-bound (2 clients). `performance_
+limited_by` read `workload` throughout — ratekeeper-not-throttling, not "unlimited"; the mole showed as
+p99. Slope validates the model's structure (`min(n_cp·µ_cp,…)`); absolute µ_cp stays a planning
+constant until more committers saturate the proxies. Rationale consolidated into
+`docs/design/commit-scaling.md` (sizing model, whack-a-mole→sequencer/hot-key wall, oversubscription,
+why 400K is per-logical-DB); spike README trimmed to the experiment log. Fly app auto-destroyed.

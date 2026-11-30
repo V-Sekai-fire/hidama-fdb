@@ -1,49 +1,50 @@
 # RFD66606-5012 — commit-path scaling: single-row commits/s vs the limiting role
 
-**Question.** For the 400K single-row-commits/s target (batching is a non-goal), what actually bounds
-commit throughput, and does it scale the way the Lean/MiniZinc sizing model (`spec/RecordFdb/Scaling.lean`,
-`spec/scaling.mzn`) assumes — linearly with commit-path role counts?
+Experiment log. The durable rationale (sizing model, the whack-a-mole→sequencer wall, oversubscription,
+why 400K is per-logical-DB) is in [`docs/design/commit-scaling.md`](../../docs/design/commit-scaling.md).
 
-**Apparatus (local, rootful podman, $0).** The fly-spike image (Ubuntu + FDB 7.4.10) run as N
-single-process nodes on an IPv6 network, memory engine (ssd stalls on overlayfs), TLS. Load is
-`commit_gen.py`: a multi-process (GIL-free) generator where **each transaction is one single-row
-write + commit, no reads, no row batching** — pure commit-path stress. `run.sh <N>` stands up the
-cluster and ramps one client; `client_scale.sh <K> <P>` holds the cluster fixed and runs K client
-containers at once. Each step records commits/s, latency percentiles, node CPU, and
-`cluster.qos.performance_limited_by`.
+**Question.** For the 400K single-row-commits/s target (batching is a non-goal), what bounds commit
+throughput, and does it scale the way the Lean/MiniZinc sizing model assumes — with commit-path role
+counts?
 
-**Procedure + observations.**
-- **3 nodes, one client ramp (`evidence/N3.txt`):** commits/s plateaued ~2,600–3,000 (peak 3,071 at
-  P=128). `performance_limited_by=workload` throughout; node CPU only rose to ~26 % at P=256 while the
-  single client container hit 157 % CPU. So one client is the first limit, but the cluster is not CPU-bound.
-- **3 nodes, 4 clients at once (`evidence/clients_K4.txt`):** 384 in-flight commits → aggregate **2,214
-  commits/s, no higher than one client**, with nodes at ~10 % CPU and latency blown up (p50 11→65 ms,
-  p99 17→320 ms). Flat throughput + idle nodes + inflating latency ⇒ a **serialized commit pipeline**,
-  not a CPU, client, or raw-node limit.
-- **Why:** on a 3-process cluster FDB recruits **1 commit proxy and 1 resolver** (all commits funnel
-  through one stage). `configure commit_proxies=3 resolvers=3 logs=3` could **not** add commit proxies
-  (stayed 1; resolver only 1→2) — there are not enough process slots. Commit-path parallelism needs
-  **more processes**, which is why node/process count matters: to *host more commit-path roles*, not for
-  raw CPU.
+## Apparatus (re-runnable)
+- `commit_gen.py` — pure single-row-commit load (write-only). `mmo_gen.py` — **MMO VR-player** load:
+  each thread is a player with a home zone (hotspot-skewed), a REBAC/ownership read, interest reads of
+  nearby players, its own authoritative write, and occasional shared-object writes (the conflict source).
+- Multi-process support lives in the fly-spike image entrypoint (`WEFT_FDB_PROCS`: one `fdbserver` per
+  core, so a VM can host enough processes to recruit many commit proxies/resolvers/logs).
+- Harnesses: `run.sh`/`client_scale.sh` (local podman), `local_mmo.sh` (local multi-proc + MMO),
+  `fly_mmo.sh` / `fly_whackamole.sh` (real Fly 6PN, auto-teardown). `prototype.mzn` sizes the Fly fleet
+  under a $ cap.
 
-**Result.** Commit throughput is bound by the **commit-path pipeline (commit-proxy / resolver / log
-count)**, exactly the quantity the sizing model provisions (`n_cp`, `n_res`, `n_tlog`). CPU, client
-concurrency, and raw node count are not the binding constraint on a minimal cluster — they only help
-once there are enough processes to recruit more commit proxies. This **validates the model's structure**
-and identifies the knob to calibrate: commits/s per commit-proxy (`µ_cp`). A single co-located client
-caps ~3K commits/s, so calibrating the real `µ_cp` slope needs (a) enough processes to recruit ≥3 commit
-proxies and (b) enough distributed client capacity to saturate them — deferred to keep this spike at $0.
+## Runs
+**Local (podman) — negative result.** 3 nodes capped ~3,000 commits/s with nodes ≤26% CPU; 4 clients
+gave no gain, only latency; 9 nodes were *worse* (more bridge hops). `configure commit_proxies=3` could
+not recruit on 3 processes. Conclusion: a single-host harness over the loopback bridge is latency-bound
+and **cannot measure commit-path scaling** — the cluster never leaves ~5–26% CPU. (`evidence/N3.txt`,
+`clients_K4.txt`, `N9.txt`, `local_mmo.txt`.)
 
-**Correction to design-of-record.** Sizing must drive commit-path **role counts** (via `configure
-commit_proxies=/resolvers=/logs=`) with enough processes to host them; "add nodes" only helps insofar as
-it adds those slots. The MiniZinc fleet (14× perf16 for 400K) is process-count driven, consistent with this.
+**Real Fly 6PN whack-a-mole — the measurement** (`evidence/fly_whackamole.txt`). 6× perf-4x (24 procs,
+MiniZinc-sized) + 2 async MMO clients = 600 VR-player committers, flat-out, escalating the commit path:
 
-## Addendum (re-test, N=9 with 3 commit proxies)
-Fixing the coordinator quorum (3, not all N) let a 9-node cluster form and recruit 3 commit proxies /
-3 resolvers / 3 logs. It did **not** raise throughput: single client ~2,300–2,600 commits/s; 4 clients
-**1,700** (worse than 3-node/1-proxy's 2,214), nodes ≤7% CPU, p99 ~500 ms. Spreading the cluster added
-intra-cluster hops over the podman bridge and raised commit latency, while CPU stayed idle. **Negative
-result: the local single-host harness cannot measure commit-path scaling** — it is pinned by client +
-loopback-bridge latency, not the cluster. Calibrating the real µ_cp slope requires distributed clients
-on a real low-latency network (Fly at scale); not run, to conserve budget. The model structure stands;
-its µ constants remain un-calibrated.
+| commit path | commits/s | p99 |
+|---|---|---|
+| cp=1 res=1 log=1 | 796 | 9,109 ms |
+| cp=2 res=1 log=2 | 1,963 | 2,247 ms |
+| cp=4 res=2 log=3 | 2,680 | 273 ms |
+| cp=4 res=4 log=4 | 2,712 | 274 ms |
+| cp=6 res=4 log=6 | 2,602 | 284 ms |
+
+Scaling the commit path cp=1→4 gave **3.4× throughput and 33× lower p99** → the commit path is the
+first, whackable mole, and on 6PN it is genuinely CPU/pipeline-work, not bridge latency. Plateau ~2,700
+at cp=4 (cp=6 regresses — storage starved on 24 procs); the next limit is **offer-bound** (2 clients,
+each ~273 ms/commit), i.e. "need more committers." `performance_limited_by` read `workload` throughout —
+that is ratekeeper-not-throttling, not "unlimited"; the mole showed up as **p99**.
+
+## Result
+Commit throughput is bound by the **commit-path pipeline** (commit-proxy/resolver/log count), the exact
+quantity the model sizes — the cp=1→4 slope (3.4×) **validates the model's structure** on real
+hardware. It does not pin absolute `µ_cp`: the ~2,700/s plateau is **offer-bound** (2 clients, proxies
+never CPU-saturated), so pinning per-proxy capacity needs more committers. Past the hardware-whackable
+roles the series ends at the **sequencer/hot-key wall** (see the design doc) — why 400K is
+per-logical-DB, with keyspace design + logical-DB sharding as the remaining levers.
