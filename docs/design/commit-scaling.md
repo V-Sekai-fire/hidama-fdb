@@ -22,7 +22,7 @@ prediction + the relay/transport, and no durable commit rides the WAN. So:
 
 ## Sizing model (executable)
 - `spec/RecordFdb/Scaling.lean` — capacity model. `required = demand / (ρ·(1−retry)·shardBalance)`;
-  role counts `n_cp,n_res,n_tlog,n_ss`. MMO factors (ρ≈0.5 tail SLA, retry, hot-shard) inflate 400K
+  role counts `n_cp,n_res,n_tlog,n_ss`. MMO factors (ρ≈0.5 tail SLA, retry, hot-datacenter) inflate 400K
   demand to ~1.48M provisioned → ~223 processes.
 - `spec/scaling.mzn` — cost-optimal fleet (proven: ~14× perf-16x) and a budget-capped prototype planner.
 
@@ -106,44 +106,44 @@ cluster idles at ≤34%. So scale by adding cheap committer machines; `performan
 nothing at these rates. (Confirms Maebbie's scale-down: ~4× better $/throughput on the cheapest preset.)
 
 ## Terminology (aligned with FoundationDB)
-- **zone** — one **world instance** (VRChat-style), ~83 players. A game concept; distinct from FDB's
-  `locality_zoneid` fault domain.
-- **shard** — a **datacenter** (an FDB datacenter / a Fly region, e.g. `iad`). The game runs in **one
-  datacenter = one shard = one logical database**.
-- **FDB storage shard** — FDB's internal key-range owned by a storage team; auto-managed and invisible
-  to the game. Not a game shard.
+- **zone** — one **world instance** (VRChat-style), ~83 players. (Distinct from FDB's `locality_zoneid`
+  fault domain.)
+- **datacenter** (= **region**) — the deployment unit (an FDB datacenter / a Fly region, e.g. `iad`).
+  The game runs in **one datacenter = one logical database**.
+- **FDB key-range** — FDB's internal, auto-managed key-range (FDB's own term). Not a datacenter, and
+  invisible to the game.
 
-**Multi-shard (multiple datacenters / multi-region) is a NON-GOAL** — one datacenter, one logical
-database, a single relational store (RFD: "not sharded into many"). So there is no "add a datacenter"
-lever: the single logical DB's sequencer version-rate is the hard product ceiling, and the only way to
-raise it is keyspace design (no hot keys).
+**Multiple datacenters (multi-region) is a NON-GOAL** — one datacenter, one logical database, a single
+relational store (RFD: "not sharded into many"). So there is no "add a datacenter" lever: the single
+logical DB's sequencer version-rate is the hard product ceiling, and the only way to raise it is
+keyspace design (no hot keys).
 
-## Cost model — players / $hr / zone / shard
-**Scope: one shard — multi-shard is a NON-GOAL.** The whole game lives in a single logical database, so
-the per-shard figures below are the **system** figures and the single logical DB's **sequencer
-version-rate is the hard product ceiling** — there is no scaling past it by adding datacenters (shards). That
+## Cost model — players / $hr / zone / datacenter
+**Scope: one datacenter — multi-datacenter is a NON-GOAL.** The whole game lives in a single logical database, so
+the per-datacenter figures below are the **system** figures and the single logical DB's **sequencer
+version-rate is the hard product ceiling** — there is no scaling past it by adding datacenters. That
 ceiling is the one number still to measure (the spike was offer-bound, never reaching it). Hot-key
-avoidance is mandatory: with one shard a contended key cannot be escaped by sharding.
+avoidance is mandatory: with one datacenter a contended key cannot be escaped by adding datacenters.
 
-Per **shard** (= one logical DB, spread internally across FDB storage teams): commit rate = players × r
+Per **datacenter** (= one logical DB, spread internally across FDB storage teams): commit rate = players × r
 (r ≈ 10 Hz sustained, RFD). One logical DB sustains ~400K commits/s (RFD gate) up to ~1.25M on a tuned
 cluster, bounded by its **single sequencer's version rate**.
 
 | metric (store side) | value |
 |---|---|
-| players/shard | ~40K (10 Hz) → ~100K (interest-managed / pushed to ~1M commits/s) |
-| zones/shard | ~480 – 1,200 (÷ ~83) |
-| $/hr/shard | ~$0.95 (400K ≈ 20% of a 13-node) → ~$2.4 (1M ≈ ½ cluster) |
+| players/datacenter | ~40K (10 Hz) → ~100K (interest-managed / pushed to ~1M commits/s) |
+| zones/datacenter | ~480 – 1,200 (÷ ~83) |
+| $/hr/datacenter | ~$0.95 (400K ≈ 20% of a 13-node) → ~$2.4 (1M ≈ ½ cluster) |
 | players per store-$/hr | ~21K–42K |
 | $/hr/zone | ~$0.0025–0.005 |
 
 Prices use real Fly rates (iad, USD): performance-4x **$0.1833/hr** (8 GB incl.), performance-8x
 **$0.3667/hr** (16 GB), performance-16x **$0.7334/hr** (32 GB), shared-cpu-4x **$0.0122/hr** (1 GB
 incl.); extra RAM **+$6/GB-mo** (≈$0.0082/GB-hr); volumes $0.15/GB-mo; 6PN/IPv6 free, same-region
-transfer free. The $/hr/shard above assumes performance-8x FDB nodes; a 13-node cluster is ~$4.77/hr.
+transfer free. The $/hr/datacenter above assumes performance-8x FDB nodes; a 13-node cluster is ~$4.77/hr.
 
 ~21–42K players per store-$/hr **up to the single logical DB's sequencer ceiling** — the hard cap, since
-multi-shard is a non-goal (no "add a shard" to grow past it). Un-calibrated: that sequencer ceiling
+multi-datacenter is a non-goal (no "add a datacenter" to grow past it). Un-calibrated: that sequencer ceiling
 (needs a saturating run) and the **zone-sim tier $/hr** (the dominant, un-built M2 multiplier). Store
 cost alone is a small fraction.
 
@@ -159,10 +159,10 @@ Add the limiting role, the mole jumps: **commit_proxy → resolver → log_serve
 1. the **sequencer/master** commit-version rate (single-threaded version advancement), and
 2. **hot keys** (a contended zone object = one storage server, unsplittable).
 
-That sequencer + hot-key wall is why 400K is a **per-logical-DB** number — and since multi-shard is a
+That sequencer + hot-key wall is why 400K is a **per-logical-DB** number — and since multi-datacenter is a
 **non-goal**, it is the **hard product ceiling**, not a knee to route around. The only lever is
 **software**: ETNF/positional keyspace design so no hot key exists and the single logical DB's sequencer
-runs as fast as possible. There is no "add a shard" escape.
+runs as fast as possible. There is no "add a datacenter" escape.
 
 ## Oversubscription (commit proxies per core)
 `r*` proxies/core helps only while the core is idle during commit waits: optimal `r* ≈ 1 /

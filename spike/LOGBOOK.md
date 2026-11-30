@@ -264,8 +264,9 @@ scale-down question: run on shared-cpu, scale committer machines, dedicated core
 
 ## 2026-11-30 — RFD66606-5012 (cont.) — terminology realigned to FoundationDB
 
-Superseding the earlier entries' wording: **shard = a datacenter** (FDB datacenter / Fly region),
-**zone = a world instance**. The game runs in one datacenter = one shard = one logical database;
-multi-datacenter (multi-shard) is a NON-GOAL, so the single logical DB's sequencer version-rate is the
-hard product ceiling (no "add a datacenter" lever — keyspace design is the only way to raise it). FDB's
-internal storage shards (key-ranges) are a separate, auto-managed concept. See docs/design/commit-scaling.md.
+Superseding the earlier entries' wording, and dropping the word "shard" entirely: the deployment unit is
+a **datacenter** (= region; FDB datacenter / Fly region), and a **zone = a world instance**. The game
+runs in one datacenter = one logical database; multiple datacenters (multi-region) is a NON-GOAL, so the
+single logical DB's sequencer version-rate is the hard product ceiling (no "add a datacenter" lever —
+keyspace design is the only way to raise it). FDB's internal key-ranges are a separate, auto-managed
+concept. See docs/design/commit-scaling.md.
