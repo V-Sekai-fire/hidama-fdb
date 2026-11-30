@@ -224,3 +224,12 @@ p99. Slope validates the model's structure (`min(n_cp·µ_cp,…)`); absolute µ
 constant until more committers saturate the proxies. Rationale consolidated into
 `docs/design/commit-scaling.md` (sizing model, whack-a-mole→sequencer/hot-key wall, oversubscription,
 why 400K is per-logical-DB); spike README trimmed to the experiment log. Fly app auto-destroyed.
+
+## 2026-11-30 — RFD66606-5012 (cont.) — GRV-path whack-a-mole
+
+Round 2 whacks the GRV path left un-scaled in round 1. Fixed cp=4 res=2 log=3, doubled to 4 clients /
+1,600 VR-player committers, scaled grv_proxies 1→4→8: commits/s 2,084 → 5,370 → 5,204, p99 6,307ms →
+393ms → 451ms. GRV 1→4 = 2.6× throughput, 16× lower p99, breaking round 1's ~2,700 plateau — the
+plateau was GRV-starved, as RFD §"400K" ("a scaled GRV path") predicts. Knee at grv=4 (grv=8 co-starves
+on 24 procs). Two rounds together: 796 → 5,370 commits/s, p99 9s → ~400ms, from commit proxies + GRV.
+Still offer/committer-bound beyond that; sequencer/hot-key wall unreached. Fly app auto-destroyed.

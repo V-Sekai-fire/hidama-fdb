@@ -47,13 +47,26 @@ proxies — the model's `µ_cp` stays a planning constant until then.
 "not limited" flag; it means ratekeeper isn't throttling. The real bottleneck showed up as **p99**
 (9 s at cp=1). Read the mole from the latency/throughput *response* to scaling a role, not from that field.
 
-**Gap vs the RFD:** the spike kept `grv_proxies=1` throughout, but every commit also needs a
-read-version from a GRV proxy (RFD §"400K": ~2 FDB ops/commit = read-version + commit, "a scaled GRV
-path"). So GRV is an un-scaled co-bottleneck here; the next run should escalate `grv_proxies` alongside
-`commit_proxies`. The RFD also predicts this plateau: a *serial* writer is round-trip-bound at ~1,000
-commits/s (RFD §), so 400K is reached by **launching many writer instances**, not a faster writer —
-i.e. "spawn more machines" on the committer side is the plan, bounded by the FDB commit pipeline and,
-finally, the sequencer/hot-key wall.
+### Round 2 — the GRV path (and more committers)
+Round 1 left `grv_proxies=1`, but every commit first needs a read-version from a GRV proxy (RFD §"400K":
+~2 FDB ops/commit = read-version + commit, "a scaled GRV path"). Holding the commit path at
+`cp=4 res=2 log=3` and doubling the load to **4 clients / 1,600 VR-player committers**, scaling GRV:
+
+| grv_proxies | commits/s | p99 (max) |
+|---|---|---|
+| 1 | 2,084 | 6,307 ms |
+| 4 | **5,370** | 393 ms |
+| 8 | 5,204 | 451 ms |
+
+GRV 1→4 gave **2.6× throughput and 16× lower p99**, and broke clean past round 1's ~2,700 plateau —
+so that plateau was **GRV-starved**, exactly as the RFD's "scaled GRV path" predicts. Knee at grv=4
+(grv=8 regresses, co-starving other roles on 24 procs). **Two rounds together: 796 → 5,370 commits/s,
+p99 9 s → ~400 ms**, from scaling *commit proxies + the GRV path* — the RFD's exact recipe.
+
+The remaining limit is still **more committers** (the plateau moves with client count; a serial writer
+is round-trip-bound ~1,000 commits/s per RFD §, so 400K is reached by launching many writer instances,
+not a faster one), bounded finally by the sequencer/hot-key wall. Not yet measured: the per-proxy/
+per-GRV absolute `µ` (needs CPU saturation) and the sequencer ceiling (needs enough committers to reach it).
 
 ## The whack-a-mole sequence and where it ends
 Add the limiting role, the mole jumps: **commit_proxy → resolver → log_server → storage** (each

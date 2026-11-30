@@ -41,6 +41,20 @@ at cp=4 (cp=6 regresses — storage starved on 24 procs); the next limit is **of
 each ~273 ms/commit), i.e. "need more committers." `performance_limited_by` read `workload` throughout —
 that is ratekeeper-not-throttling, not "unlimited"; the mole showed up as **p99**.
 
+**Round 2 — the GRV path** (`evidence/fly_whackamole2.txt`). Fixing `cp=4 res=2 log=3` and doubling to
+4 clients / 1,600 VR-player committers, scaling `grv_proxies` (round 1 left it at 1, though every commit
+needs a read-version):
+
+| grv_proxies | commits/s | p99 (max) |
+|---|---|---|
+| 1 | 2,084 | 6,307 ms |
+| 4 | **5,370** | 393 ms |
+| 8 | 5,204 | 451 ms |
+
+GRV 1→4 gave **2.6× throughput and 16× lower p99**, breaking past round 1's plateau → that plateau was
+**GRV-starved**, as the RFD's "scaled GRV path" predicts. Knee at grv=4 (grv=8 regresses on 24 procs).
+**Two rounds: 796 → 5,370 commits/s, p99 9 s → ~400 ms**, from scaling commit proxies + the GRV path.
+
 ## Result
 Commit throughput is bound by the **commit-path pipeline** (commit-proxy/resolver/log count), the exact
 quantity the model sizes — the cp=1→4 slope (3.4×) **validates the model's structure** on real
