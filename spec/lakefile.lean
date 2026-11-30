@@ -1,7 +1,7 @@
 import Lake
 open Lake DSL
 
-package «record-fdb-spec»
+package «hidama-spec»
 
 @[default_target]
-lean_lib RecordFdb
+lean_lib Hidama

@@ -1,5 +1,5 @@
 /-!
-# record-fdb — MMOG commit-scaling capacity model (spec)
+# hidama — MMOG commit-scaling capacity model (spec)
 
 Sizes a single logical store for a target **single-row** commit rate (batching rows per commit is a
 non-goal, so `rows/s = commits/s`). The MMO shape is what makes this different from a uniform
@@ -10,7 +10,7 @@ shard — so capacity is provisioned for the hottest shard and the tail-latency 
 constants to be calibrated by a hotspot-shaped load run (watch `performance_limited_by`).
 -/
 
-namespace RecordFdb
+namespace Hidama
 
 /-- Ceiling to a whole process count. -/
 def ceilNat (x : Float) : Nat := (Float.ceil x).toUInt64.toNat
@@ -100,4 +100,4 @@ def rates : Roles :=
 #eval sizeCluster flagship mmo rates
 #eval meetsDemand (sizeCluster flagship mmo rates) rates   -- true
 
-end RecordFdb
+end Hidama

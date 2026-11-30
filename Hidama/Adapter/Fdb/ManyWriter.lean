@@ -13,7 +13,7 @@
 -/
 import FdbStorage
 
-open RecordLayer.Adapter.Fdb
+open Hidama.Adapter.Fdb
 
 /-- Cheap multiplicative hash → hex, to scatter keys across the keyspace. -/
 def spread (w s : Nat) : String :=

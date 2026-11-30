@@ -50,10 +50,10 @@ testable without FDB:
   - Any future store must satisfy the FDB-shaped contract (ordered, strict-serializable, range
     reads, atomic ops) — that is the isolation boundary.
 - **Inbound (driving) port — the relational command/query API** (put/get/getByIndex, algebra).
-  - **C ABI** (`@[export]` → `librecordfdb`), **HTTP/3 RPC** (QUIC server), **Elixir Ecto adapter** —
+  - **C ABI** (`@[export]` → `libhidama`), **HTTP/3 RPC** (QUIC server), **Elixir Ecto adapter** —
     each drives the core through the inbound port. A new transport = a new adapter, core unchanged.
 
-Layout: `RecordLayer/Core/` (domain + ports), `RecordLayer/Adapter/Fdb/` + `Adapter/Mem/`, inbound
+Layout: `Hidama/Core/` (domain + ports), `Hidama/Adapter/Fdb/` + `Adapter/Mem/`, inbound
 adapters in `c/` (C ABI), the RPC server, `driver/` (Ecto). TDD payoff: the core + algebra are
 tested against `MemStorage` (fast, deterministic); `FdbStorage` gets its own integration gate; the
 strict-serializability / 400K claims are verified only on the FDB adapter.

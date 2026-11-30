@@ -1,12 +1,12 @@
-defmodule RecordFdb.MixProject do
+defmodule Hidama.MixProject do
   use Mix.Project
 
   # Consumed in dev as a GitHub dependency:
-  #   {:record_fdb, github: "V-Sekai-fire/record-fdb", sparse: "driver"}
+  #   {:hidama, github: "V-Sekai-fire/hidama-fdb", sparse: "driver"}
   # Hex.pm publishing is deferred to GA.
   def project do
     [
-      app: :record_fdb,
+      app: :hidama,
       version: "0.0.0-dev",
       elixir: "~> 1.17",
       deps: deps()

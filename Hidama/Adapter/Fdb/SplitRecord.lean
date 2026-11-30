@@ -25,9 +25,9 @@
 -/
 import FdbStorage
 
-namespace RecordLayer.Adapter.Fdb.SplitRecord
+namespace Hidama.Adapter.Fdb.SplitRecord
 
-open RecordLayer.Adapter.Fdb
+open Hidama.Adapter.Fdb
 
 /-- Default SPLIT_THRESHOLD: 80 KiB, safely under FDB's ~100 KB value limit. -/
 def defaultThreshold : Nat := 81920
@@ -86,4 +86,4 @@ def recordKeys (t : Txn) (k : ByteArray) : IO (Array ByteArray) := do
   let chunks ← t.scanAll (splitLo k) (splitHi k)
   pure (head ++ chunks.map (·.1))
 
-end RecordLayer.Adapter.Fdb.SplitRecord
+end Hidama.Adapter.Fdb.SplitRecord

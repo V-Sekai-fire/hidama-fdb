@@ -1,13 +1,13 @@
-import RecordFdb.Types
+import Hidama.Types
 /-!
-# record-fdb — M0 key / encoding model (spec)
+# hidama — M0 key / encoding model (spec)
 
 The ETNF→FDB mapping and the native record encoding at the level M0 needs: round-trip, encode
 injectivity, and no-NULL (absence is a missing tuple, never a sentinel). Expanded in later
 milestones; CI's `spec` job builds this.
 -/
 
-namespace RecordFdb.Record
+namespace Hidama.Record
 
 /-- A stored record value: the catalog version it was written under, then attribute payloads
     positionally — zero metadata within a version (no field names/tags/count). -/
@@ -51,4 +51,4 @@ theorem absent_is_none {α : Type} (k : EntityKey) :
     omission, never by a stored sentinel. -/
 example : lookup [(7, (0 : UInt8))] 7 ≠ (none : Option UInt8) := by decide
 
-end RecordFdb.Record
+end Hidama.Record

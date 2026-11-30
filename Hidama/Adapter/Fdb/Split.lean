@@ -15,8 +15,8 @@
 import FdbStorage
 import SplitRecord
 
-open RecordLayer.Adapter.Fdb
-open RecordLayer.Adapter.Fdb.SplitRecord
+open Hidama.Adapter.Fdb
+open Hidama.Adapter.Fdb.SplitRecord
 
 /-- Deterministic pseudo-random bytes (LCG) so a failure is reproducible. -/
 def prng (seed n : Nat) : ByteArray := Id.run do

@@ -1,7 +1,7 @@
 # hidama — handoff / resume notes
 
 Date: 2026-11-29. Status: **architecture decided, Flow feasibility proven, engine not yet built.**
-This doc is the entry point for whoever takes over. (Repo is still named `record-fdb` locally; the
+This doc is the entry point for whoever takes over. (Repo is still named `hidama` locally; the
 GitHub repo is `hidama-fdb`.)
 
 **Resolved architecture (2026-11-29):** see `docs/hidama-design.md` → "Resolved architecture" and the

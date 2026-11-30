@@ -211,7 +211,7 @@ a serialized commit pipeline. The binding constraint is commit-proxy/resolver/lo
 model's `n_cp`/`n_res`/`n_tlog`. Node/process count matters only as slots to recruit more commit-path
 roles. Calibrating the `µ_cp` slope (commits/s per commit proxy) needs ≥3 commit proxies hosted on
 enough processes AND distributed clients to saturate them; deferred to stay at $0. Model structure in
-`spec/RecordFdb/Scaling.lean` + `spec/scaling.mzn` stands; the knob is `configure commit_proxies=`.
+`spec/Hidama/Scaling.lean` + `spec/scaling.mzn` stands; the knob is `configure commit_proxies=`.
 
 ## 2026-11-30 — RFD66606-5012 (cont.) — real-Fly 6PN whack-a-mole + doc consolidation
 

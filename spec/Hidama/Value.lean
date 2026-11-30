@@ -1,6 +1,6 @@
-import RecordFdb.Types
+import Hidama.Types
 /-!
-# record-fdb — M0 value codec model (spec)
+# hidama — M0 value codec model (spec)
 
 The information-theoretically-minimal stored value: positional, schema-driven, zero per-field
 metadata within a catalog version (RFD §"Encoding: the information-theoretic optimum"). A heading
@@ -9,7 +9,7 @@ minimum (bool → 1 bit, domain of N → ⌈log₂N⌉ bits), the catalog versio
 and the whole byte-aligned a single time at the end (≤7 slack bits per tuple). Core Lean only.
 -/
 
-namespace RecordFdb.ValueCodec
+namespace Hidama.ValueCodec
 
 /-- The packed form is a bit string; `encode` byte-aligns it so the stored `List UInt8` is just
     this chunked into octets. Keeping the model at the bit level is what makes minimality provable. -/
@@ -182,4 +182,4 @@ theorem tag_is_larger :
 theorem tag_exceeds_entropy :
     sumCeil hEx < (encodeFieldsTagged hEx tEx).length := by decide
 
-end RecordFdb.ValueCodec
+end Hidama.ValueCodec

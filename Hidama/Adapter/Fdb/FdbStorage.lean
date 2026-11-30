@@ -2,7 +2,7 @@
   FdbStorage.lean — the production adapter for the FDB-shaped Storage port.
 
   @[extern] bindings over the c/fdb_shim C ABI plus an ergonomic IO API that
-  mirrors the pure model in spec/RecordFdb/Storage.lean: open → db; begin; get;
+  mirrors the pure model in spec/Hidama/Storage.lean: open → db; begin; get;
   set; clear; getRange(lo,hi); atomicAdd; commit → CommitResult. FDB errors are
   mapped faithfully (1020 → conflict, 1021 → commitUnknown); 1021 is never
   silently retried because its outcome is genuinely unknown.
@@ -11,9 +11,9 @@
   frees it, the C glue never decrefs, so the surface is leak-free in a tight loop.
 -/
 
-namespace RecordLayer.Adapter.Fdb
+namespace Hidama.Adapter.Fdb
 
-/-- Commit outcome, mirroring `RecordFdb.CommitResult` from the port spec. -/
+/-- Commit outcome, mirroring `Hidama.CommitResult` from the port spec. -/
 inductive CommitResult
   | ok
   | conflict
@@ -186,4 +186,4 @@ where
         if fuel == 0 then pure (.conflict, retries)
         else do t.reset; go t fuel (retries + 1) body
 
-end RecordLayer.Adapter.Fdb
+end Hidama.Adapter.Fdb

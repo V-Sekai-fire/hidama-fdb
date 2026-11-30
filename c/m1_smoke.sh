@@ -13,12 +13,12 @@ CLUSTER="${1:?usage: m1_smoke.sh <throwaway-cluster-file> [fdbcli]}"
 FDBCLI="${2:-/home/fire/fdb-fork/fdbcli.linux.x86_64}"
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"            # <repo>/c
-PKG="$HERE/../RecordLayer/Adapter/Fdb"
+PKG="$HERE/../Hidama/Adapter/Fdb"
 LIBDIR="$PKG/.lake/build/lib"
 BIN="$(mktemp -d)/m1_smoke"
 
-echo "== building librecordfdb.so + the C ABI test =="
-( cd "$PKG" && PATH="$HOME/.elan/bin:$PATH" lake build librecordfdb >/dev/null )
+echo "== building libhidama.so + the C ABI test =="
+( cd "$PKG" && PATH="$HOME/.elan/bin:$PATH" lake build libhidama >/dev/null )
 cc -I "$HERE" "$HERE/m1_smoke.c" -o "$BIN" -L"$LIBDIR" -lrecordfdb -Wl,-rpath,"$LIBDIR"
 
 echo "== process A: write tuple + index in one txn, then exit =="

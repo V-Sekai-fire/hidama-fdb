@@ -21,7 +21,7 @@ prediction + the relay/transport, and no durable commit rides the WAN. So:
   the player is always on the far side of it.
 
 ## Sizing model (executable)
-- `spec/RecordFdb/Scaling.lean` — capacity model. `required = demand / (ρ·(1−retry)·shardBalance)`;
+- `spec/Hidama/Scaling.lean` — capacity model. `required = demand / (ρ·(1−retry)·shardBalance)`;
   role counts `n_cp,n_res,n_tlog,n_ss`. MMO factors (ρ≈0.5 tail SLA, retry, hot-datacenter) inflate 400K
   demand to ~1.48M provisioned → ~223 processes.
 - `spec/scaling.mzn` — cost-optimal fleet (proven: ~14× perf-16x) and a budget-capped prototype planner.
