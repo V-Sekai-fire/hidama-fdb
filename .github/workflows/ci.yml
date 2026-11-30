@@ -16,6 +16,8 @@ jobs:
       - uses: DeterminateSystems/magic-nix-cache-action@main
       - name: Build the Lean spec (theorems)
         run: nix develop --command bash -lc 'cd spec && lake build'
+      - name: Replay the ETNF golden trace (spike 5013)
+        run: nix develop --command bash -lc 'cd spec && lake exe etnf-golden ../spike/5013-entity-etnf/fixtures/packet_golden_full.csv'
 
   # Integration gates (smoke / strong-consistency / ETNF / 400K) run against a real FDB from the
   # flake on a plain Linux runner; added as the milestones land.
