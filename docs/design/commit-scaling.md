@@ -106,7 +106,7 @@ cluster idles at ≤34%. So scale by adding cheap committer machines; `performan
 nothing at these rates. (Confirms Maebbie's scale-down: ~4× better $/throughput on the cheapest preset.)
 
 ## Terminology (aligned with FoundationDB)
-- **zone** — one **world instance** (VRChat-style), ~83 players. (Distinct from FDB's `locality_zoneid`
+- **zone** — one **world instance** (social-VR), ~83 players. (Distinct from FDB's `locality_zoneid`
   fault domain.)
 - **datacenter** (= **region**) — the deployment unit (an FDB datacenter / a Fly region, e.g. `iad`).
   The game runs in **one datacenter = one logical database**.
