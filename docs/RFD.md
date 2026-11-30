@@ -13,7 +13,7 @@ NULLs, satellite relations, 6NF-style decomposition), the discipline our `hermes
 uses. Any engine satisfying it is admissible; no SQL dialect or product is required.
 
 **The way (owner-confirmed): a Record-Layer-style stateless relational store over FDB** — the
-Apple FDB Record Layer *pattern* (not its Java code; SIGMOD 2019), reimplemented in our stack
+Apple FDB Record Layer *pattern* (not its Java code; SIGMOD 2019), which our stack reimplements
 (same philosophy as `weftfdb`). It gives the relational model strong-consistency, many-writer
 scale on one logical database **with no primary**, because every operation is an FDB transaction
 (strictly serializable) and all state lives in FDB.

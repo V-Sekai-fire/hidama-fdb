@@ -17,7 +17,7 @@ Linux (not WSL, not a single-process sim). A measure-later throughput item, not 
 
 **Bottom line.** The scariest pair (U1 + U3 — "can a JIT'd guest suspend/resume at host-calls *and*
 stay deterministic under BUGGIFY?") resolves favourably on the fixed-point integer path, and libriscv
-already does the suspend/resume in godot production. U2 (the emitter approach) was actually exercised
+already does the suspend/resume in godot production. U2 (the emitter approach) is in fact exercised
 and works. U4 is an architectural decision (QUIC external). U5 is a deployment convenience with
 fallbacks. Nothing forces a rethink. Disciplines to encode: U2 emitter lint, U3 trap-floats + pinned
 AOT + no-in-sim-compiler.

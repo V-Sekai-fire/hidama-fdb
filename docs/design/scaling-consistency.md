@@ -118,7 +118,7 @@ with *Efficiency*); the same sandbox the stack's godot-sandbox already uses. Why
   IEEE/SSE, no FMA contraction, no fast-math, no x87), plus injected tick+seed, no wall-clock/RNG,
   deterministic alloc/iteration. Metering at translation boundaries. Fast (JIT) *and* deterministic.
 - **Port libriscv to Lean — don't vendor the C++.** A Lean↔C++ FFI for the compute engine is an
-  interface that can fail, and the engine is core, so RISC-V is **reimplemented in Lean**:
+  interface that can fail, and the engine is core, so the engine **reimplements RISC-V in Lean**:
   decode/semantics as Lean (verifiable against `spec/`), and the **JIT backend emits C → compiles via
   the flake's clang → `dlopen`** with the deterministic flags above. Only the FDB client stays C (its
   stable C ABI is unavoidable). **Highest-risk/scope item** — stage it: a Lean interpreter first (pin
@@ -130,7 +130,7 @@ with *Efficiency*); the same sandbox the stack's godot-sandbox already uses. Why
 
 Division of labor: the **declarative** side is the relational-logic (Datalog/miniKanren) engine; the
 **imperative/transactional** side is libriscv stored procs — both in the engine, both over the
-`Storage` contract, both strongly consistent. (WASM was the alternative; libriscv chosen for
+`Storage` contract, both strongly consistent. (the alternative is WASM; libriscv wins for
 determinism + the stack's existing godot-sandbox tooling.)
 
 **Cutting a layer — the zone/game server as a stored proc.** The stack's zone logic already runs as
