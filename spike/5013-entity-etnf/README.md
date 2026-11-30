@@ -17,7 +17,7 @@ Does the entity-server's authoritative state model in **ETNF** (no NULLs, satell
 ## The packet (contract, 100 B, integral — models exactly, no floats)
 Canonical fields (source of truth `V-Sekai-fire/contract-entity-packet`): `gid` · `pos` (pumx/pumy/pumz,
 Int64 µm) · `vel` (velx/vely/velz, Int16) · **`accel` (accx/accy/accz)** · `hlc` · `class_owner` ·
-`sub_index` · `rot` (rotx/roty/rotz, Int16) · `payload` (+ reserved). **NOTE:** the copy vendored in
+`sub_index` · `rot` (swing_x/swing_z/twist, Int16) · `payload` (+ reserved). **NOTE:** the copy vendored in
 `transport-feed-entity-servers/datasources/entity-packet` is **stale** — missing `accel`, inconsistent
 golden CSV; that subtree needs updating. This model follows the upstream contract.
 
@@ -31,7 +31,7 @@ facts (`Transform`, `Clock`) guarded by the `Owner` predicate. M2 = normalizatio
 
 ## ETNF model (one relation per fact, keyed by `(zone, gid)`; no NULLs)
 - **Entity**`(zone, gid) → class` — existence + kind. (zone = world instance.)
-- **Transform**`(zone, gid) → pumx, pumy, pumz, rotx, roty, rotz` — authoritative pose (µm / i16).
+- **Transform**`(zone, gid) → pumx, pumy, pumz, swing_x, swing_z, twist` — authoritative pose (µm / i16).
 - **Motion**`(zone, gid) → velx, vely, velz, accx, accy, accz` — velocity + **acceleration** for the
   relay's dead-reckoning (RFD 2443 Makima kernel).
 - **Owner**`(zone, gid) → owner` — the REBAC/authority tuple (RFD 2200): only the owner may commit the entity.
