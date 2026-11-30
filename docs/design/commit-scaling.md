@@ -2,7 +2,7 @@
 
 Durable rationale distilled from spike [`5012`](../../spike/5012-commit-scaling/README.md). The spike
 README is the experiment log; this is the decision record. It **empirically checks the plan in
-[`RFD.md`](../RFD.md) §"400K on ONE logical database"** — the spike's results below match the RFD's
+[`scaling-consistency`](scaling-consistency.md) §"400K on ONE logical database" (from [`RFD`](../RFD.md))** — the spike's results below match the RFD's
 own predictions.
 
 ## Target and non-goal
