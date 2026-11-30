@@ -91,6 +91,20 @@ FDB. This also proves **over-provisioning**: `performance-4x` cores sat at ≤40
 was the cheap committer side. Routine rounds should use cheaper presets (shared-cpu / fewer nodes);
 dedicated cores are worth it only for a deliberate saturation run.
 
+### Lowest-cost machines (shared-cpu-1x) — ~4× cheaper per commit/s
+All-`shared-cpu-1x` stack (6 tiny nodes @ 1 proc each + 18 tiny clients): 12→6,003, 18→**9,629
+commits/s**, busiest process ≤34% (the 6-client rung was cold-start noise). That is ~74% of round 4's
+throughput at **~¼ the cost**:
+
+| topology | commits/s | $/hr | commits/s per $/hr |
+|---|---|---|---|
+| round 4 — 6× performance-4x + 16 clients | 12,929 | ~$1.43 | ~9,000 |
+| lowest-cost — 6× + 18 shared-cpu-1x | 9,629 | ~$0.26 | **~37,000** |
+
+The **machine-count bottleneck is the committer (client) tier on cheap hardware too** — the burstable
+cluster idles at ≤34%. So scale by adding cheap committer machines; `performance-*` cores buy almost
+nothing at these rates. (Confirms Maebbie's scale-down: ~4× better $/throughput on the cheapest preset.)
+
 ## Terminology (game vs FDB — do not conflate)
 - **zone** — one world instance (VRChat-style), ~83 players.
 - **shard** — a *collection of zones* (a realm/grouping); in the store = **one logical database** =

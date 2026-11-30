@@ -69,6 +69,11 @@ at **40%** of its core. The store still is not the wall — throughput flattens 
 FDB. Confirms the cluster is **over-provisioned** (`performance-4x` cores ≤40%): routine rounds should
 use shared-cpu / fewer nodes; dedicated cores only for a deliberate saturation run.
 
+**Lowest-cost sweep** (`evidence/fly_lowcost.txt`). All-`shared-cpu-1x` (6 tiny nodes + 18 tiny
+clients): 12→6,003, 18→**9,629 commits/s**, busiest process ≤34%. ~74% of round 4's throughput at **¼
+the cost** → **~37K commits/s per $/hr vs ~9K** on performance-4x (**~4× cheaper**). Bottleneck is still
+the committer count; the cheap cluster idles. Scale with cheap committer machines.
+
 ## Result
 Commit throughput is bound by the **commit-path pipeline** (commit-proxy/resolver/log count), the exact
 quantity the model sizes — the cp=1→4 slope (3.4×) **validates the model's structure** on real

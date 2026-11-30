@@ -253,3 +253,11 @@ the client tier; the cluster is over-provisioned (performance-4x at ≤40%). Cor
 real Fly prices (performance-4x $0.1833/hr, shared-cpu-4x $0.0122/hr, +$6/GB-mo RAM): ~21-42K players per
 store-$/hr, spike cluster $1.10/hr (wasteful). Routine rounds belong on shared-cpu; dedicated cores only
 for a deliberate saturation run (a lowest-cost shared-cpu-1x machine-count sweep is the next evidence).
+
+## 2026-11-30 — RFD66606-5012 (cont.) — lowest-cost machine-count sweep
+
+All-shared-cpu-1x stack (6 tiny nodes @ 1 proc + 18 tiny clients): 12→6,003, 18→9,629 commits/s,
+busiest process ≤34% CPU. ~74% of round 4's throughput (12,929 on 6× performance-4x) at ~¼ the cost:
+~37K commits/s per $/hr vs ~9K — about 4× more cost-efficient on the cheapest preset. Machine-count
+bottleneck is still the committer (client) tier even here; the burstable cluster idles. Answer to the
+scale-down question: run on shared-cpu, scale committer machines, dedicated cores buy ~nothing.
