@@ -38,7 +38,7 @@ facts (`Transform`, `Clock`) guarded by the `Owner` predicate. M2 = normalizatio
 - **Clock**`(zone, gid) → hlc` — the version stamp the strict-serializable commit advances.
 - **SubIndex**`(zone, gid) → sub_index` — present only when the entity has sub-components (**satellite**: a
   row exists iff non-zero → no NULLs).
-- **Payload**`(zone, gid) → bytes` — the 42 B opaque blob (**satellite**: present iff non-empty).
+- **Payload**`(zone, gid) → bytes` — the 36 B opaque blob (**satellite**: present iff non-empty).
 
 Positional encoding: the spatial key is an order-preserving interleave of `(zone, pos)` so an AOI box is
 a **contiguous range read**, and a zone's entities **spread across FDB key-ranges** (no hot storage team).
@@ -57,6 +57,24 @@ a **contiguous range read**, and a zone's entities **spread across FDB key-range
 3. Replay a `packet_golden.csv` trace: decode packets → commits + AOI reads → prove interp≡JIT determinism
    and that the stored authoritative state round-trips the packet contract.
 4. Feed it the 5012 committer-shaped load (zone-local, hotspot, REBAC) to measure commits/s with a real schema.
+
+## Implemented — step 1 (this PR)
+All under `spec/Hidama/`, so the CI `spec` build gates it:
+- `EntityPacket.lean` — the 100-byte integral decoder/encoder, reimplemented from the upstream
+  contract at Lean v4.34.1 (offsets, scales, class/owner + command sub-index split).
+- `EntityEtnf.lean` — the seven relations keyed `(zone, gid)` on the `Store` model, satellites
+  present-iff-non-zero (no NULLs); `assert`/`read` round-trip proved by `#guard`.
+- `PositionalKey.lean` — Morton (Z-order) key on the tuple codec (encoder + per-axis cell
+  containment ported from `contract-spatial-oracle`, MIT); proves a prefix cell is one contiguous
+  code interval (`code_in_prefix`) and that a shared zone drops out of key order
+  (`lexLt_append_left`), so an AOI box is read as octree prefix-cell ranges (`aoiCell`) + an in-box
+  filter — not one range (a Morton box never is).
+- `GoldenReplay.lean` + the `etnf-golden` exe / CI step — replays the vendored 64-row
+  `packet_golden_full.csv`: every row decodes → re-encodes → round-trips the ETNF store, and all 800
+  single-bit flips of row 0 are caught (`evidence/etnf-golden.txt`).
+
+Steps 2–4 (the Flow commit actor, the actor-driven trace, and the live 5012-shaped load) are the
+remaining slices.
 
 Relates to [[5011]] (Flow storage), [[5012]] (commit budget + load shape), the entity-packet contract,
 `transport-zone-relay`, and `docs/design/commit-scaling.md`. M2 engine does not exist yet; this is its
