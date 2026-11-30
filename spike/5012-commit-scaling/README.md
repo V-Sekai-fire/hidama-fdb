@@ -60,8 +60,8 @@ GRV 1→4 gave **2.6× throughput and 16× lower p99**, breaking past round 1's 
 busiest node only at **36% CPU** at 2,400 players. Throughput tracks committers; the store is not the
 limit. **The mole has walked up to the committer/zone-sim tier — the M2 logic-database milestone** (the
 store scales per the RFD; the next thing to build/scale is the sim tier, which doesn't exist yet). See
-[`docs/design/commit-scaling.md`](../../docs/design/commit-scaling.md) for the terminology (zone/shard/
-FDB-storage-shard) and the players/$hr/zone/shard cost model.
+[`docs/design/commit-scaling.md`](../../docs/design/commit-scaling.md) for the terminology (zone/datacenter/
+FDB-storage-datacenter) and the players/$hr/zone/datacenter cost model.
 
 **Round 4 — committer saturation** (`evidence/fly_whackamole4.txt`). 16 client machines on the same
 6-node/24-proc cluster: 8→4,028, 12→10,439, 16→**12,929 commits/s** (p99 ~6–9 s), busiest process only
@@ -80,4 +80,4 @@ quantity the model sizes — the cp=1→4 slope (3.4×) **validates the model's 
 hardware. It does not pin absolute `µ_cp`: the ~2,700/s plateau is **offer-bound** (2 clients, proxies
 never CPU-saturated), so pinning per-proxy capacity needs more committers. Past the hardware-whackable
 roles the series ends at the **sequencer/hot-key wall** (see the design doc) — why 400K is
-per-logical-DB and, since multi-shard is a non-goal, the hard product ceiling; keyspace design (no hot keys) is the only lever to raise it.
+per-logical-DB and, since multi-datacenter is a non-goal, the hard product ceiling; keyspace design (no hot keys) is the only lever to raise it.
