@@ -212,3 +212,24 @@ model's `n_cp`/`n_res`/`n_tlog`. Node/process count matters only as slots to rec
 roles. Calibrating the `µ_cp` slope (commits/s per commit proxy) needs ≥3 commit proxies hosted on
 enough processes AND distributed clients to saturate them; deferred to stay at $0. Model structure in
 `spec/RecordFdb/Scaling.lean` + `spec/scaling.mzn` stands; the knob is `configure commit_proxies=`.
+
+## 2026-11-30 — RFD66606-5012 (cont.) — real-Fly 6PN whack-a-mole + doc consolidation
+
+On a low-latency Fly 6PN cluster (6× perf-4x, 24 procs via the multi-process entrypoint; 2 async MMO
+VR-player clients = 600 committers) the commit path IS whackable, unlike the local bridge: escalating
+cp=1→4 took commits/s 796→2,680 (3.4×) and p99 9,109ms→273ms (33×). Plateau ~2,700 at cp=4 (cp=6
+regresses, storage starved on 24 procs); the next limit is offer-bound (2 clients). `performance_
+limited_by` read `workload` throughout — ratekeeper-not-throttling, not "unlimited"; the mole showed as
+p99. Slope validates the model's structure (`min(n_cp·µ_cp,…)`); absolute µ_cp stays a planning
+constant until more committers saturate the proxies. Rationale consolidated into
+`docs/design/commit-scaling.md` (sizing model, whack-a-mole→sequencer/hot-key wall, oversubscription,
+why 400K is per-logical-DB); spike README trimmed to the experiment log. Fly app auto-destroyed.
+
+## 2026-11-30 — RFD66606-5012 (cont.) — GRV-path whack-a-mole
+
+Round 2 whacks the GRV path left un-scaled in round 1. Fixed cp=4 res=2 log=3, doubled to 4 clients /
+1,600 VR-player committers, scaled grv_proxies 1→4→8: commits/s 2,084 → 5,370 → 5,204, p99 6,307ms →
+393ms → 451ms. GRV 1→4 = 2.6× throughput, 16× lower p99, breaking round 1's ~2,700 plateau — the
+plateau was GRV-starved, as RFD §"400K" ("a scaled GRV path") predicts. Knee at grv=4 (grv=8 co-starves
+on 24 procs). Two rounds together: 796 → 5,370 commits/s, p99 9s → ~400ms, from commit proxies + GRV.
+Still offer/committer-bound beyond that; sequencer/hot-key wall unreached. Fly app auto-destroyed.
