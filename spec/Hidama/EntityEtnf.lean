@@ -10,7 +10,7 @@ One fact per relation, keyed `(zone, gid)`, no NULLs. The 100-byte packet
 (`Hidama.EntityPacket`) is projected onto seven relations:
 
 * `Entity (zone,gid) → class` — existence + kind
-* `Transform (zone,gid) → pumx,pumy,pumz, rotx,roty,rotz` — authoritative pose
+* `Transform (zone,gid) → pumx,pumy,pumz, swing_x,swing_z,twist` — authoritative pose
 * `Motion (zone,gid) → velx,vely,velz, accx,accy,accz` — for the relay's dead-reckoning
 * `Owner (zone,gid) → owner` — the REBAC authority tuple
 * `Clock (zone,gid) → hlcMs, hlcCounter` — the HLC's two components (physical ms + counter),

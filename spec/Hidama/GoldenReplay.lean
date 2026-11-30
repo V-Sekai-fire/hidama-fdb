@@ -20,7 +20,7 @@ namespace Hidama.GoldenReplay
 open Hidama.EntityPacket
 
 def HEADER : String :=
-  "hex,gid,pumx,pumy,pumz,velx,vely,velz,accx,accy,accz,hlc,class_owner,sub_index,rotx,roty,rotz,payload"
+  "hex,gid,pumx,pumy,pumz,velx,vely,velz,accx,accy,accz,hlc,class_owner,sub_index,swing_x,swing_z,twist,payload"
 def NAMES : Array String := (HEADER.splitOn ",").toArray
 
 def nibble (c : Char) : Option Nat :=
