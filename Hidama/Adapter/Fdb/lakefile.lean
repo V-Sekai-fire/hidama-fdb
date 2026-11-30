@@ -98,7 +98,10 @@ target libhidama pkg : FilePath := do
   let leanc ← getLeanc
   let leanLibDir := (← getLeanLibDir).toString
   let soFile := pkg.buildDir / "lib" / "libhidama.so"
-  buildFileAfterDepArray soFile #[exportJob, adapterJob] fun archives => do
+  -- Lake v4.34.1 removed `buildFileAfterDepArray`; collect the two archive jobs into
+  -- one and build the .so after both complete (the `buildStaticLib` idiom).
+  let depsJob := Job.collectArray #[exportJob, adapterJob] "libhidama-archives"
+  buildFileAfterDep soFile depsJob fun archives => do
     compileSharedLib soFile #[
       "-Wl,--whole-archive", archives[0]!.toString, archives[1]!.toString,
       "-Wl,--no-whole-archive",
