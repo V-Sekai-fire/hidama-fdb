@@ -110,15 +110,20 @@ nothing at these rates. (Confirms Maebbie's scale-down: ~4× better $/throughput
 - **shard** — a *collection of zones* (a realm/grouping); in the store = **one logical database** =
   one FDB key-prefix (RFD: "one logical database = one prefix; many coexist").
 - **FDB storage shard** — an infra-only key-range owned by a storage team; FDB auto-splits one logical
-  DB across many of these. **Not** the game shard. Scaling the game = adding *logical-DB shards*, not
-  worrying about FDB storage shards (those are automatic, given no hot keys).
+  DB across many of these, automatically and given no hot keys. **Not** the game shard, and invisible to
+  the game.
+
+**The game is ONE logical database. Multi-shard (many logical DBs) is a NON-GOAL** — the app sees a
+single relational store (RFD: "not sharded into many"). So there is no "add a shard" lever: the single
+logical DB's sequencer version-rate is the hard product ceiling, and the only way to raise it is
+keyspace design (no hot keys), not more logical DBs.
 
 ## Cost model — players / $hr / zone / shard
-**Scope (current): one shard.** The whole game is assumed to live in a single logical database for now;
-multi-shard (many logical DBs) is future. So the per-shard figures below are the **system** figures, and
-the single logical DB's **sequencer version-rate is the whole-game ceiling** — the one number still to
-measure (the spike was offer-bound, never reaching it). Hot-key avoidance is therefore mandatory: with
-one shard a contended key cannot be escaped by sharding.
+**Scope: one shard — multi-shard is a NON-GOAL.** The whole game lives in a single logical database, so
+the per-shard figures below are the **system** figures and the single logical DB's **sequencer
+version-rate is the hard product ceiling** — there is no scaling past it by adding logical DBs. That
+ceiling is the one number still to measure (the spike was offer-bound, never reaching it). Hot-key
+avoidance is mandatory: with one shard a contended key cannot be escaped by sharding.
 
 Per **shard** (= one logical DB, spread internally across FDB storage teams): commit rate = players × r
 (r ≈ 10 Hz sustained, RFD). One logical DB sustains ~400K commits/s (RFD gate) up to ~1.25M on a tuned
@@ -137,9 +142,10 @@ Prices use real Fly rates (iad, USD): performance-4x **$0.1833/hr** (8 GB incl.)
 incl.); extra RAM **+$6/GB-mo** (≈$0.0082/GB-hr); volumes $0.15/GB-mo; 6PN/IPv6 free, same-region
 transfer free. The $/hr/shard above assumes performance-8x FDB nodes; a 13-node cluster is ~$4.77/hr.
 
-Grow the population by **adding shards (logical DBs)** past one sequencer's ceiling — linear: ~21–42K
-players per store-$/hr. Un-calibrated: the per-shard sequencer ceiling (needs a saturating run) and the
-**zone-sim tier $/hr** (the dominant, un-built M2 multiplier). Store cost alone is a small fraction.
+~21–42K players per store-$/hr **up to the single logical DB's sequencer ceiling** — the hard cap, since
+multi-shard is a non-goal (no "add a shard" to grow past it). Un-calibrated: that sequencer ceiling
+(needs a saturating run) and the **zone-sim tier $/hr** (the dominant, un-built M2 multiplier). Store
+cost alone is a small fraction.
 
 **Spike run cost (real):** cluster 6× performance-4x = $1.10/hr, which the rounds showed over-provisioned
 (≤40% CPU); clients shared-cpu-4x@2 GB = $0.02/hr each. Routine rounds belong on shared-cpu
@@ -153,9 +159,10 @@ Add the limiting role, the mole jumps: **commit_proxy → resolver → log_serve
 1. the **sequencer/master** commit-version rate (single-threaded version advancement), and
 2. **hot keys** (a contended zone object = one storage server, unsplittable).
 
-That sequencer + hot-key wall is why 400K is a **per-logical-DB** number. Beyond it the levers are
-**software, not hardware**: ETNF/positional keyspace design so no hot key exists, and **adding shards
-(each a logical DB = a collection of zones)** when one sequencer's version rate is the wall.
+That sequencer + hot-key wall is why 400K is a **per-logical-DB** number — and since multi-shard is a
+**non-goal**, it is the **hard product ceiling**, not a knee to route around. The only lever is
+**software**: ETNF/positional keyspace design so no hot key exists and the single logical DB's sequencer
+runs as fast as possible. There is no "add a shard" escape.
 
 ## Oversubscription (commit proxies per core)
 `r*` proxies/core helps only while the core is idle during commit waits: optimal `r* ≈ 1 /

@@ -243,7 +243,7 @@ scales per RFD; sim tier is the next thing to build). Terminus of the whack-a-mo
 Terminology corrected in docs/design/commit-scaling.md: zone = world instance; shard = collection of
 zones = one logical DB (one FDB key-prefix); FDB storage shards are separate auto-managed infra — an
 earlier note conflated the two. Cost model (store side): ~33K players per $/hr, ~$0.0025/zone/hr,
-~40-100K players/shard, grow by adding logical-DB shards.
+~40-100K players on the single logical DB; multi-shard is a non-goal, so that sequencer ceiling is the hard cap (keyspace design is the only lever).
 
 ## 2026-11-30 — RFD66606-5012 (cont.) — committer-saturation round + real Fly prices
 
