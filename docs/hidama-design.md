@@ -12,10 +12,12 @@ This document is the design of record. The RFD register entry RFD66606-2503 in
 
 - The prototype was called record-fdb. The name collided with Apple's FoundationDB Record Layer,
   whose pattern hidama reuses without its product, so it is renamed hidama.
-- This design synthesizes `record-fdb/docs/RFD.md` (the pre-pivot design) with its engine ADR
-  `record-fdb/docs/adr/0001-flow-core-and-hidama.md`. Where the two disagree, the ADR wins.
-- The superseded parts of the pre-pivot design are the Lean engine over `libfdb_c`, the Lean C ABI
-  (`libhinoko`), the Rust HTTP/3 RPC, and the plan to port libriscv into Lean. A later design pass,
+- This design synthesizes the pre-pivot design in [`docs/RFD.md`](RFD.md) (now split under
+  [`docs/design/`](design/)) with the Flow-core engine decision. That engine ADR is **consolidated
+  into this document** — the "Resolved architecture" section below — and `docs/HANDOFF.md`; where the
+  pre-pivot design and the Flow-core decision disagree, the Flow-core decision wins.
+- The superseded parts of the pre-pivot design are the Lean engine over `libfdb_c`, the Lean C ABI,
+  the Rust HTTP/3 RPC, and the plan to port libriscv into Lean. A later design pass,
   recorded below, resolves the stored-procedure question and reverses the libriscv-into-Lean plan.
 
 ## Resolved architecture (2026-11-29, spikes RFD66606-5002..5010)
