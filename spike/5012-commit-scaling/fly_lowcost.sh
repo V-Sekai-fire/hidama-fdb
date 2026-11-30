@@ -9,6 +9,9 @@ SP=/tmp/claude-1000/-home-fire/916ee5f5-ea6c-4805-be2d-796669804508/scratchpad
 HERE="$(cd "$(dirname "$0")" && pwd)"; OUT="$HERE/evidence/fly_lowcost.txt"; : > "$OUT"
 TLSDIR=/home/fire/hidama-fdb-fly-spike/tls; APP=hidama-fdb-spike; REGION=iad
 fly.exe auth token 2>/dev/null | tr -d '\r\n' > "$SP/flytok"; export FLY_ACCESS_TOKEN=$(cat "$SP/flytok")
+# Guaranteed GC: destroy the app on ANY exit (normal, error, Ctrl-C, TERM) so an interrupted run
+# never leaks machines/volumes. SIGKILL is the only case this can't catch (then clean up by hand).
+trap 'flyctl apps destroy "$APP" --yes >/dev/null 2>&1 || true' EXIT INT TERM
 cd /home/fire/hidama-fdb-fly-spike
 flyctl apps create "$APP" --org personal >>"$OUT" 2>&1
 IMG=$(flyctl deploy --build-only --push -a "$APP" 2>&1 | grep -oE 'registry\.fly\.io/[^ ]+' | tail -1)
