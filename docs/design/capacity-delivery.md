@@ -32,7 +32,7 @@ The event fits **one shared FDB cluster** with margin.
 
 ## Completeness review — essentials folded in (validation pass 1)
 
-A web-validated review surfaced gaps, now incorporated; each maps to a milestone:
+A web-validated review surfaces these gaps, each mapped to a milestone:
 - **Metadata/catalog store + index state machine** (`WRITE_ONLY → READABLE`) + an **OnlineIndexer**
   background build — required to add an index or a derived logic-view to a *populated* store. → M1/M2.
 - **Interactive transactions:** one Ecto `Repo.transaction` = one FDB transaction within 5 s/10 MB;
@@ -116,8 +116,8 @@ A web-validated review surfaced gaps, now incorporated; each maps to a milestone
 keys, clustered PK, one secondary index). Prototype in our stack: write a tuple + maintain its
 index in one FDB transaction; read it from a *second* instance (prove statelessness). **Lean
 spec** of the mapping: index-consistent-in-one-transaction, key uniqueness, satellite = absence
-(no NULL), round-trip. CI `spec` job builds it. **Done in the reference prototype** (Lean-over-
-`libfdb_c`, on `main`); the **Flow engine's own feasibility is proven** separately — a seed-
+(no NULL), round-trip. CI `spec` job builds it. **Present in the reference prototype** (Lean-over-
+`libfdb_c`, on `main`); the **Flow engine's own feasibility holds** separately — a seed-
 deterministic `HidamaWorkload : TestWorkload` under `fdbserver -r simulation` (spike RFD66606-5007).
 
 **M1 — stateless store service (Flow engine).** The engine is the **FDB Flow (C++) `FdbStorage`
@@ -286,7 +286,7 @@ within relational theory:
 relation has a declared key; optional data is a satellite, never a NULL; indexes are derived, never
 a second source of truth.
 
-**All decided** (see Decisions): relational-model/ETNF contract; native (info-theoretically
+**All settled** (see Decisions): relational-model/ETNF contract; native (info-theoretically
 minimal) encoding, not Protobuf; programmatic relational **logic** (Datalog/miniKanren lineage — a
 relational DB is a logic engine — no textual query language);
 usability-first API within relational theory; hexagonal ports-and-adapters; shared FDB cluster;
