@@ -105,23 +105,23 @@ The **machine-count bottleneck is the committer (client) tier on cheap hardware 
 cluster idles at ≤34%. So scale by adding cheap committer machines; `performance-*` cores buy almost
 nothing at these rates. (Confirms Maebbie's scale-down: ~4× better $/throughput on the cheapest preset.)
 
-## Terminology (game vs FDB — do not conflate)
-- **zone** — one world instance (VRChat-style), ~83 players.
-- **shard** — a *collection of zones* (a realm/grouping); in the store = **one logical database** =
-  one FDB key-prefix (RFD: "one logical database = one prefix; many coexist").
-- **FDB storage shard** — an infra-only key-range owned by a storage team; FDB auto-splits one logical
-  DB across many of these, automatically and given no hot keys. **Not** the game shard, and invisible to
-  the game.
+## Terminology (aligned with FoundationDB)
+- **zone** — one **world instance** (VRChat-style), ~83 players. A game concept; distinct from FDB's
+  `locality_zoneid` fault domain.
+- **shard** — a **datacenter** (an FDB datacenter / a Fly region, e.g. `iad`). The game runs in **one
+  datacenter = one shard = one logical database**.
+- **FDB storage shard** — FDB's internal key-range owned by a storage team; auto-managed and invisible
+  to the game. Not a game shard.
 
-**The game is ONE logical database. Multi-shard (many logical DBs) is a NON-GOAL** — the app sees a
-single relational store (RFD: "not sharded into many"). So there is no "add a shard" lever: the single
-logical DB's sequencer version-rate is the hard product ceiling, and the only way to raise it is
-keyspace design (no hot keys), not more logical DBs.
+**Multi-shard (multiple datacenters / multi-region) is a NON-GOAL** — one datacenter, one logical
+database, a single relational store (RFD: "not sharded into many"). So there is no "add a datacenter"
+lever: the single logical DB's sequencer version-rate is the hard product ceiling, and the only way to
+raise it is keyspace design (no hot keys).
 
 ## Cost model — players / $hr / zone / shard
 **Scope: one shard — multi-shard is a NON-GOAL.** The whole game lives in a single logical database, so
 the per-shard figures below are the **system** figures and the single logical DB's **sequencer
-version-rate is the hard product ceiling** — there is no scaling past it by adding logical DBs. That
+version-rate is the hard product ceiling** — there is no scaling past it by adding datacenters (shards). That
 ceiling is the one number still to measure (the spike was offer-bound, never reaching it). Hot-key
 avoidance is mandatory: with one shard a contended key cannot be escaped by sharding.
 
