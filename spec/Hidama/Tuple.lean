@@ -57,7 +57,7 @@ theorem parseElem_cons_ne (a : UInt8) (t : List UInt8) (ha : a ≠ 0) :
 theorem parseElem_escape (e : List UInt8) :
     ∀ rest, parseElem (escape e ++ 0 :: 1 :: rest) = some (e, rest) := by
   induction e with
-  | nil => intro rest; simp (config := { decide := true }) [escape, parseElem, Option.map]
+  | nil => intro rest; simp (config := { decide := true }) [escape, parseElem]
   | cons a e' ih =>
       intro rest
       by_cases ha : a = 0

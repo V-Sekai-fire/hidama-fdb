@@ -270,3 +270,63 @@ runs in one datacenter = one logical database; multiple datacenters (multi-regio
 single logical DB's sequencer version-rate is the hard product ceiling (no "add a datacenter" lever —
 keyspace design is the only way to raise it). FDB's internal key-ranges are a separate, auto-managed
 concept. See docs/design/commit-scaling.md.
+
+## 2026-11-30 — RFD66606-5013 — M2 entity-server in ETNF: step 1 (schema + Morton key + golden replay)
+
+**Result.** The entity-server's authoritative state models in ETNF and round-trips the 100-byte
+packet contract. All under `spec/Hidama/` (CI-gated), Lean v4.34.1.
+- `EntityPacket.lean` — the 100-byte all-integral decoder/encoder, reimplemented from the upstream
+  contract (`contract-entity-packet`) at v4.34.1 (offsets, V_MAX/A_MAX scales, class_owner =
+  (class<<24)|owner, the command 78-byte-run sub-index split). `rot` kept verbatim as 3×Int16.
+- `EntityEtnf.lean` — the 7 relations keyed (zone,gid): Entity/Transform/Motion/Owner/Clock +
+  SubIndex/Payload satellites present-iff-non-zero (no NULLs). Keys on TupleCodec (order-preserving
+  big-endian zone,gid); values via the verified packet LE codec. assert/read round-trip by #guard.
+- `PositionalKey.lean` — Morton (Z-order) key, porting the proven encoder + per-axis cell
+  containment from `V-Sekai-fire/contract-spatial-oracle` (MIT). A Morton box is not one range
+  (their CurveDuality proves it), so AOI = octree prefix-cell ranges + in-box filter; proved
+  `code_in_prefix` (a cell is a contiguous code interval) and `lexLt_append_left` (a shared zone
+  drops out of key order → within a zone, key order = code order).
+- `GoldenReplay.lean` + the `etnf-golden` exe/CI step — 64-row golden: decode → re-encode → ETNF
+  round-trip; all 800 single-bit flips of row 0 caught. PR #25 (merged).
+
+## 2026-11-30 — RFD66606-5013 (cont.) — step 2: AOI query + owner-checked tick-commit; relational HLC
+
+`EntityOps.lean` — the two M2 operations over the Store model: a positional index maintained in the
+same write as the entity; `aoiBox` (range read over a code interval + exact in-box filter + join to
+Entity); `commitTick` (REBAC Owner check + HLC advance + Transform/Motion rewrite + index move;
+single-row). The HLC is decomposed **relationally** — `Clock → hlcMs(48), hlcCounter(16)` as two
+attributes (not one packed UInt64), matching Hlc.lean's (l, c); the wire keeps the packed form and
+pack∘unpack = id, so the golden still round-trips. #guard: in-box vs out-of-box AOI, owner vs
+non-owner commit, clock advance, index move. PR #26 (merged).
+
+## 2026-11-30 — RFD66606-5013 (cont.) — step 3 (model): tick-commit as a strict-serializable transaction
+
+`CommitTxn.lean` — models the commit the way the Flow actor (5011) will run it: tracked-read Owner +
+Clock on a base snapshot, write, commit against live; a concurrent change to Owner/Clock conflicts
+(OCC), the authority check is inside the serializable commit (the store is the referee), single-row.
+Outcome = denied (not owner) | overflow (HLC counter) | conflict | committed. #guard-verified.
+PR #27 (merged). The executable Flow/C++ RISC-V actor (steps 3–4) remains — it needs the fork
+`fdbserver` build toolchain, a separate environment.
+
+## 2026-11-30 — RFD66606-5013 (cont.) — rotation: depend on sinew-mocap/solve RotationStar
+
+Rather than reimplement swing-twist, hidama depends on RotationStar (`sinew-mocap/solve`,
+`core/rotation-star/lean`, MIT) — the verified 3×3 ↔ swing-twist / 6D / R* Kabsch. New `rot/` lake
+package (off the core-spec CI lane, like the FDB adapter) bridges the packet's swing-twist Int16
+codes ↔ RotationStar's matrices: `codesToBasis` (dequantize + compose swing·twist = cep's decodeRot)
+and `basisToCodes` (decompose via `RotationStar.swingTwist` oracle). Round-trip #guard (codes→basis→
+codes within 2 LSB) + SO(3) validity. The earlier bespoke `Rot.lean` was dropped. PR #29 (merged).
+
+## 2026-11-30 — RFD66606-5013 (cont.) — is `accel` essential? (keep; Lean impact + Makima measurement)
+
+Asked whether `accel` could be dropped to trim the codec (a zstd last-packet dictionary makes
+redundancy free). Checked in Lean: the Makima dead-reckoning kernel (`cep/EntityPacket/Predict.lean`)
+is velocity-only; the predictive-BVH ghost bound (`contract-spatial-oracle/.../Formula.lean`) expands
+each AABB by `v·k + ½·a·k²`, where packet `accel` is the guaranteed ceiling (`accelCodeUp` rounds up,
+pinned by `accelCoversTrue`). Obliterating accel → the velocity-only bound under-covers an
+accelerating entity by ½·a·k² → unsound culling (false negatives). An A/B measurement
+(`PredictAccelCheck`, discarded after) showed explicit accel does not beat the velocity-history
+tangent for prediction, and the real ceiling-rounded wire value is worse — so Makima correctly stays
+velocity-only. **Decision: keep pos+vel+accel.** Separately, the three rot wire slots were renamed
+`rotx/roty/rotz → swing_x/swing_z/twist` (they are swing X / swing Z / twist about +Y, not Tait–Bryan
+Euler): `contract-entity-packet#20` + hidama #30.
