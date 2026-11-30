@@ -1,13 +1,13 @@
-import RecordFdb.Types
+import Hidama.Types
 /-
-  RecordFdb.Storage — a pure model of the FDB-shaped Storage port.
+  Hidama.Storage — a pure model of the FDB-shaped Storage port.
 
   A committed store is a key-sorted assoc list. A transaction is a base snapshot
   plus a write overlay and a read-set, so commit can model strict serializability
   abstractly: it validates the read-set against the live store before applying.
 -/
 
-namespace RecordFdb
+namespace Hidama
 
 namespace Storage
 
@@ -153,4 +153,4 @@ theorem commit_ok_applies (t : Txn) (live : Store)
   simp [Txn.commit, h]
 
 end Storage
-end RecordFdb
+end Hidama

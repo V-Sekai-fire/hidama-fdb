@@ -111,7 +111,7 @@ spec** of the mapping: index-consistent-in-one-transaction, key uniqueness, sate
 
 **M1 — stateless store service.** Relations/satellites as subspaces; clustered PK; secondary
 indexes maintained in-transaction; continuations for scans over the 5 s/10 MB limits; structured
-records (large ones split); exposes a **C ABI** (`@[export]` → `librecordfdb` + `record_layer.h`)
+records (large ones split); exposes a **C ABI** (`@[export]` → `libhidama` + `hidama.h`)
 and a thin **native RPC over HTTP/3 (QUIC, no head-of-line blocking)** over it (relational-algebra
 ops, not PG wire). **Smoke gate:** a C test
 calls the ABI; write via instance A → read via instance B → `fdbcli
@@ -191,9 +191,9 @@ snapshot reads / GRV cache; `check_surface.sh` enforces).
 
 ## Delivery — repository, CI/CD, TDD, Elixir Ecto adapter
 
-- **Repository:** public FOSS repo under **`github.com/V-Sekai-fire`** (proposed name `record-fdb`;
-  MIT license, V-Sekai convention). Monorepo: `c/` (FDB shim), `RecordLayer/` (Lean core +
-  C-ABI exports + native RPC server), `include/record_layer.h` + `librecordfdb` (the C ABI),
+- **Repository:** public FOSS repo under **`github.com/V-Sekai-fire`** (proposed name `hidama`;
+  MIT license, V-Sekai convention). Monorepo: `c/` (FDB shim), `Hidama/` (Lean core +
+  C-ABI exports + native RPC server), `include/hidama.h` + `libhidama` (the C ABI),
   `spec/` (Lean theorems), `driver/` (Elixir Ecto adapter), `bench/` (the benchmarks game),
   `.github/workflows/`, `flake.nix` +
   `flake.lock`.
@@ -205,7 +205,7 @@ snapshot reads / GRV cache; `check_surface.sh` enforces).
   not a flake output) and `checks` (the CI gates).
   CI/CD run the flake, not ad-hoc installs; `flake.lock` makes builds reproducible.
 - **C ABI from Lean (embeddable library).** The Lean core exposes a stable **C ABI** via
-  `@[export]` — `include/record_layer.h`, `librecordfdb` — `rl_open/put/get/get_by_index/query/
+  `@[export]` — `include/hidama.h`, `libhidama` — `hd_open/put/get/get_by_index/query/
   begin/commit/…`. Two FFI directions: C **into** Lean (`@[extern]` FDB shim) and Lean **out** to C
   (`@[export]` record-layer), per the lean4-ffi-cross-release pattern. So the store embeds directly
   in C/C++ hosts (e.g. an engine module, like the stack's "link into a C host" recipe) and binds to
@@ -225,9 +225,9 @@ snapshot reads / GRV cache; `check_surface.sh` enforces).
   memory`) — smoke, strong-consistency, ETNF-conformance, size-bound; (d) Elixir `mix test`
   running the Ecto adapter against a live store instance. All green = merge.
 - **CD:** tagged releases build **all** artifacts with **`nix build`** (reproducible) — the store
-  binary + `librecordfdb` for Linux/macOS, **and the Windows binary cross-compiled with llvm-mingw
+  binary + `libhidama` for Linux/macOS, **and the Windows binary cross-compiled with llvm-mingw
   (ucrt) inside the flake**. In dev the Elixir adapter is consumed via a GitHub `mix` dep
-  (`{:record_fdb, github: "V-Sekai-fire/record-fdb"}`); **Hex.pm publishing is a GA step, not dev**.
+  (`{:hidama, github: "V-Sekai-fire/hidama-fdb"}`); **Hex.pm publishing is a GA step, not dev**.
   One toolchain path, no separate Windows CI.
 - **TDD:** every milestone gate is a **failing test written first** (red → green → refactor); the
   gates here and under Verification are the suite, authored before the code they check. CI enforces.

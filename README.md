@@ -1,4 +1,4 @@
-# record-fdb
+# hidama
 
 A strong-consistency **relational-logic store on FoundationDB** for OLTP MMORPG workloads — the
 Apple FDB Record Layer *pattern* reimplemented in Lean (no JVM). A relational database is a logic

@@ -1,6 +1,6 @@
-defmodule RecordFdb.EctoAdapter do
+defmodule Hidama.EctoAdapter do
   @moduledoc """
-  Native Ecto adapter for the record-fdb store (RFD milestone M-D).
+  Native Ecto adapter for the hidama store (RFD milestone M-D).
 
   This is a **skeleton**: it wires up the `Ecto.Adapter`, `Ecto.Adapter.Schema`
   and `Ecto.Adapter.Queryable` behaviours with the correct callback signatures
@@ -154,7 +154,7 @@ defmodule RecordFdb.EctoAdapter do
   @spec rpc_call(atom(), term()) :: no_return()
   defp rpc_call(_kind, _plan) do
     raise RuntimeError,
-          "RecordFdb.EctoAdapter.rpc_call/2 is not implemented: " <>
+          "Hidama.EctoAdapter.rpc_call/2 is not implemented: " <>
             "native HTTP/3 transport and AST -> relational-algebra translation are deferred (RFD M-D)"
   end
 end

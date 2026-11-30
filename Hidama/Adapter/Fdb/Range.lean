@@ -11,7 +11,7 @@
 -/
 import FdbStorage
 
-open RecordLayer.Adapter.Fdb
+open Hidama.Adapter.Fdb
 
 /-- Zero-pad to width 6 so lexical key order matches numeric order. -/
 def pad (n : Nat) : String :=

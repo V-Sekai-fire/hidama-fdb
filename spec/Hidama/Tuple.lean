@@ -1,6 +1,6 @@
-import RecordFdb.Types
+import Hidama.Types
 /-!
-# record-fdb — order-preserving tuple-layer KEY codec (spec)
+# hidama — order-preserving tuple-layer KEY codec (spec)
 
 A tuple (positional list of attribute byte-strings) is encoded into one `Key` whose
 byte-lexicographic order matches the tuple order. Self-delimiting: each element has its
@@ -9,7 +9,7 @@ terminator's second byte `0x01` is below the stuffing marker `0xFF`, a prefix el
 sorts below a longer one — the property that makes range scans correct. The spec carries the
 round trip (`decode ∘ encode = id`) and `decide` controls for order preservation.
 -/
-namespace RecordFdb.TupleCodec
+namespace Hidama.TupleCodec
 
 /-- A tuple: positional attribute byte-strings (each an attribute's raw bytes). -/
 abbrev Tuple := List (List UInt8)
@@ -134,4 +134,4 @@ example : lexLt (encode [[0x41]]) (encode [[0x41, 0x00]]) = true := by decide
 example : tupleLt [[0x41]] [[0x42]] = true := by decide
 example : lexLt (encode [[0x41]]) (encode [[0x42]]) = true := by decide
 
-end RecordFdb.TupleCodec
+end Hidama.TupleCodec

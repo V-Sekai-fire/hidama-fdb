@@ -13,7 +13,7 @@
 -/
 import FdbStorage
 
-open RecordLayer.Adapter.Fdb
+open Hidama.Adapter.Fdb
 
 def main (args : List String) : IO Unit := do
   let clusterFile ← match args with

@@ -1,16 +1,16 @@
-import RecordFdb.Types
-import RecordFdb.Storage
+import Hidama.Types
+import Hidama.Storage
 /-!
-# record-fdb — MemStorage (in-memory `Storage` instantiation, spec)
+# hidama — MemStorage (in-memory `Storage` instantiation, spec)
 
 MemStorage is the cluster-free instantiation of the `Storage` port (RFD: *Architecture — ports &
-adapters*). It is the *same* committed-store and transaction model as `RecordFdb.Storage`, reused
+adapters*). It is the *same* committed-store and transaction model as `Hidama.Storage`, reused
 so core/algebra tests are deterministic without an FDB cluster. We add only the batch-of-ops
 runner and the contract scenarios; the ordering and commit semantics come from the port itself.
 -/
 
-namespace RecordFdb.Mem
-open RecordFdb.Storage
+namespace Hidama.Mem
+open Hidama.Storage
 
 /-- The in-memory store is exactly the `Storage` committed store. -/
 abbrev MemStorage := Store
@@ -59,4 +59,4 @@ theorem getRange_eq :
     demoTxn.getRange [0x00] [0xFF]
       = [([0x01], [0x11]), ([0x02], [0x22]), ([0x03], [0x33])] := by decide
 
-end RecordFdb.Mem
+end Hidama.Mem

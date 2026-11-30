@@ -1,5 +1,5 @@
-% record-fdb — MMOG single-row-commit cluster sizing, cost-minimized.
-% Capacity params come from the Lean model (RecordFdb/Scaling.lean #eval): a single logical store
+% hidama — MMOG single-row-commit cluster sizing, cost-minimized.
+% Capacity params come from the Lean model (Hidama/Scaling.lean #eval): a single logical store
 % sized for 400K single-row commits/s under the MMO shape (SLA rho=0.5, 10% retry, 0.6 hot-shard).
 % MiniZinc chooses minimal role counts AND the cheapest machine fleet that hosts them at >=4GB/core.
 

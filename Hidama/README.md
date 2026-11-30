@@ -1,4 +1,4 @@
-# RecordLayer — the Lean core + adapters
+# Hidama — the Lean core + adapters
 
 Hexagonal: a pure Lean domain behind an FDB-shaped `Storage` port.
 
@@ -9,7 +9,7 @@ Adapter/
   Fdb/       FdbStorage — the Storage port over libfdb_c (c/fdb_shim). Production.
   Mem/       MemStorage — in-memory, honoring the same contract (ordering + strict
              serializability + atomics) for fast unit tests without a cluster.
-Abi/         @[export] C ABI (→ include/record_layer.h, librecordfdb).
+Abi/         @[export] C ABI (→ include/hidama.h, libhidama).
 Rpc/         the native HTTP/3 (QUIC) RPC server over the C ABI.
 ```
 

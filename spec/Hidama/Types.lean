@@ -1,11 +1,11 @@
 /-!
-# record-fdb — shared canonical types (spec)
+# hidama — shared canonical types (spec)
 
 The byte-list aliases and the commit outcome, defined once for the whole library so the modules
 authored in parallel (`Key`, `Tuple`, `Value`, `Storage`, `Mem`) agree on one definition each.
 -/
 
-namespace RecordFdb
+namespace Hidama
 
 /-- Order-preserving byte encoding of one attribute (a tuple-layer element). -/
 abbrev Bytes := List UInt8
@@ -20,4 +20,4 @@ abbrev Val := List UInt8
 inductive CommitResult | ok | conflict | commitUnknown
   deriving DecidableEq, Repr
 
-end RecordFdb
+end Hidama

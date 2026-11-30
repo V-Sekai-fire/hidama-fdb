@@ -1,5 +1,5 @@
 {
-  description = "record-fdb — a relational-logic store on FoundationDB";
+  description = "hidama — a relational-logic store on FoundationDB";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";

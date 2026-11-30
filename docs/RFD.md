@@ -52,7 +52,7 @@ reads and writes. Storage is specialized for this shape; OLAP/scan-heavy is a no
   ways consistent with the relational model** — relational correctness (relations not bags, keys,
   ETNF, no NULLs) is never traded for ergonomics.
 - **Delivery: public FOSS repo under `github.com/V-Sekai-fire`, CI/CD, TDD.** Lean core exposes a
-  **C ABI** (`@[export]` → `librecordfdb` + `record_layer.h`); a native RPC over HTTP/3 (QUIC, no
+  **C ABI** (`@[export]` → `libhidama` + `hidama.h`); a native RPC over HTTP/3 (QUIC, no
   head-of-line blocking) wraps it (not PG
   wire); the Elixir integration is a **native Ecto adapter** (CockroachDB/PG wire ignored). Every
   milestone gate is a test written first; CI runs them against a real FDB; CD ships the store

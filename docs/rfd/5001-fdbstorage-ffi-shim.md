@@ -8,7 +8,7 @@ Full identifier: `urn:oid:1.3.6.1.4.1.66606.1.5.5001`. Numbering follows RFD6660
 ## Hook
 
 Every byte hidama stores crosses one seam: the FFI shim between the engine and FoundationDB. Today
-that seam is `c/fdb_shim.{h,c}` plus `RecordLayer/Adapter/Fdb/ffi/glue.c`, a blocking C wrapper
+that seam is `c/fdb_shim.{h,c}` plus `Hidama/Adapter/Fdb/ffi/glue.c`, a blocking C wrapper
 over `libfdb_c` that the Lean `FdbStorage` adapter calls through `@[extern]`.
 
 ## Intrigue
@@ -67,4 +67,4 @@ design:
 ## Not decided here
 
 - Transport (QUIC/HTTP-3 inside Flow's transport, or outside the simulation): ADR 0001 item 5.
-- The rename of code identifiers from `record-fdb` / `RecordLayer` to `hidama`: separate code PR.
+- The rename of code identifiers from `hidama` / `Hidama` to `hidama`: separate code PR.
