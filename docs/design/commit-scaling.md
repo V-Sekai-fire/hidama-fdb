@@ -68,6 +68,52 @@ is round-trip-bound ~1,000 commits/s per RFD §, so 400K is reached by launching
 not a faster one), bounded finally by the sequencer/hot-key wall. Not yet measured: the per-proxy/
 per-GRV absolute `µ` (needs CPU saturation) and the sequencer ceiling (needs enough committers to reach it).
 
+### Round 3 — the committer tier (the terminus)
+Commit path fully provisioned (`cp=4 grv=4 res=4 log=4`), ramping client machines:
+
+| committers | players | commits/s | p99 (max) | max node CPU |
+|---|---|---|---|---|
+| 2 | 800 | 867 | 10.0 s | 6% |
+| 4 | 1,600 | 4,012 | 6.2 s | 9% |
+| 6 | 2,400 | 5,953 | 9.2 s | **36%** |
+
+Throughput tracks committer count; the busiest node only reaches **36% CPU at 2,400 flat-out players**.
+So within affordable scale the bottleneck is the **committer/sim tier**, not FDB — the mole has walked
+up out of the storage layer. **This is the terminus:** the store scales as the RFD predicts (commit
+proxies + GRV whacked, throughput follows committers), and the next thing to build/scale is the
+**zone-sim / logic tier (M2)**, which does not exist yet. The mole now lives in the M2 milestone.
+
+## Terminology (game vs FDB — do not conflate)
+- **zone** — one world instance (VRChat-style), ~83 players.
+- **shard** — a *collection of zones* (a realm/grouping); in the store = **one logical database** =
+  one FDB key-prefix (RFD: "one logical database = one prefix; many coexist").
+- **FDB storage shard** — an infra-only key-range owned by a storage team; FDB auto-splits one logical
+  DB across many of these. **Not** the game shard. Scaling the game = adding *logical-DB shards*, not
+  worrying about FDB storage shards (those are automatic, given no hot keys).
+
+## Cost model — players / $hr / zone / shard
+**Scope (current): one shard.** The whole game is assumed to live in a single logical database for now;
+multi-shard (many logical DBs) is future. So the per-shard figures below are the **system** figures, and
+the single logical DB's **sequencer version-rate is the whole-game ceiling** — the one number still to
+measure (the spike was offer-bound, never reaching it). Hot-key avoidance is therefore mandatory: with
+one shard a contended key cannot be escaped by sharding.
+
+Per **shard** (= one logical DB, spread internally across FDB storage teams): commit rate = players × r
+(r ≈ 10 Hz sustained, RFD). One logical DB sustains ~400K commits/s (RFD gate) up to ~1.25M on a tuned
+cluster, bounded by its **single sequencer's version rate**.
+
+| metric (store side) | value |
+|---|---|
+| players/shard | ~40K (10 Hz) → ~100K (interest-managed / pushed to ~1M commits/s) |
+| zones/shard | ~480 – 1,200 (÷ ~83) |
+| $/hr/shard | ~$1.2 (400K ≈ 20% of a 13-node FDB) → ~$3 (1M ≈ ½ cluster), Fly est. |
+| players per store-$/hr | ~33K (flat across the range) |
+| $/hr/zone | ~$0.0025 |
+
+Grow the population by **adding shards (logical DBs)** past one sequencer's ceiling — linear: ~33K
+players per store-$/hr. Un-calibrated: the per-shard sequencer ceiling (needs a saturating run) and the
+**zone-sim tier $/hr** (the dominant, un-built M2 multiplier). Store cost alone is a small fraction.
+
 ## The whack-a-mole sequence and where it ends
 Add the limiting role, the mole jumps: **commit_proxy → resolver → log_server → storage** (each
 `min()` term in the model). The plateau we hit next is **offer-bound** (2 clients/600 players, each
@@ -77,8 +123,8 @@ Add the limiting role, the mole jumps: **commit_proxy → resolver → log_serve
 2. **hot keys** (a contended zone object = one storage server, unsplittable).
 
 That sequencer + hot-key wall is why 400K is a **per-logical-DB** number. Beyond it the levers are
-**software, not hardware**: ETNF/positional keyspace design so no hot key exists, and **sharding zones
-across logical DBs** when one sequencer's version rate is the wall.
+**software, not hardware**: ETNF/positional keyspace design so no hot key exists, and **adding shards
+(each a logical DB = a collection of zones)** when one sequencer's version rate is the wall.
 
 ## Oversubscription (commit proxies per core)
 `r*` proxies/core helps only while the core is idle during commit waits: optimal `r* ≈ 1 /

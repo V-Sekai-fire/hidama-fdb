@@ -55,6 +55,14 @@ GRV 1→4 gave **2.6× throughput and 16× lower p99**, breaking past round 1's 
 **GRV-starved**, as the RFD's "scaled GRV path" predicts. Knee at grv=4 (grv=8 regresses on 24 procs).
 **Two rounds: 796 → 5,370 commits/s, p99 9 s → ~400 ms**, from scaling commit proxies + the GRV path.
 
+**Round 3 — committer tier / terminus** (`evidence/fly_whackamole3.txt`). Fully-provisioned path
+(cp=4 grv=4 res=4 log=4), ramping client machines: 2→867, 4→4,012, 6→**5,953 commits/s**, with the
+busiest node only at **36% CPU** at 2,400 players. Throughput tracks committers; the store is not the
+limit. **The mole has walked up to the committer/zone-sim tier — the M2 logic-database milestone** (the
+store scales per the RFD; the next thing to build/scale is the sim tier, which doesn't exist yet). See
+[`docs/design/commit-scaling.md`](../../docs/design/commit-scaling.md) for the terminology (zone/shard/
+FDB-storage-shard) and the players/$hr/zone/shard cost model.
+
 ## Result
 Commit throughput is bound by the **commit-path pipeline** (commit-proxy/resolver/log count), the exact
 quantity the model sizes — the cp=1→4 slope (3.4×) **validates the model's structure** on real

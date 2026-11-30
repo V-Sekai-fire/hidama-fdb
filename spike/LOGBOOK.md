@@ -233,3 +233,14 @@ Round 2 whacks the GRV path left un-scaled in round 1. Fixed cp=4 res=2 log=3, d
 plateau was GRV-starved, as RFD §"400K" ("a scaled GRV path") predicts. Knee at grv=4 (grv=8 co-starves
 on 24 procs). Two rounds together: 796 → 5,370 commits/s, p99 9s → ~400ms, from commit proxies + GRV.
 Still offer/committer-bound beyond that; sequencer/hot-key wall unreached. Fly app auto-destroyed.
+
+## 2026-11-30 — RFD66606-5012 (cont.) — committer-tier round + terminology fix
+
+Round 3 (committer ladder, cp=4 grv=4 res=4 log=4): 2 clients→867, 4→4,012, 6→5,953 commits/s, busiest
+node only 36% CPU at 2,400 flat-out players. Throughput tracks committers; the store is not the limit —
+the mole has walked up to the committer/zone-sim tier, i.e. the M2 logic-database milestone (store
+scales per RFD; sim tier is the next thing to build). Terminus of the whack-a-mole reached.
+Terminology corrected in docs/design/commit-scaling.md: zone = world instance; shard = collection of
+zones = one logical DB (one FDB key-prefix); FDB storage shards are separate auto-managed infra — an
+earlier note conflated the two. Cost model (store side): ~33K players per $/hr, ~$0.0025/zone/hr,
+~40-100K players/shard, grow by adding logical-DB shards.
