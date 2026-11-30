@@ -80,4 +80,4 @@ quantity the model sizes — the cp=1→4 slope (3.4×) **validates the model's 
 hardware. It does not pin absolute `µ_cp`: the ~2,700/s plateau is **offer-bound** (2 clients, proxies
 never CPU-saturated), so pinning per-proxy capacity needs more committers. Past the hardware-whackable
 roles the series ends at the **sequencer/hot-key wall** (see the design doc) — why 400K is
-per-logical-DB, with keyspace design + logical-DB sharding as the remaining levers.
+per-logical-DB and, since multi-shard is a non-goal, the hard product ceiling; keyspace design (no hot keys) is the only lever to raise it.
