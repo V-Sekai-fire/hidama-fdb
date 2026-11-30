@@ -103,20 +103,34 @@ A web-validated review surfaced gaps, now incorporated; each maps to a milestone
 
 ## Milestones (gate each on the prior)
 
+> **Engine pivot — read the ladder through this lens** (see `docs/HANDOFF.md` and
+> `docs/hidama-design.md` → "Resolved architecture"). The engine is an **FDB Flow (C++) layer** run
+> under FDB's deterministic simulator (BUGGIFY) for seed-reproducible testing, deployed in prod as a
+> stateless client. This **supersedes the Lean-over-`libfdb_c` prototype on `main`**: that prototype
+> (the `spec/` theorems, the `libhidama`/`hidama.h` C ABI, the `c/` FFI shim) is the **reference
+> model + verification spec**, not the shipping engine. **M0/M1 below are recast on the Flow
+> engine**; the ladder ids and the gate-on-prior rule are unchanged. Lean stays **authoring** (a
+> handle-based AST emits Flow `.actor.cpp`, spike RFD66606-5003) **+ verification**.
+
 **M0 — spike + model.** Define the ETNF→FDB key mapping (relation/satellite subspaces, tuple-layer
 keys, clustered PK, one secondary index). Prototype in our stack: write a tuple + maintain its
 index in one FDB transaction; read it from a *second* instance (prove statelessness). **Lean
 spec** of the mapping: index-consistent-in-one-transaction, key uniqueness, satellite = absence
-(no NULL), round-trip. CI `spec` job builds it.
+(no NULL), round-trip. CI `spec` job builds it. **Done in the reference prototype** (Lean-over-
+`libfdb_c`, on `main`); the **Flow engine's own feasibility is proven** separately — a seed-
+deterministic `HidamaWorkload : TestWorkload` under `fdbserver -r simulation` (spike RFD66606-5007).
 
-**M1 — stateless store service.** Relations/satellites as subspaces; clustered PK; secondary
-indexes maintained in-transaction; continuations for scans over the 5 s/10 MB limits; structured
-records (large ones split); exposes a **C ABI** (`@[export]` → `libhidama` + `hidama.h`)
-and a thin **native RPC over HTTP/3 (QUIC, no head-of-line blocking)** over it (relational-algebra
-ops, not PG wire). **Smoke gate:** a C test
-calls the ABI; write via instance A → read via instance B → `fdbcli
-getrange` shows the subspace/index layout → kill A, instance B still serves. **Many-writer gate:**
-K instances, distinct-key single-row commits, strongly consistent, no lost/duplicated tuples.
+**M1 — stateless store service (Flow engine).** The engine is the **FDB Flow (C++) `FdbStorage`
+layer over `fdbclient` NativeAPI**, tested as a `TestWorkload` under the deterministic simulator
+(seed-reproducible, reusing the `HidamaWorkload` pattern). Relations/satellites as subspaces;
+clustered PK; secondary indexes maintained in-transaction; continuations for scans over the
+5 s/10 MB limits; structured records (large ones split). It keeps the embedding surface from the
+reference prototype: a **C ABI** (`@[export]` → `libhidama` + `hidama.h`) and a thin **native RPC
+over HTTP/3 (QUIC, no head-of-line blocking)** in **C** (ngtcp2 + nghttp3; the Rust quinn/h3
+prototype was dropped), relational-algebra ops, not PG wire. **Smoke gate:** a C test calls the ABI;
+write via instance A → read via instance B → `fdbcli getrange` shows the subspace/index layout →
+kill A, instance B still serves. **Many-writer gate:** K instances, distinct-key single-row commits,
+strongly consistent, no lost/duplicated tuples.
 
 **M2 — relational query + ETNF conformance + scale.** Query planner over indexes (select/project/
 join/restrict); shared cached schema/metadata; online index backfill. **ETNF gate:** no NULLs
@@ -137,9 +151,14 @@ exclusion/tuple-to-userset) as relational-algebra queries; a **policy port** gat
 **Lean gate:** check soundness + monotonicity theorems (reusing the stack's ReBAC types).
 **Consistency gate:** a write-then-check sees the write (no "new enemy").
 
-**M-SP — stored procedures (libriscv, TDD).** Embed `libriscv`; a host-call ABI (`query`/`put`/
-`getByIndex`/atomic) into the engine within the current transaction; instruction metering bounded
-to the 5 s/10 MB envelope; determinism gate (same inputs → same effects across OCC retries).
+**M-SP — stored procedures (RISC-V in Flow, TDD).** The authoritative stored proc is a **RISC-V
+interpreter written as a Flow `ACTOR`** (spikes RFD66606-5010/5011), *not* `libriscv` ported into
+Lean — the C++/Flow engine removes that language crossing, so the old "port libriscv to Lean" plan
+is **reversed**. An ECALL is a `wait()` (suspend/resume is trivial, dissolving risk R1) and the VM
+is Sim2-deterministic by construction. A host-call ABI (`get`/`set`/`commit`/`getByIndex`/atomic +
+range-read and a lease-guarded commit) drives the ambient transaction; instruction metering bounded
+to the 5 s/10 MB envelope; determinism gate (same inputs → same effects across OCC retries). The
+`libriscv` **JIT is client/dirty-tier only** (godot-sandbox, speed), never the authoritative path.
 
 **M3 — hot aggregates + ops.** Atomic-mutation index/aggregate types for contended keys;
 contention/retry handling; FDB→S3 backup wired; optional pluggable index types (spatial, vector)
