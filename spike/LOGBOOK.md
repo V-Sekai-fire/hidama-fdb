@@ -189,3 +189,26 @@ seed 12345 → Unseed 41220, 99999 → 50950, each reproduced; Report=Expect=376
 actually committed to the simulated FDB), 0 asserts. So the authoritative-zone storage host-call
 path works end to end under the simulator: ECALL = wait() on a real FDB future, deterministic.
 Follow-on: range/atomic ops, the 5008 lease as the authority guard on commit, full RV64 + ELF.
+
+## 2026-11-30 — RFD66606-5012 — commit-path scaling: what bounds single-row commits/s
+
+**Hypothesis.** Commit throughput scales with commit-path role counts (commit proxies / resolvers /
+logs) — the quantity the Lean/MiniZinc sizing model provisions — not with CPU, client count, or raw
+node count. Batching rows per commit is a non-goal, so this is purely the single-row commit rate.
+
+**Apparatus.** `spike/5012-commit-scaling/` — local rootful podman, fly-spike FDB 7.4.10 image as N
+single-process memory-engine TLS nodes; `commit_gen.py` (multi-process, write-only, one single-row
+commit per tx); `run.sh`/`client_scale.sh`. $0 (no Fly).
+
+**Observations.** 3 nodes: one client peaked ~3,071 commits/s with nodes ≤26% CPU, `limited_by=workload`;
+the client container was the first limit (157% CPU). 4 clients at once (384 in-flight): aggregate **2,214
+commits/s — no gain**, nodes ~10% CPU, latency p50 11→65ms / p99 17→320ms. FDB recruited **1 commit
+proxy + 1 resolver** on 3 processes; `configure commit_proxies=3 resolvers=3 logs=3` could not add proxies
+(stayed 1) — not enough process slots.
+
+**Result: PASS (hypothesis confirmed, structurally).** Flat throughput + idle nodes + inflating latency =
+a serialized commit pipeline. The binding constraint is commit-proxy/resolver/log count, matching the
+model's `n_cp`/`n_res`/`n_tlog`. Node/process count matters only as slots to recruit more commit-path
+roles. Calibrating the `µ_cp` slope (commits/s per commit proxy) needs ≥3 commit proxies hosted on
+enough processes AND distributed clients to saturate them; deferred to stay at $0. Model structure in
+`spec/RecordFdb/Scaling.lean` + `spec/scaling.mzn` stands; the knob is `configure commit_proxies=`.

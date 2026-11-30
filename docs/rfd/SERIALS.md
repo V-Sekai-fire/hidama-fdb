@@ -23,6 +23,7 @@ renumber it.
 | 5009 | [`spike/5009-zone-float-determinism/`](../../spike/5009-zone-float-determinism/README.md) — hardware-float guest interp≡JIT determinism | 2026-11-29 |
 | 5010 | [`spike/5010-flowrv/`](../../spike/5010-flowrv/README.md) — a RISC-V (RV64I) interpreter as a Flow ACTOR | 2026-11-29 |
 | 5011 | [`spike/5011-flowrv-storage/`](../../spike/5011-flowrv-storage/README.md) — the Flow RISC-V interpreter does real FDB storage (get/set/commit via ECALL) | 2026-11-29 |
+| 5012 | [`spike/5012-commit-scaling/`](../../spike/5012-commit-scaling/README.md) — commit-path scaling: single-row commits/s vs cluster size, calibrating the Lean/MiniZinc sizing model | 2026-11-30 |
 
 ## Retired
 
