@@ -412,9 +412,12 @@ tracked-reads the pre-existing authority relation and performs the write only if
 closing a read-your-writes steal. grab = claim / keep = keep / release = release on the `holds` key;
 authority ricochet = release→claim. Proven against a native in-memory referee running the same core:
 **fork-count 0, conflict > 0** under N×M contention; valid rv64i ELF; same-seed runs bit-identical
-(deterministic). Stage C (full in-sim over FDB) is gated on one host fix — the ECALL read path needs an
-`onError`/`future_version` retry (the 9-ECALL byte-smoke never drew a transient; a realistic guest
-deterministically does); commit conflicts (1020) stay surfaced, not auto-retried. The two-key
+(deterministic). Stage C (full in-sim over FDB) **passes** on the fixed host (`6881edcac`, which retries
+transient reads via `tr.onError` and buffers op-30 writes across retries): two same-seed runs across 7
+concurrent sim machines on a shared keyspace both `Report=0`, `Faulted=0`, identical `Unseed 45513` —
+fork-free and bit-identical, so the authority thesis holds in-sim. `conflict>0` is proven in the native
+mock (injected concurrency); in-sim the Sim2 scheduler serializes guarded commits to the shared key, so
+a no-contention instance legitimately shows `conflict=0` (not a failure). PR #27 ready for review. The two-key
 owner/controls case (grab setting `holds` AND `owner` atomically; take guarding `holds` while writing
 `owner`) is deferred with cube `Transform`/`Motion` state. A2 re-run (fork 7.3.81): 64p 1489 / 144p 1074
 committed/s, conflict ≤0.1%, fork-count 0 — appended to `evidence/results.txt`.
