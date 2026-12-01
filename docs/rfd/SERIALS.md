@@ -25,6 +25,7 @@ renumber it.
 | 5011 | [`spike/5011-flowrv-storage/`](../../spike/5011-flowrv-storage/README.md) — the Flow RISC-V interpreter does real FDB storage (get/set/commit via ECALL) | 2026-11-29 |
 | 5012 | [`spike/5012-commit-scaling/`](../../spike/5012-commit-scaling/README.md) — commit-path scaling: single-row commits/s vs cluster size, calibrating the Lean/MiniZinc sizing model | 2026-11-30 |
 | 5013 | [`spike/5013-entity-etnf/`](../../spike/5013-entity-etnf/README.md) — entity-server in ETNF: model the 100-byte entity packet as relations + AOI query + authoritative tick-commit (M2 first slice) | 2026-11-30 |
+| 5014 | [`spike/5014-netphys-rebac/`](../../spike/5014-netphys-rebac/README.md) — networked-physics authority in REBAC (Oculus cube-sandbox on hidama): ownership/authority as REBAC relations in the serializable commit, zero forks by construction | 2026-11-30 |
 
 ## Retired
 

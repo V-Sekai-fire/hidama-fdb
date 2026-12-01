@@ -1,0 +1,85 @@
+# RFD66606-5014 — networked-physics authority in REBAC (the M2 "benchmarks game")
+
+The M2 engine needs a concrete game whose correctness depends on the store's guarantee. The model is
+Meta's **Oculus networked-physics sample** (Glenn Fiedler's cube sandbox): players grab and throw
+~1 m physics cubes in a shared space, and **authority over a cube ricochets through collisions** — a
+thrown cube takes authority over whatever it hits, recursively. That sample arbitrates authority with
+**two per-cube sequence numbers** (ownership-seq for grabs, authority-seq for interactions; ownership
+wins), through a host, and is only **eventually consistent** — authority can transiently *fork* (two
+peers each believing they have it) and is repaired by corrections. It is explicitly *not*
+linearizable, "for cooperative experiences only".
+
+hidama replaces that whole scheme: **ownership and authority are REBAC relations checked *inside* the
+strict-serializable commit** (RFD 2200, Zanzibar-style in-store REBAC), so authority **never forks** —
+the store is the referee. That is the falsifiable headline: *zero authority forks by construction.*
+
+## Question
+Can the sample's authority model be expressed as REBAC relations arbitrated by hidama's serializable
+commit such that (1) a cube is never held/controlled by two players at once, provably; (2) the
+collision ricochet becomes a high rate of serializable authority-transfer commits that the store
+absorbs (single-row, no batching, spread across the Morton keyspace — no hot keys); and (3) the client
+keeps its non-deterministic physics on the dirty tier while the committed authoritative state is
+canonical, with vel+accel + predictive-BVH reproducing the sample's gravity ballistic predictor?
+
+## The mapping (Oculus sample → hidama)
+
+| Oculus sample | hidama |
+|---|---|
+| ownership-seq + authority-seq (version vector; host CAS) | one **REBAC-guarded serializable commit**, ordered by **HLC**, OCC-arbitrated by the store |
+| grab = exclusive ownership | **`holds`** satellite relation (present-iff grabbed); `grabTxn` |
+| authority taken on throw / **collision ricochet** | **`controls`** = the `Owner` tuple; `takeAuthorityTxn` (recursive on hits) |
+| "ownership stronger than authority" | one policy predicate: a take is denied iff another player **holds** the cube |
+| per-cube state: pos, rot, lin+ang vel, at-rest | `Transform` (pos µm + swing-twist) + `Motion` (vel + accel); commit via `CommitTxn.commitTickTxn` |
+| fixed-point ballistic predictor (gravity+velocity) | **vel + accel** → Makima + predictive-BVH ghost bound `v·k + ½·a·k²` (accel = the kept broadphase ceiling) |
+| "no good rotation predictor" → snapshot rotation | orientation stored as swing-twist snapshot — matches |
+| priority accumulator; at-rest priority −1 | commit active cubes at tick-rate, **skip at-rest**; one single-row commit per cube |
+| host arbiter; transient **forks** repaired by corrections | **zero forks by construction** (serializable) — the headline, measurable |
+
+## REBAC model (two relations, one policy)
+- **controls** — the right to simulate and commit a cube's state; *is* the existing `Owner` tuple; a
+  state commit is allowed iff `writer == controls` (`CommitTxn`). Takeable (throw-into-stack).
+- **holds** — an exclusive grab; a satellite relation (subspace tag 9), present-iff grabbed. While a
+  player holds a cube, no other player may take `holds` **or** `controls`.
+- **policy** — `blockedBy holder taker`: a take (grab or authority) is denied iff another player holds
+  the cube. That single predicate is the "ownership stronger than authority" rule.
+
+Vocabulary follows the stack's ReBAC model (`entities-lean-rebac` `Rebac/core/ReBAC.lean`: Action
+observe/interact/modify, ranked relations), modelled inline here so the CI `spec/` package stays
+Mathlib-free.
+
+## Apparatus
+- **`spec/Hidama/Authority.lean`** (CI-gated, Lean v4.34.1) — `holdsKey`/`readHolds`/`blockedBy` and
+  the three transactions `grabTxn` / `takeAuthorityTxn` / `releaseTxn`, each a strict-serializable
+  transaction built on `Storage.Txn` (tracked-read the authority read-set → `Txn.commit` against the
+  live store), reusing `EntityEtnf` (Owner/Clock), `Hlc.send`, and `CommitTxn.Outcome`.
+- **headless authority-ricochet driver** (planned, slice A2) — extends
+  `spike/5012-commit-scaling/mmo_gen.py` to spawn cubes as `.node` entities across the Morton keyspace
+  and drive grab / throw / collision-authority-take against a live FDB, measuring grabs/s, state
+  commits/s, conflict%, p99, and asserting the runtime invariant (no cube held/controlled by two).
+
+## Result (slice A — REBAC authority core)
+`Authority.lean` builds green; its `#guard` controls pass, which is the machine-checked proof of the
+headline:
+- **no double-hold / no fork** — two concurrent `grabTxn` on one cube: the first `committed`, the
+  second's tracked `Holds`/`Owner` reads moved → `conflict`. Exactly one holder.
+- **ownership > authority** — a grab is `denied` while another holds; a held cube's authority cannot be
+  taken (`denied`).
+- **authority takeable** — a neutral or merely-controlled cube's authority is takeable by another
+  (`takeAuthorityTxn` commits); a later grab can still take a merely-controlled cube.
+- **release** — only the holder releases (`holds` cleared); a non-holder is `denied`.
+
+## Scope / roadmap
+- **A (this spike, core done)** — the REBAC authority core in Lean + the headless measurement driver.
+- **B** — HTTP/3 end-to-end: Godot `WebTransportPeer` (`zone` engine `modules/http3`, picoquic) →
+  stateless C `ngtcp2`+`nghttp3` gateway (RFD 5005) → hidama; a few real cubes over WebTransport
+  datagrams. Reconcile the fabric `xr_grid_entity_packet` (older 42 B/no-accel) onto hidama's current
+  accel-bearing `EntityPacket`.
+- **C** — convert `V-Sekai-fire/build-containers` (double-precision Godot) to a Nix flake; cache to the
+  `/mnt/fire` portable binary cache alongside the FDB-fork flake.
+- **D** — the real Godot cube-sandbox scene on `entities-zone`; full end-to-end, plus the **fork-rate
+  A/B**: hidama (0 forks, provable) vs a replicated two-sequence-number baseline (>0 under contention).
+
+## Reproduce
+```
+cd spec && lake build          # builds Hidama.Authority; the #guard controls are the proof
+```

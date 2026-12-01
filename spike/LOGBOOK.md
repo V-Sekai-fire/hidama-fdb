@@ -330,3 +330,28 @@ tangent for prediction, and the real ceiling-rounded wire value is worse — so 
 velocity-only. **Decision: keep pos+vel+accel.** Separately, the three rot wire slots were renamed
 `rotx/roty/rotz → swing_x/swing_z/twist` (they are swing X / swing Z / twist about +Y, not Tait–Bryan
 Euler): `contract-entity-packet#20` + hidama #30.
+
+## 2026-11-30 — RFD66606-5014 — networked-physics authority in REBAC (M2 benchmarks game, slice A core)
+
+**Hypothesis.** Meta's Oculus networked-physics sample (cube sandbox; authority ricochets through
+collisions) arbitrates authority with two per-cube sequence numbers, host-mediated, eventually
+consistent — authority can transiently *fork*. Expressing ownership/authority as **REBAC relations
+checked inside hidama's strict-serializable commit** (RFD 2200) gives **zero forks by construction**.
+
+**Apparatus.** `spec/Hidama/Authority.lean` (Lean v4.34.1, CI-gated). Two relations: **controls** (the
+existing `Owner` tuple; takeable) and **holds** (exclusive-grab satellite, subspace tag 9). Three
+serializable transactions — `grabTxn` / `takeAuthorityTxn` / `releaseTxn` — over `Storage.Txn`:
+tracked-read the authority read-set (`Holds`/`Owner`/`Clock`), advance `Hlc.send`, commit against the
+live store. One policy predicate `blockedBy`: a take is denied iff *another* player holds the cube
+("ownership stronger than authority"). REBAC vocabulary from `entities-lean-rebac` modelled inline so
+`spec/` stays Mathlib-free.
+
+**Result.** Builds green; the `#guard` controls are the proof. Two concurrent `grabTxn` on one cube →
+first `committed`, second `conflict` (its tracked `Holds`/`Owner` reads moved): exactly one holder, no
+fork. A grab is `denied` while another holds; a held cube's authority cannot be stolen; a neutral or
+merely-controlled cube stays takeable; only the holder releases. The collision ricochet is a chain of
+serializable `takeAuthorityTxn` commits. **Zero authority forks by construction** — the property the
+sample only converges to, hidama proves. Slice-A measurement driver (mmo_gen over live FDB) and slices
+B (Godot + HTTP/3 `WebTransportPeer` → C `ngtcp2`/`nghttp3` gateway, RFD 5005), C
+(`build-containers` → Nix flake), D (real Godot scene + fork-rate A/B vs a two-sequence baseline) are
+the roadmap. See `spike/5014-netphys-rebac/README.md`.

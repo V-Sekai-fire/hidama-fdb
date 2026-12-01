@@ -11,3 +11,4 @@ import Hidama.EntityEtnf
 import Hidama.PositionalKey
 import Hidama.EntityOps
 import Hidama.CommitTxn
+import Hidama.Authority
