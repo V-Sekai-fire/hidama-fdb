@@ -22,7 +22,12 @@ briefly put one entity in two places.
 
 **The consolidation.** In the new design every zone shares **one logical FoundationDB**, so a
 hand-over is a **single strict-serializable commit** that atomically moves the entity's `(zone, gid)`
-key. There is no STAGING/INCOMING limbo, no ACK, no RTT timeout, and **double-hand-over is
+key. The source and target zones are different subspaces of the **same cluster**, generally on
+different shards, but FDB's own commit path (commit proxy → resolvers → tlogs) makes that cross-shard
+write atomic and strict-serializable in **one transaction** — **no two-phase or parallel-commit
+protocol is needed**, and adding one would break the single-commit guarantee that yields zero forks.
+(A cross-*cluster* hand-over would need a cross-domain atomic commit, but multi-datacenter is a
+non-goal.) There is no STAGING/INCOMING limbo, no ACK, no RTT timeout, and **double-hand-over is
 impossible** — the same collapse the authority fork underwent (`Authority.lean`). The SQLite crash
 journal becomes **logic programming in FoundationDB** — hidama's relational-logic relations (ETNF),
 committed and queried under strict serializability, *are* the log, replacing fz's serialize-the-DB-
