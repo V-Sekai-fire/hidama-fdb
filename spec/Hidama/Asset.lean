@@ -163,6 +163,12 @@ def discriminatorOf (avg : Nat) : Nat :=
   let a := Float.ofNat avg
   (a / (-1.42888852e-7 * a + 1.33237515)).toUInt64.toNat
 
+-- The real discriminator (avg = 64 KiB ⇒ ~49535). `Float` keeps it off the `#guard`-evaluated path,
+-- so evaluated `chunkSpans` takes an explicit integer discriminator and `chunkSpansAvg` (below) is
+-- the real entry point. Diffing a static desync-release `.caibx`'s chunk-id hexes against this port
+-- is the remaining true-golden gate (desync is not installed on this box).
+#eval discriminatorOf 65536
+
 /-- Content-defined chunk boundaries, exactly `chunk_spans`: a 48-byte buzhash window, cut when the
     chunk reaches `max` or `h % disc == disc-1`, never below `min`. Returns the chunk byte-lists. -/
 def chunkSpans (data : List UInt8) (min max disc : Nat) : List (List UInt8) := Id.run do
@@ -189,6 +195,11 @@ def chunkSpans (data : List UInt8) (min max disc : Nat) : List (List UInt8) := I
   if !cur.isEmpty then
     spans := cur.reverse :: spans
   return spans.reverse
+
+/-- Real entry point: the discriminator comes from `avg` via the desync float formula (default
+    min/avg/max = 16 KiB / 64 KiB / 256 KiB). Not on the `#guard` path (it uses `Float`). -/
+def chunkSpansAvg (data : List UInt8) (min : Nat := 16384) (avg : Nat := 65536) (max : Nat := 262144) : List (List UInt8) :=
+  chunkSpans data min max (discriminatorOf avg)
 
 /-! ## compression stage — byte RLE standing in for zstd (invertible, round-trip checked) -/
 
@@ -361,10 +372,22 @@ def Fetch.result (f : Fetch) : Option (List UInt8) := if f.err then none else ga
 
 -- ── controls ─────────────────────────────────────────────────────────────────────────────────────
 
--- SHA-512/256 FIPS 180-4 test vector: SHA-512/256("abc").
-#guard sha512_256 [0x61, 0x62, 0x63] ==
+-- SHA-512/256 NIST/FIPS 180-4 test vectors (empty, "abc", and the 112-byte two-block message that
+-- straddles the length word — catches padding/block-count bugs).
+#guard sha512_256 "".toUTF8.toList ==
+  [0xc6,0x72,0xb8,0xd1, 0xef,0x56,0xed,0x28, 0xab,0x87,0xc3,0x62, 0x2c,0x51,0x14,0x06,
+   0x9b,0xdd,0x3a,0xd7, 0xb8,0xf9,0x73,0x74, 0x98,0xd0,0xc0,0x1e, 0xce,0xf0,0x96,0x7a]
+#guard sha512_256 "abc".toUTF8.toList ==
   [0x53,0x04,0x8e,0x26, 0x81,0x94,0x1e,0xf9, 0x9b,0x2e,0x29,0xb7, 0x6b,0x4c,0x7d,0xab,
    0xe4,0xc2,0xd0,0xc6, 0x34,0xfc,0x6d,0x46, 0xe0,0xe2,0xf1,0x31, 0x07,0xe7,0xaf,0x23]
+#guard sha512_256 ("abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu").toUTF8.toList ==
+  [0x39,0x28,0xe1,0x84, 0xfb,0x86,0x90,0xf8, 0x40,0xda,0x39,0x88, 0x12,0x1d,0x31,0xbe,
+   0x65,0xcb,0x9d,0x3e, 0xf8,0x3e,0xe6,0x14, 0x6f,0xea,0xc8,0x61, 0xe1,0x9b,0x56,0x3a]
+-- Chunker self-consistency golden (real min/avg/max): a sub-16 KiB input never reaches `min`, so it
+-- is exactly one span = the whole input, whose id is the NIST SHA-512/256 — anchoring chunk → id to
+-- the vectors above. (A static desync .caibx hex diff remains the independent true-golden gate.)
+#guard chunkSpans "abc".toUTF8.toList 16384 262144 49535 == ["abc".toUTF8.toList]
+#guard (chunkSpans "abc".toUTF8.toList 16384 262144 49535).map sha512_256 == [sha512_256 "abc".toUTF8.toList]
 -- The compression stage is invertible (the zstd stand-in's round-trip law).
 #guard rleDec (rleEnc [5,5,5,7,7,7,7]) == [5,5,5,7,7,7,7]
 #guard (rleEnc [9,9,9]).length < ([9,9,9] : List UInt8).length * 2  -- it actually compresses runs
