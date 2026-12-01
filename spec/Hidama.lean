@@ -15,3 +15,4 @@ import Hidama.Authority
 import Hidama.Zone
 import Hidama.Macaroon
 import Hidama.Transfer
+import Hidama.Asset
