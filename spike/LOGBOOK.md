@@ -365,3 +365,14 @@ serializable transactions (no auto-retry) against a single local `weftspun-fdb` 
 absolute throughput is client/GIL-bound (not the 5012 multi-node ceiling); `Scaling.lean` `mu*`
 calibration needs a CPU-saturated multi-role cluster and rides with slice D. Evidence:
 `spike/5014-netphys-rebac/evidence/results.txt`.
+
+**Slice B gateway half (2026-12-01) — WebTransport/HTTP-3 → REBAC commit.** `gateway.cpp` links fz's
+native WebTransport/QUIC stack (`fz_quic`: picoquic + picotls on mbedTLS, mutual TLS) and `libfdb_c`. A
+client opens a QUIC+mTLS connection, brings up a WebTransport session on `/zone`, and sends authority
+requests as WT datagrams; the gateway runs each as the REBAC commit against hidama and replies. Live:
+grab→committed, grab-while-held→denied, owner-state→committed, non-owner-state→denied,
+non-holder-release→denied, holder-release→committed, take-authority-neutral→committed — the A1/A2
+policy now enforced across a real HTTP/3 session into serializable commits. The inter-peer UDP relay is
+in-process (deterministic); mbedTLS x509 verify uses the wall clock, so the cert window must bracket
+it (error 298 = bad_certificate when it does not). The Godot `WebTransportPeer` client and a real UDP
+socket ride on slice C. Evidence: `spike/5014-netphys-rebac/evidence/gateway-run.txt`.
