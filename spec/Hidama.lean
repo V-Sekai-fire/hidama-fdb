@@ -14,3 +14,4 @@ import Hidama.CommitTxn
 import Hidama.Authority
 import Hidama.Zone
 import Hidama.Transfer
+import Hidama.Asset
