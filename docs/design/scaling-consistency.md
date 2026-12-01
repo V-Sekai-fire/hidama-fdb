@@ -17,8 +17,13 @@ scale with FDB's commit pipeline, not a primary:
 - **Only genuine same-key contention** is OCC-bound (abort/retry) → that data uses atomic
   mutations instead. Distinct-key OLTP (per-player/per-entity rows) never contends — **but avoid
   monotonic keys** (sequential PKs, append-only/monotonic index entries, unsharded counters), which
-  hotspot a single storage team: use random/hashed PK distribution, shard hot counters, atomic ops
-  (not read-modify-write), and batch GRV.
+  hotspot a single storage team: use the **positional / Morton (Z-order) keyspace** (`PositionalKey`),
+  which spreads single-row commits across shards *and* preserves AOI locality (a random/hashed PK would
+  scatter it and kill range reads) and keeps each authority decision a single key (`holds`) so
+  contention serializes rather than forks; shard hot counters, atomic ops (not read-modify-write), and
+  batch GRV. This positional-keyspace design — not key hashing — is the lever that moves the single
+  logical DB's sequencer/hot-key **commit wall** (see `commit-scaling.md`), since multi-datacenter is a
+  non-goal.
 
 No batching, no conflict resolution, no primary — and it is one logical database (one subspace),
 not sharded into many, so the app sees a single relational store.
@@ -123,14 +128,17 @@ with *Efficiency*); the same sandbox the stack's godot-sandbox already uses. Why
   the flake's clang → `dlopen`** with the deterministic flags above. Only the FDB client stays C (its
   stable C ABI is unavoidable). **Highest-risk/scope item** — stage it: a Lean interpreter first (pin
   semantics + determinism in `spec/`), then the emit-C JIT for production speed.
-- **Isolated & safe.** The guest cannot escape; its only effects are **host-calls** into the engine
-  (vmcall-style — `query`, `put`, `getByIndex`, atomic mutations), all through the FDB-shaped
-  `Storage` contract and the current transaction.
+- **Isolated & safe.** The guest cannot escape; its only effects are **host-calls** into the
+  **relational-logic engine** (vmcall-style — relational `query` / `getByIndex` / AOI reads and the
+  **referee-gated guarded commit**: the REBAC authority check applied at the host ECALL boundary inside
+  the strict-serializable commit), never the raw `Storage` port; the guest supplies behaviour, never
+  the authority decision — the store is the referee.
 - **Embeddable, low overhead, cross-arch** (procs are RISC-V; host is any platform the flake builds).
 
 Division of labor: the **declarative** side is the relational-logic (Datalog/miniKanren) engine; the
 **imperative/transactional** side is libriscv stored procs — both in the engine, both over the
-`Storage` contract, both strongly consistent. (the alternative is WASM; libriscv wins for
+**relational-logic engine surface** (the `Storage` contract is the engine's own substrate, beneath the
+guest, not a guest surface), both strongly consistent. (the alternative is WASM; libriscv wins for
 determinism + the stack's existing godot-sandbox tooling.)
 
 **Cutting a layer — the zone/game server as a stored proc.** The stack's zone logic already runs as

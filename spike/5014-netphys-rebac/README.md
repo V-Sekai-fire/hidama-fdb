@@ -122,7 +122,32 @@ x509 uses it). The Godot `WebTransportPeer` client (the same `/zone` session) ri
 - **D** — the real Godot cube-sandbox scene on `entities-zone`; full end-to-end, plus the **fork-rate
   A/B**: hidama (0 forks, provable) vs a replicated two-sequence-number baseline (>0 under contention).
 
+## Beyond authority: zone hand-over, cross-cluster transfer, asset store
+
+Spike 5014 also carries three ETNF-on-FDB specs built on the same REBAC-in-the-commit idea:
+
+- **Zone hand-over (`spec/Hidama/Zone.lean`, 5 `#guard`s).** fz's `FabricZone` moved an entity between
+  zones with a three-phase intent/ACK protocol (OWNED→STAGING→INCOMING→ACK, RTT-timed, double-handover
+  hazards). Because all zones share one logical FDB, that collapses to a **single strict-serializable
+  commit** that atomically moves the `(zone, gid)` key — no limbo, no ACK, double-hand-over impossible.
+- **Cross-cluster border transfer (`spec/Hidama/Transfer.lean`, 9 `#guard`s; `Macaroon.lean`, 7).** A
+  region crossing cannot be one commit (two clusters), but it is a rare, latency-tolerant **border
+  crossing**: a fenced macaroon baton-pass per **RFD66606-2288** (guest capabilities as macaroons),
+  minted from a REBAC check (**RFD66606-2200**) with caveats `[vm, verb, object, expires, epoch]`,
+  HMAC-chain attenuation-only (superfly/macaroon scheme). exit stamp (source) → durable passport in
+  transit → entry stamp (dest), fenced by a monotonic transfer-epoch so the entity is in exactly one
+  jurisdiction and a crash in transit is recoverable, never forked.
+- **Content-addressed asset store (`spec/Hidama/Asset.lean`, 25 `#guard`s).** fz's casync re-homed onto
+  ETNF-on-FDB: `Chunk(id)→bytes` keyed by content digest (dedup + integrity for free), `Asset(root)→
+  index` content-addressed (immutable). Real buzhash CDC + SHA-512/256 + caibx + CH_ASSET fetch modelled;
+  compression abstracted (RLE stand-in, zstd in the native impl). Native implementation (real `libzstd`
+  + OpenSSL `EVP_sha512_256`) in the FDB fork: `V-Sekai-fire/datasource-foundationdb#25` (17/17 standalone
+  checks + gate-1 links under the fork CMake).
+
+The chunk ids are standard SHA-512/256-of-plaintext and the Morton key is the proven `PositionalKey`, so
+the Lean specs and the native fork implementation produce identical bytes by construction.
+
 ## Reproduce
 ```
-cd spec && lake build          # builds Hidama.Authority; the #guard controls are the proof
+cd spec && lake build          # builds Hidama.Authority (+ Zone, Transfer, Asset, Macaroon); #guards are the proof
 ```

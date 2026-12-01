@@ -153,10 +153,13 @@ proxies and a scaled GRV path, so it is not the batched-operations figure.
 Many stateless instances issue those commits in parallel and FoundationDB serializes them, so
 throughput grows by adding instances up to the pipeline bound. Only genuine same-key contention is
 OCC-bound, and that data uses atomic mutations instead. Distinct-key OLTP per player or per entity
-never contends, so the keys avoid monotonic patterns that hotspot one storage team: random or
-hashed primary-key distribution, sharded hot counters, atomic operations in place of
-read-modify-write, and batched GRV. It stays one logical database under one subspace, so the
-application sees a single relational store.
+never contends, so the keys avoid monotonic patterns that hotspot one storage team: the positional /
+Morton (Z-order) keyspace spreads single-row commits across shards while preserving AOI locality (a
+random or hashed primary key would scatter it and defeat range reads) and keeps each authority
+decision a single key so contention serializes rather than forks, sharded hot counters, atomic
+operations in place of read-modify-write, and batched GRV. This positional-keyspace design is the
+lever that moves the sequencer/hot-key commit wall, since multi-datacenter is a non-goal. It stays one
+logical database under one subspace, so the application sees a single relational store.
 
 ## Efficiency: round-trips, not bytes
 
@@ -311,17 +314,22 @@ fails with the seed if two instances ever hold overlapping valid leases.
 
 ### Host-call ABI and metering
 
-There is one host-call catalog and two lowerings. The `Storage`-contract surface is defined once in
-the Lean AST. The emitter lowers each operation to a direct `fdbclient` C++ call, with an async
+There is one host-call catalog and two lowerings. The **relational-logic engine** surface is defined
+once in the Lean AST — the guest sees relational ops and the guarded commit, never raw keys; the raw
+`Storage`/KV contract is the engine's own lower shim, beneath the guest. The emitter lowers each operation to a direct `fdbclient` C++ call, with an async
 operation as a `wait`. The libriscv shim lowers the same operation to a RISC-V ECALL, with an async
 operation as stop-guest, actor-wait and resume-guest. Both share the handle model, where every
 non-scalar is an unsigned id into per-transaction host tables and a buffer passes as a checked
 pointer and length, and both share the status enum (ok, conflict 1020, commit-unknown 1021,
 too-old 1007, too-large 2101, meter-exceeded) and the per-operation sync-or-async and byte-cost
 tags. The guest ECALL table carries the operation number in a7 and scalars in a0 to a6, and returns
-a status in a0 and an out-handle in a1: get, getByIndex and getRange are async; put, clear,
-clearRange and the atomic mutations are sync; commitDurableEvent is an async versionstamped append;
-and handle and buffer alloc, read, write and free are sync.
+a status in a0 and an out-handle in a1: the relational reads query, getByIndex and aoiRange are async;
+writes go through one path, the referee-gated guarded commit (async) — the host reads the REBAC
+authority relation and applies the write only if the writer holds it, serializably (grabTxn /
+commitTickTxn), so the store is the referee at the ECALL boundary, not the guest; the conflict-free
+atomic mutations (sync) and commitDurableEvent (async versionstamped append) are channels of that same
+authority-gated commit; raw put, clear and clearRange are not guest ECALLs but the engine's `Storage`
+substrate beneath the guarded commit; and handle and buffer alloc, read, write and free are sync.
 
 Metering has two regimes, keyed on whether the guest holds a transaction. For an in-transaction
 proc, and for the sim's own short save and event transactions, an instruction budget is the
