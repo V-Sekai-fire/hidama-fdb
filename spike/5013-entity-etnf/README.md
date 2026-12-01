@@ -12,7 +12,7 @@ Does the entity-server's authoritative state model in **ETNF** (no NULLs, satell
    per player, not 64/s), so the relay carries movement and the store carries only authoritative mutations;
 2. the **area-of-interest (AOI) read** expressed as one relational-logic **range query** over a
    positional key (no hot keys — the only lever, since multi-datacenter is a non-goal); and
-3. the mutation committed over the **5011 Flow-actor storage path** (ECALL get/set/commit)?
+3. the mutation committed over the **5011 Flow-actor storage path** — the raw get/set/commit ECALLs are the storage *substrate*; the guest-facing surface is the engine's referee-gated guarded commit (see `docs/design/stored-procs-under-flow-engine.md`)?
 
 ## The packet (contract, 100 B, integral — models exactly, no floats)
 Canonical fields (source of truth `V-Sekai-fire/contract-entity-packet`): `gid` · `pos` (pumx/pumy/pumz,

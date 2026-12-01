@@ -155,8 +155,10 @@ exclusion/tuple-to-userset) as relational-algebra queries; a **policy port** gat
 interpreter written as a Flow `ACTOR`** (spikes RFD66606-5010/5011), *not* `libriscv` ported into
 Lean — the C++/Flow engine removes that language crossing, so the old "port libriscv to Lean" plan
 is **reversed**. An ECALL is a `wait()` (suspend/resume is trivial, dissolving risk R1) and the VM
-is Sim2-deterministic by construction. A host-call ABI (`get`/`set`/`commit`/`getByIndex`/atomic +
-range-read and a lease-guarded commit) drives the ambient transaction; instruction metering bounded
+is Sim2-deterministic by construction. A host-call ABI — relational reads (`query`/`getByIndex`/AOI
+range-read) and the **referee-gated guarded commit** (the REBAC authority check applied at the host
+ECALL boundary inside the strict-serializable commit; the lease-guarded commit is one channel), not
+raw key put/set — drives the ambient transaction; instruction metering bounded
 to the 5 s/10 MB envelope; determinism gate (same inputs → same effects across OCC retries). The
 `libriscv` **JIT is client/dirty-tier only** (godot-sandbox, speed), never the authoritative path.
 

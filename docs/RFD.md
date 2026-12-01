@@ -65,7 +65,7 @@ reads and writes. Storage is specialized for this shape; OLAP/scan-heavy is a no
   directly; FDB is an adapter; `MemStorage` honors the same contract for tests.
 - **Stored procedures = a RISC-V sandbox, libriscv *ported to Lean*** (not vendored C++ — avoid a
   fragile language crossing). **JIT mandatory** for speed; **deterministic via fixed-point guests** +
-  controlled codegen. Host-calls into the engine over the `Storage` contract; client layer, not FDB.
+  controlled codegen. Host-calls go into the **relational-logic engine** (relational queries + the referee-gated guarded commit — the REBAC authority check inside the strict-serializable commit), not the raw `Storage` port; `Storage` is the engine's own substrate, below the guest; client layer, not FDB.
   Imperative transactional logic; the declarative side stays the relational-logic engine.
   (Highest-risk/scope item.)
 - **Benchmarks are first-class (the benchmarks game):** competitive, reproducible, published;
@@ -112,3 +112,8 @@ The full design is split across [`docs/design/`](design/):
 3. [**Capacity & delivery**](design/capacity-delivery.md) — save-age latency, the flagship-event capacity target, completeness reviews, milestones, verification, benchmarks, delivery, non-goals, and the resolved API combinators.
 
 Empirical scaling rationale (spike 5012): [`commit-scaling`](design/commit-scaling.md).
+
+Guest capabilities are **macaroons minted from REBAC** (RFD66606-2288, caveats + HMAC-chain
+attenuation) — used for the cross-cluster entity transfer (a fenced border crossing). Networked-physics
+authority, zone hand-over, the cross-cluster transfer, and a content-addressed asset store on ETNF are
+built in [spike 5014](../spike/5014-netphys-rebac/README.md) (`spec/Hidama/{Authority,Zone,Transfer,Macaroon,Asset}.lean`).

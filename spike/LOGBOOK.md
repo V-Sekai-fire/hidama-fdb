@@ -376,3 +376,29 @@ policy now enforced across a real HTTP/3 session into serializable commits. The 
 in-process (deterministic); mbedTLS x509 verify uses the wall clock, so the cert window must bracket
 it (error 298 = bad_certificate when it does not). The Godot `WebTransportPeer` client and a real UDP
 socket ride on slice C. Evidence: `spike/5014-netphys-rebac/evidence/gateway-run.txt`.
+
+**Zone / transfer / asset specs (2026-12-01) — fz's zone+asset layer re-homed on ETNF-on-FDB.**
+`spec/Hidama/Zone.lean` (5 `#guard`s): fz's three-phase cross-zone hand-over collapses to one
+strict-serializable commit that moves the `(zone,gid)` key — double-hand-over impossible by
+construction. `spec/Hidama/Transfer.lean` (9) + `Macaroon.lean` (7): the *cross-cluster* border
+crossing as a fenced macaroon baton-pass (RFD66606-2288 guest capabilities, minted from a REBAC check
+RFD66606-2200; caveats `[vm,verb,object,expires,epoch]`, HMAC-chain attenuation-only, superfly/macaroon
+scheme) — exit→durable-passport→entry fenced by a monotonic transfer-epoch, so exactly-one-jurisdiction
+holds and a crash in transit never forks. `spec/Hidama/Asset.lean` (25): fz's casync content-addressed
+store on ETNF — `Chunk(id)→bytes` keyed by content digest (dedup+integrity), `Asset(root)→index`
+immutable; real buzhash CDC + SHA-512/256 + caibx + CH_ASSET fetch, compression abstracted (RLE
+stand-in). Native implementation (real `libzstd` + OpenSSL `EVP_sha512_256`) landed in the FDB fork,
+`V-Sekai-fire/datasource-foundationdb#25` (17/17 standalone checks; `fz_casync` links under the fork
+CMake). Chunk ids are standard SHA-512/256-of-plaintext and keys are the proven Morton `PositionalKey`,
+so spec and native impl agree byte-for-byte. All green under Lean v4.34.1.
+
+**5015 — RISC-V guest featureset, the fastest bit-perfect ISA (2026-12-01).** Authoritative tier =
+**rv64imac** integer (Sim2-deterministic; ~21× mul/div over the softint path; deterministic atomics);
+bit-perfect client tier = **rv64gc** hardware-f64 with `-ffp-contract=off` (mandatory); vectors deferred
+to 5016. Permissive runtime only (compiler-rt / Berkeley SoftFloat + FreeBSD msun, pinned libm), no
+GPL/LGPL. Evidence: `spike/5015-riscv-featureset/evidence/{matrix,opcodes}.txt`.
+
+**5016 — RISC-V deterministic vectors, deferred (2026-12-01).** libriscv's RVV is a non-functional
+stub, so vectors are deferred — for emulator reasons, **not** a determinism wall: bit-perfect vectors
+are reachable at ~2.5× via pinned-partition reductions + a fleet-pinned VLEN, with integer-widening RVV
+the first target when picked up. Evidence: `spike/5016-riscv-vectors-determinism/evidence/`.
