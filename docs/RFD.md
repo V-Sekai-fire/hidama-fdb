@@ -110,6 +110,7 @@ The full design is split across [`docs/design/`](design/):
 1. [**The design**](design/the-design.md) — the Record Layer pattern, hexagonal ports & adapters, the ETNF relational contract, and the information-theoretic encoding.
 2. [**Scaling, consistency & access**](design/scaling-consistency.md) — 400K commits/s on one logical database, round-trip efficiency, strong consistency, the REBAC contract, and the RISC-V stored-procedure sandbox.
 3. [**Capacity & delivery**](design/capacity-delivery.md) — save-age latency, the flagship-event capacity target, completeness reviews, milestones, verification, benchmarks, delivery, non-goals, and the resolved API combinators.
+4. [**Edge & transport**](design/edge-transport.md) — how a client reaches the store: HTTP/3 in `fdbserver`, the three-terminator model (no Caddy), owner-redirect routing (Mode A/B), designated-gateway CID bootstrap, and the routable Connection-ID as a capability.
 
 Empirical scaling rationale (spike 5012): [`commit-scaling`](design/commit-scaling.md).
 
