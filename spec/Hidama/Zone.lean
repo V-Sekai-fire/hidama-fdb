@@ -26,9 +26,15 @@ key. The source and target zones are different subspaces of the **same cluster**
 different shards, but FDB's own commit path (commit proxy → resolvers → tlogs) makes that cross-shard
 write atomic and strict-serializable in **one transaction** — **no two-phase or parallel-commit
 protocol is needed**, and adding one would break the single-commit guarantee that yields zero forks.
-(A cross-*cluster* hand-over would need a cross-domain atomic commit, but multi-datacenter is a
-non-goal.) There is no STAGING/INCOMING limbo, no ACK, no RTT timeout, and **double-hand-over is
-impossible** — the same collapse the authority fork underwent (`Authority.lean`). The SQLite crash
+A cross-*cluster* hand-over of a **live** entity would need a cross-domain atomic commit; running the
+authoritative store across datacenters that way is the non-goal. Backup and failover to a replacement
+or upgraded cluster still happen — a server upgrade is technically a cross-cluster transfer — but at a
+**single consistent FDB version** (a snapshot restore, or a DR cutover during a drain), as a
+whole-store move, *not* a per-entity cross-cluster transaction. FDB includes every committed
+hand-over up to the cutover version atomically and none after, so no hand-over is torn and the
+**zero-fork invariant survives the cutover**. There is no STAGING/INCOMING limbo, no ACK, no RTT
+timeout, and **double-hand-over is impossible** — the same collapse the authority fork underwent
+(`Authority.lean`). The SQLite crash
 journal becomes **logic programming in FoundationDB** — hidama's relational-logic relations (ETNF),
 committed and queried under strict serializability, *are* the log, replacing fz's serialize-the-DB-
 image flush and replay; the Hilbert-curve field fz carried
