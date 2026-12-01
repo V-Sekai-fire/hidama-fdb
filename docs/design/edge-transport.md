@@ -124,7 +124,9 @@ network-routable.
 ## Decided vs. to build
 
 Decided: the terminator model; no Caddy; Elixir pure-BEAM HTTP/3; Mode B + designated-gateway bootstrap;
-CID-as-capability; one Nix build. To build / verify: the Elixir QUIC library choice (`erlang_quic`
+CID-as-capability; one Nix build. The `fdbserver` HTTP/3 data-plane handler is **scheduled as
+[spike 5018](../../spike/5018-fdbserver-quic-dataplane/README.md)** (the transport already exists; the
+handler is the work). Within it, to build / verify: the Elixir QUIC library choice (`erlang_quic`
 OTP 26+ vs `nquic` OTP 27+) and its licence/API stability; the picoquic QUIC-LB encoding (clear method
 first, per 5017); the `NEW_CONNECTION_ID` re-issue on shard moves; the gateway's CID+macaroon minting.
 
