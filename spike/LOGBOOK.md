@@ -355,3 +355,13 @@ sample only converges to, hidama proves. Slice-A measurement driver (mmo_gen ove
 B (Godot + HTTP/3 `WebTransportPeer` → C `ngtcp2`/`nghttp3` gateway, RFD 5005), C
 (`build-containers` → Nix flake), D (real Godot scene + fork-rate A/B vs a two-sequence baseline) are
 the roadmap. See `spike/5014-netphys-rebac/README.md`.
+
+**A2 addendum (2026-12-01) — live measurement.** `netphys_gen.py` drives grab/take/state as manual
+serializable transactions (no auto-retry) against a single local `weftspun-fdb` (fork 7.3.82, api
+730). Ramp 16→64→144 players: committed/s 1000→1342→1166, **conflict ≤0.2%**, denied 18→39→59%, p99
+26→132 ms. Avalanche (1 contested cube, all-grab, 144 players): 447 committed/s, conflict 0.4%,
+**denied 85%**, p99 124 ms. **fork-count 0 throughout.** Contention is absorbed as REBAC-policy denials
+(cube already held) with true write-races a rare serializable conflict — never a fork. Single-node, so
+absolute throughput is client/GIL-bound (not the 5012 multi-node ceiling); `Scaling.lean` `mu*`
+calibration needs a CPU-saturated multi-role cluster and rides with slice D. Evidence:
+`spike/5014-netphys-rebac/evidence/results.txt`.

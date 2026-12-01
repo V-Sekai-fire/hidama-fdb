@@ -52,10 +52,12 @@ Mathlib-free.
   the three transactions `grabTxn` / `takeAuthorityTxn` / `releaseTxn`, each a strict-serializable
   transaction built on `Storage.Txn` (tracked-read the authority read-set → `Txn.commit` against the
   live store), reusing `EntityEtnf` (Owner/Clock), `Hlc.send`, and `CommitTxn.Outcome`.
-- **headless authority-ricochet driver** (planned, slice A2) — extends
-  `spike/5012-commit-scaling/mmo_gen.py` to spawn cubes as `.node` entities across the Morton keyspace
-  and drive grab / throw / collision-authority-take against a live FDB, measuring grabs/s, state
-  commits/s, conflict%, p99, and asserting the runtime invariant (no cube held/controlled by two).
+- **`netphys_gen.py` + `run_local.sh`** (slice A2) — the headless authority-ricochet load: players
+  drive grab / take-authority / state-commit as **manual serializable transactions with no
+  auto-retry** (so a conflict is observed, not hidden) against a live FDB, over keys mirroring the
+  ETNF relation tags (9=holds, 4=owner, 5=clock). Measures committed/s, conflict% (serialization
+  firing), denied% (REBAC policy firing), p99; fork-count is 0 by construction (holds is one
+  serializable key). Byte-exact `TupleCodec` interop with the Lean keys is slice B.
 
 ## Result (slice A — REBAC authority core)
 `Authority.lean` builds green; its `#guard` controls pass, which is the machine-checked proof of the
@@ -67,6 +69,24 @@ headline:
 - **authority takeable** — a neutral or merely-controlled cube's authority is takeable by another
   (`takeAuthorityTxn` commits); a later grab can still take a merely-controlled cube.
 - **release** — only the holder releases (`holds` cleared); a non-holder is `denied`.
+
+### A2 — live measurement (local `weftspun-fdb`, fork 7.3.82, api 730)
+`netphys_gen.py` against a single local FDB (so absolute throughput is modest — one process, a
+GIL-bound Python client — not the multi-node ~13 K commits/s of 5012; the result here is the
+*authority behaviour*, see `evidence/results.txt`):
+
+| players | committed/s | conflict% | denied% | p99 |
+|---|---|---|---|---|
+| 16 | 1000 | 0.0 | 17.9 | 26 ms |
+| 64 | 1342 | 0.1 | 39.2 | 68 ms |
+| 144 | 1166 | 0.2 | 58.8 | 132 ms |
+| 144 (avalanche: 1 contested cube, all-grab) | 447 | 0.4 | **84.9** | 124 ms |
+
+As contention rises, it is absorbed as **REBAC-policy denials** (the cube is already held — up to
+85%) with true write-race **conflicts staying ≤0.4%**, and **fork-count 0 throughout**. That is the
+thesis, live: authority contention never forks; it serializes. `mu*` calibration for `Scaling.lean`
+still needs a CPU-saturated multi-role cluster (5012-style deploy), not this single-node run — that
+rides with slice D.
 
 ## Scope / roadmap
 - **A (this spike, core done)** — the REBAC authority core in Lean + the headless measurement driver.
