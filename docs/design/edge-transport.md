@@ -16,8 +16,9 @@
   positional / Morton keyspace, owned by whichever `fdbserver` holds that shard and runs the FlowRV
   referee for it. "Which zone" is a key, not a network destination.
 - **No Caddy.** TLS/QUIC is terminated by the component that legitimately needs the plaintext — the
-  Elixir web edge, or the owning `fdbserver` — each with a Bao-PKI-issued certificate. This drops
-  Caddy's ACME path in favour of the already-decided OpenBao PKI, and removes the reverse-proxy hop.
+  Elixir web edge, or the owning `fdbserver` — and the reverse-proxy hop is gone. The two use
+  **different trust roots** (see [Trust roots](#trust-roots)): the gateway a public CA, `fdbserver` a
+  private one.
 - **The web edge terminates HTTP/3 in pure BEAM.** Elixir does QUIC/HTTP-3 without a native NIF
   (`erlang_quic`/`quic`, which hackney 3.1 adopted in place of ~1.3M lines of C, or `nquic`, which uses
   OTP's own `ssl`/`crypto`). No msquic, no Rust — nothing to cross-compile, and a smaller crypto audit
@@ -31,12 +32,29 @@ Exactly two components terminate TLS, both because they must; a third routes wit
 
 | Component | Terminates TLS? | Why it is sound |
 |-----------|-----------------|-----------------|
-| **Designated gateway** (Elixir) | yes | it authenticates the client against OpenBao — it has to see the request; control-plane only, Bao-PKI cert |
-| **Owning `fdbserver`** | yes | it is the data owner and the FlowRV referee; termination is end-to-end to the owner, Bao-PKI cert |
+| **Designated gateway** (Elixir) | yes | it authenticates the client against OpenBao — it has to see the request; control-plane only, **public-CA** cert (browser-facing) |
+| **Owning `fdbserver`** | yes | it is the data owner and the FlowRV referee; termination is end-to-end to the owner, **private-CA** cert (controlled, pinned clients) |
 | **XDP steerer** | **never** | a dumb L4 Connection-ID router; holds no key, decrypts nothing |
 
 "No TLS termination" is a property of the **router tier**, not a blanket rule. The authenticating
 gateway and the data owner are legitimate terminators; the router is not.
+
+## Trust roots
+
+The two terminators use **different certificate authorities**, chosen by whether we control the client:
+
+- **Designated gateway → public CA** (ACME / Let's Encrypt or a commercial CA). It faces cold and
+  browser clients that validate against WebPKI, so its cert must chain to a publicly-trusted root. This
+  is the one place ACME is kept.
+- **Owning `fdbserver` → a separate private CA root** (OpenBao PKI), also used intra-cluster. The
+  clients that reach `fdbserver` directly are **ours** — we control their build and therefore the
+  HTTP/3 client behaviour and fingerprint — so we ship/pin our own root rather than trusting WebPKI.
+
+The private data plane is strictly stronger for the authoritative path: cert-pinning (resistant to
+public-CA mis-issuance), mutual TLS against our own client roots, independence from the public-CA
+ecosystem, and — because our client's TLS fingerprint is known — the option to allowlist on it and
+reject any connection that is not our client at the `fdbserver` edge. Public trust is used only where we
+do not control the client; private, pinned trust everywhere we do.
 
 ## The path, collapsed
 
@@ -98,7 +116,8 @@ network-routable.
 
 - The public router (XDP) holds no key and never decrypts; the only thing it reads is the routing tag
   in the Connection-ID, and QUIC-LB's encrypted-CID method can obscure even that.
-- Key custody is confined to the authenticating gateway and the data owners, each on a Bao-PKI cert.
+- Key custody is confined to the authenticating gateway (public-CA cert) and the data owners
+  (private Bao-PKI root, pinned by our controlled clients) — see [Trust roots](#trust-roots).
 - Game/authority traffic is encrypted end-to-end to its owner (Mode B); Mode A's forward is intra-cluster,
   inside the mTLS boundary.
 
