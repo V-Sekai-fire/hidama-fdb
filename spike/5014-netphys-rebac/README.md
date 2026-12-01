@@ -88,12 +88,35 @@ thesis, live: authority contention never forks; it serializes. `mu*` calibration
 still needs a CPU-saturated multi-role cluster (5012-style deploy), not this single-node run — that
 rides with slice D.
 
+### B (gateway half) — WebTransport/HTTP-3 → REBAC commit, live
+`gateway.cpp` (built by `build_gateway.sh`) links fz's native WebTransport/QUIC stack (`fz_quic`,
+picoquic + picotls on mbedTLS, **mutual TLS**) and `libfdb_c`. A client opens a QUIC+mTLS connection,
+brings up a WebTransport session on `/zone`, and sends authority requests as WT datagrams; the gateway
+runs each as the REBAC commit against hidama and replies with the outcome (`evidence/gateway-run.txt`):
+
+```
+P101 grabs cube 7                            -> committed
+P202 grabs cube 7 (held by P101)             -> denied      (ownership > authority)
+P101 commits cube 7 state (controls)         -> committed
+P202 commits cube 7 state (not controller)   -> denied
+P202 releases cube 7 (not holder)            -> denied
+P101 releases cube 7                         -> committed
+P202 takes authority of cube 7 (now neutral) -> committed
+```
+
+The same REBAC policy A1 proves and A2 measures, now enforced across a real HTTP/3 WebTransport session
+into hidama's serializable commits. The UDP relay between the two peers is in-process (deterministic; a
+socket is OS plumbing, not protocol fidelity). The cert window must bracket the wall clock (mbedTLS
+x509 uses it). The Godot `WebTransportPeer` client (the same `/zone` session) rides on slice C.
+
 ## Scope / roadmap
 - **A (this spike, core done)** — the REBAC authority core in Lean + the headless measurement driver.
-- **B** — HTTP/3 end-to-end: Godot `WebTransportPeer` (`zone` engine `modules/http3`, picoquic) →
-  stateless C `ngtcp2`+`nghttp3` gateway (RFD 5005) → hidama; a few real cubes over WebTransport
-  datagrams. Reconcile the fabric `xr_grid_entity_packet` (older 42 B/no-accel) onto hidama's current
-  accel-bearing `EntityPacket`.
+- **B** — HTTP/3 end-to-end *(gateway half done, see above)*: `gateway.cpp` terminates
+  WebTransport/HTTP-3 (fz_quic / picoquic+mbedTLS) and runs the REBAC commit into hidama. Remaining:
+  the Godot `WebTransportPeer` client (rides on C), a real UDP socket in place of the in-process relay,
+  and reconciling the fabric `xr_grid_entity_packet` (older 42 B/no-accel) onto hidama's accel-bearing
+  `EntityPacket`. (RFD 5005 picks `ngtcp2`+`nghttp3` for the gateway; this spike reuses fz's vendored
+  picoquic, already on disk.)
 - **C** — convert `V-Sekai-fire/build-containers` (double-precision Godot) to a Nix flake; cache to the
   `/mnt/fire` portable binary cache alongside the FDB-fork flake.
 - **D** — the real Godot cube-sandbox scene on `entities-zone`; full end-to-end, plus the **fork-rate
