@@ -12,3 +12,12 @@ players=144 committed/s=447 conflict_frac=0.004 denied_frac=0.849 p50=55.4 p90=8
 # authority contention never forks; it serializes. Single local FDB (one process, GIL-bound Python
 # client) -> absolute committed/s is NOT the multi-node ceiling (5012 measured ~13K on 6 nodes);
 # mu* calibration for Scaling.lean needs a CPU-saturated multi-role cluster (rides with slice D).
+
+# re-run 2026-12-01T18:59:26Z (fork 7.3.81, api 730) — mixed grab/take/state, hot_frac=0.02
+players=64  committed/s=1489 conflict_frac=0.000 denied_frac=0.389 p50=21.2 p90=27.6 p99=51.4  fork_count=0 (structural: holds is one serializable key)
+players=144 committed/s=1074 conflict_frac=0.001 denied_frac=0.838 p50=29.2 p90=40.7 p99=57.8  fork_count=0 (structural: holds is one serializable key)
+# avalanche: 1 contested cube, ALL-GRAB (no take/release). committed/s=0, denied_frac=1.000 is a DEGENERATE
+# config, not a throughput result: once one player holds the single cube, every other action is correctly
+# DENIED and nothing churns. The mixed avalanche above (take+release let authority ricochet) is the real
+# contended-throughput number (~447). fork_count=0 either way — the point stands: contention never forks.
+players=144 committed/s=0 conflict_frac=0.000 denied_frac=1.000 fork_count=0 (structural: holds is one serializable key)

@@ -402,3 +402,19 @@ GPL/LGPL. Evidence: `spike/5015-riscv-featureset/evidence/{matrix,opcodes}.txt`.
 stub, so vectors are deferred — for emulator reasons, **not** a determinism wall: bit-perfect vectors
 are reachable at ~2.5× via pinned-partition reductions + a fleet-pinned VLEN, with integer-widening RVV
 the first target when picked up. Evidence: `spike/5016-riscv-vectors-determinism/evidence/`.
+
+**5014 (cont.) — netphys REBAC authority as a FlowRV RISC-V guest (2026-12-01).** The `Authority.lean`
+policy runs as a freestanding **rv64i guest** on the Flow RISC-V interpreter (`FlowRVStore`), the
+authoritative host under Sim2 — `V-Sekai-fire/datasource-foundationdb#27` (draft). The **referee is at
+the host ECALL boundary**: the guest never writes an authority key; it calls `commitGuarded(authKey,
+writer, mode∈{claim,keep,release})` (op 32; non-authority stage op 30, byte read op 31) and the host
+tracked-reads the pre-existing authority relation and performs the write only if the writer holds it —
+closing a read-your-writes steal. grab = claim / keep = keep / release = release on the `holds` key;
+authority ricochet = release→claim. Proven against a native in-memory referee running the same core:
+**fork-count 0, conflict > 0** under N×M contention; valid rv64i ELF; same-seed runs bit-identical
+(deterministic). Stage C (full in-sim over FDB) is gated on one host fix — the ECALL read path needs an
+`onError`/`future_version` retry (the 9-ECALL byte-smoke never drew a transient; a realistic guest
+deterministically does); commit conflicts (1020) stay surfaced, not auto-retried. The two-key
+owner/controls case (grab setting `holds` AND `owner` atomically; take guarding `holds` while writing
+`owner`) is deferred with cube `Transform`/`Motion` state. A2 re-run (fork 7.3.81): 64p 1489 / 144p 1074
+committed/s, conflict ≤0.1%, fork-count 0 — appended to `evidence/results.txt`.
