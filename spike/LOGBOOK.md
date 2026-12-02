@@ -469,3 +469,38 @@ kernel); the engine-step meter stands in.
 `fdbserver` under Sim2/BUGGIFY; because the transform preserves the reads and their order, bit-identity
 is preserved. Fold with the `spike/5019-schema-as-logic` codec so the specializer also sees the
 physical schema as data.
+**5024 — JIT-compile the specialized RelEngine with asmjit (2026-12-02).** The sibling to 5023: the
+same Futamura first projection (`mix(interpreter, rules)`), but emitting **native x86-64 at runtime with
+asmjit** instead of C++ source + `clang -O2 -flto`. Each IDB predicate's unrolled
+`evaluateGoal`/`continueBody` is emitted as one function — rule variables are int64 stack slots
+(`-1` = unbound), unification is concrete integer `cmp`s, IDB sub-goals are direct relative calls
+(recursion = self-call), and the one kept primitive, binary-fact resolution (`rt_edb`), is a resident C
+function reached through a fixed pointer table at the head of the context (`call [ctx+8*idx]`). Reused
+5023's `engine.h` + `corpus.h` unchanged; own worktree off `origin/main`, clang + asmjit only, no fork
+worktree touched, no `fdbserver` build.
+
+**Differential correctness — PASS.** All 11 corpus queries: **JIT == interpreted == Lean oracle**; the
+JIT's fact reads equal the interpreter's on every query (cyclic `member(alice)` closure 561 == 561;
+`reach(a)` 97 == 97) and its `ruleScans`/`ruleDeserializations` are 0.
+
+**Determinism — the JIT question — PASS.** (a) Codegen is fork-free: the emitted code (4390 bytes,
+FNV-1a `0x626299f199027b51`) is **byte-identical across two builds in-process and across two separate
+processes**, with **0 relocations** and position-independent (externals via the table pointer, recursion
+via relative calls — no ASLR/absolute address baked in), so the hashed bytes are the executed bytes.
+(b) Results are double-run bit-identical; integer/key-ordered throughout (no FP, no hash-order).
+**Verdict: a runtime JIT can sit on the authoritative path as emit-once-then-run with codegen off the
+simulated timeline** — non-deterministic codegen is ruled out (identical bytes per replica), and the hot
+path does no code allocation or non-deterministic work; same determinism guarantees as 5023's AOT plus a
+proof that the emission reproduces.
+
+**Benchmark (60000 iters/query; `evidence/bench.txt`).** JIT total **3.96× over the interpreter**,
+**1.58× over 5023's clang-LTO AOT** (per-query up to 10.11× / 2.27×). JIT **codegen cost 0.282 ms once**
+for all four rule sets, reported apart from run-time. Honest reading: the win over the interpreter is the
+Futamura specialization (same lever as 5023); the win over the AOT is **not** asmjit beating clang but
+the **int-id value model** (integer ids vs `std::string` values) — the algorithm is identical to the
+fact-read count. **Three-way bpftrace `profile:hz` profile** (perf broken on this WSL2 kernel): all three
+are allocation/string-key bound (libc malloc 43–50%); the interpreter's hot frames are the rule/fact
+`_Rb_tree` scans, the JIT has none of those and spends only **3.4% of cycles in the emitted code** — the
+rest is the kept `rt_edb` key encode/decode both paths share. asmjit generalizes to the FlowRV
+guest→native (RISC-V → x86-64) deterministic binary translation (noted in the README; not built here).
+Apparatus: `spike/5024-asmjit-jit-relengine/`, evidence under `evidence/`.
