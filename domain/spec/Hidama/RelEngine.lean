@@ -647,10 +647,109 @@ def viewFuzzGood : Node Nat := fuzzNode "semi-naive view == from-scratch fixpoin
 #guard viewFuzzGood.holds                                        -- fuzz: maintained == recomputed, monotone
 #guard (List.range 32).any (fun s => !(viewFuzzControlHyp s))    -- control (stale view) diverges
 
+/-! ## FRONTIER +5 — REBAC `check` = recursive tuple-to-userset (rules-as-data)
+
+§"REBAC in the store": "check(subject, relation, object) evaluates … tuple-to-userset through the
+same relational-logic engine, where tuple-to-userset is a recursive join over the relationship
+relations." So `check` is NOT new engine code — it is the recursion primitive (+2) over the stored
+relationship tuples. `alice` may view `docA` because she is a viewer of `root`, and `docA`'s folder
+chain climbs to `root`. -/
+
+def rebacDb : Db :=
+  { facts := [ { rel := "parent", args := ["docA", "fold1"] },
+               { rel := "parent", args := ["fold1", "root"] },
+               { rel := "viewer", args := ["root", "alice"] } ],
+    rules := [ { head := { pred := "can_view", args := [.var 0, .var 1] },
+                 body := [ { pred := "viewer", args := [.var 1, .var 0] } ], varCount := 2 },
+               { head := { pred := "can_view", args := [.var 0, .var 1] },
+                 body := [ { pred := "parent",   args := [.var 1, .var 2] },
+                           { pred := "can_view", args := [.var 0, .var 2] } ], varCount := 3 } ] }
+/-- Planted-false control: the parent edge is climbed the WRONG way, so the folder chain never
+    reaches `root` and the grant does not flow. -/
+def rebacBrokenDb : Db :=
+  { rebacDb with rules := [ rebacDb.rules[0]!,
+    { head := { pred := "can_view", args := [.var 0, .var 1] },
+      body := [ { pred := "parent",   args := [.var 2, .var 1] },   -- swapped args
+                { pred := "can_view", args := [.var 0, .var 2] } ], varCount := 3 } ] }
+
+def rebacGold    : Node (List Val) := fixNode "REBAC check: alice can_view docA (via root)" rebacDb "can_view" [some "alice", some "docA"] ["alice", "docA"] 14 (.found 14)
+def rebacDeny    : Node (List Val) := fixNode "REBAC check: bob denied (absent = deny)" rebacDb "can_view" [some "bob", some "docA"] ["bob", "docA"] 15 .provablyNone
+def rebacControl : Node (List Val) := fixNode "REBAC check (broken: wrong edge direction)" rebacBrokenDb "can_view" [some "alice", some "docA"] ["alice", "docA"] 14 .provablyNone
+#guard rebacGold.holds                                           -- gold: ALLOW via recursive tuple-to-userset
+#guard rebacDeny.holds                                           -- invariant: no path ⇒ deny (no null, just absent)
+#guard rebacControl.holds                                        -- control: wrong direction fails to grant
+
+/-- Forward group-membership reachability (self-referential grants = cycles; tests termination). -/
+def rebacFwdRules : List Rule :=
+  [ { head := { pred := "can", args := [.var 0, .var 2] },
+      body := [ { pred := "grants", args := [.var 1, .var 2] }, { pred := "can", args := [.var 0, .var 1] } ],
+      varCount := 3 } ]
+def genRebacDb (seed : Nat) : Db :=
+  { facts := ((genReachDb seed).facts.map (fun f => { f with rel := "grants" }))
+               ++ [{ rel := "can", args := ["user", nodeName 0] }], rules := rebacFwdRules }
+def rebacEng (db : Db) : List Val := (solveFix db "can" [some "user", none]).filterMap (fun t => t[1]?)
+def rebacFuzzGoodHyp (seed : Nat) : Bool :=
+  let db := genRebacDb seed
+  seteq (rebacEng db) (nub (nodeName 0 :: oraReach (genReachDb seed)))
+    && solveFix db "can" [some "user", none] == solveFix db "can" [some "user", none]
+def rebacFuzzControlHyp (seed : Nat) : Bool :=  -- non-recursive grant: only the direct membership
+  seteq (rebacEng { genRebacDb seed with rules := [] }) (nub (nodeName 0 :: oraReach (genReachDb seed)))
+def rebacFuzzGood : Node Nat := fuzzNode "REBAC tuple-to-userset vs reachability oracle (fuzz)" 32 rebacFuzzGoodHyp .provablyNone
+#guard rebacFuzzGood.holds                                       -- fuzz: membership closure terminates & matches oracle
+#guard (List.range 32).any (fun s => !(rebacFuzzControlHyp s))   -- control (non-recursive grant) diverges
+
+/-! ## FRONTIER +6 — aggregation = the kept fold builtin (NOT pure rules-as-data)
+
+Horn-Datalog, even with stratified negation, cannot count, so a fold is genuinely irreducible and
+stays a kernel builtin (`agg_count`). Each particular aggregate is still data (which fold); only the
+fold step is primitive. Set-not-bag: duplicate facts are counted once. -/
+
+def cartDb : Db :=
+  { facts := [ { rel := "shopper", args := ["alice"] },
+               { rel := "in_cart", args := ["alice", "item1"] },
+               { rel := "in_cart", args := ["alice", "item2"] },
+               { rel := "in_cart", args := ["alice", "item2"] },   -- duplicate
+               { rel := "in_cart", args := ["alice", "item3"] } ],
+    rules := [ { head := { pred := "cart_size", args := [.var 0, .var 1] },
+                 body := [ { pred := "shopper", args := [.var 0] },
+                           { pred := "agg_count", args := [.const "in_cart", .var 0, .var 1] } ],
+                 varCount := 2 } ] }
+/-- Planted-false control: a plain Horn rule cannot count — it binds N to an item, not the size. -/
+def cartBrokenDb : Db :=
+  { cartDb with rules := [ { head := { pred := "cart_size", args := [.var 0, .var 1] },
+                             body := [ { pred := "in_cart", args := [.var 0, .var 1] } ], varCount := 2 } ] }
+
+def cartGold    : Node (List Val) := fixNode "aggregation: alice cart_size = 3 (dedup)" cartDb "cart_size" [some "alice", none] ["alice", "3"] 16 (.found 16)
+def cartControl : Node (List Val) := fixNode "aggregation (broken: Horn cannot count)" cartBrokenDb "cart_size" [some "alice", none] ["alice", "3"] 16 .provablyNone
+#guard cartGold.holds                                            -- gold: fold yields the count "3"
+#guard (solveFix cartDb "cart_size" [some "alice", none]).contains ["alice", "3"]  -- invariant: set-not-bag (dup not counted)
+#guard cartControl.holds                                         -- control: plain Horn yields items, not a count
+
+def genCartDb (seed : Nat) : Db :=
+  let m := 2 + seed % 5
+  let items := (List.range (m + seed % 4)).map (fun i =>
+    ({ rel := "in_cart", args := ["alice", nodeName ((lcg (seed + i)) % m)] } : Fact))
+  { facts := { rel := "shopper", args := ["alice"] } :: items, rules := cartDb.rules }
+def cartOracle (seed : Nat) : Nat :=
+  (nub (((genCartDb seed).facts.filter (·.rel == "in_cart")).filterMap (fun f => f.args[1]?))).length
+def cartEng (db : Db) : Val :=
+  ((solveFix db "cart_size" [some "alice", none]).head?.bind (fun t => t[1]?)).getD "?"
+def cartFuzzGoodHyp (seed : Nat) : Bool :=
+  let db := genCartDb seed
+  cartEng db == toString (cartOracle seed) && cartEng db == cartEng db
+def cartFuzzControlHyp (seed : Nat) : Bool :=
+  (solveFix { genCartDb seed with rules := cartBrokenDb.rules } "cart_size" [some "alice", none]).contains
+    ["alice", toString (cartOracle seed)]
+def cartFuzzGood : Node Nat := fuzzNode "aggregation vs distinct-count oracle (fuzz)" 32 cartFuzzGoodHyp .provablyNone
+#guard cartFuzzGood.holds                                        -- fuzz: fold == distinct count, dedup stable
+#guard (List.range 32).any (fun s => !(cartFuzzControlHyp s))    -- control (Horn passthrough) never counts
+
 /-- Every gold / control / fuzz node, for the `relengine-witnesses` executable. -/
 def queryNodes : List (Node (List Val)) :=
   [ k2Gold, k3Gold, ctypeGold, ctypeControl, reachGold, reachControl,
-    negGoldPos, negGoldExcl, negControl, magicGold, magicControl, viewGold, viewControl ]
-def fuzzNodes : List (Node Nat) := [ recFuzzGood, negFuzzGood, magicFuzzGood, viewFuzzGood ]
+    negGoldPos, negGoldExcl, negControl, magicGold, magicControl, viewGold, viewControl,
+    rebacGold, rebacDeny, rebacControl, cartGold, cartControl ]
+def fuzzNodes : List (Node Nat) :=
+  [ recFuzzGood, negFuzzGood, magicFuzzGood, viewFuzzGood, rebacFuzzGood, cartFuzzGood ]
 
 end Hidama.RelEngine
