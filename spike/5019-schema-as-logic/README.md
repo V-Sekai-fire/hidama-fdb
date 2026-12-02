@@ -44,6 +44,29 @@ the schema-driven codec: the storage layout itself becomes a stored relation, re
 meta-schema. Folding this into `RelEngine` on the fork — reworking the Stage-0/1 keyspaces to be
 schema-driven and re-gating under BUGGIFY — is the production step this spike de-risks.
 
+## Next step (queued)
+Grounded in [`docs/RFD.md`](../../docs/RFD.md) §"API principle": *"The schema/key/index surface is typed
+and declarative — relations with typed attributes; PK + secondary indexes by composable key expressions;
+the minimal encoding and tuple keys are derived, not hand-written (raw bit-packing hidden). Lean's types
+make illegal schemas unrepresentable."* This spike proves only the **derived-not-hand-written** half with
+a flat `schema(rel, arity, keyCols, valCols)`. The queued follow-on grows it to the RFD's full surface,
+then folds it into `RelEngine`:
+
+1. **Typed attributes** — relations carry attribute *types*, not just column indices; the codec derives
+   the minimal per-type encoding (the RFD's "raw bit-packing hidden"), replacing the one length-prefixed
+   byte codec.
+2. **Composable key expressions + secondary indexes** — PK and secondary (value/unique) indexes declared
+   as key expressions over attributes; index rows maintained in the writer's transaction (the RFD's
+   incremental view maintenance, "consistent like secondary indexes").
+3. **Lean-typed schema** — the schema relation's own Lean types make illegal schemas unrepresentable
+   (RFD), with the Lean spec as the offline differential oracle (never in the runtime path).
+4. **Fold into `RelEngine`** on `V-Sekai-fire/datasource-foundationdb`: replace the hardcoded
+   `("edb",…)` / `("rule",…)` / fixed-tuple shapes with the `schema`-driven codec, re-gated under BUGGIFY
+   (fork-free + double-run bit-identical). Stays on the deterministic FlowRV substrate, not libriscv.
+
+This is Plan E's path to the RFD's declarative schema surface. A follow-on spike serial should be opened
+for step 1–3 (the typed/indexed surface) before the step-4 engine fold.
+
 ## Status — PROVEN (standalone), not yet folded into the engine
-The concept passes standalone. Next: fold schema-as-logic into `RelEngine` on
-`V-Sekai-fire/datasource-foundationdb`, under the BUGGIFY gate (fork-free + double-run bit-identical).
+The concept passes standalone (`SPIKE PASS`, 4 checks). The engine fold + the typed/indexed extension
+above are queued, not built.
