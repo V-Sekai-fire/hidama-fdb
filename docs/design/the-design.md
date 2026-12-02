@@ -36,7 +36,7 @@ testable without FDB:
 - **Core / domain (the hexagon):** the relational model — relations, tuples, keys, ETNF/satellites,
   the native value codec, the relational-**logic** engine (algebra + safe recursion / fixpoint).
   **Pure Lean, no I/O, no FDB, no transport.** The
-  `spec/` theorems are about this core.
+  `domain/spec/` theorems are about this core.
 - **Outbound (driven) port — `Storage`, an *FDB-shaped contract*.** The port models FDB's
   capabilities faithfully, not a lowest-common-denominator KV: **ordered keys**, **strictly-
   serializable transactions** (versioned reads, conflict ranges), `get/set/clear/getRange` with

@@ -107,7 +107,7 @@ A web-validated review surfaces these gaps, each mapped to a milestone:
 > `docs/hidama-design.md` → "Resolved architecture"). The engine is an **FDB Flow (C++) layer** run
 > under FDB's deterministic simulator (BUGGIFY) for seed-reproducible testing, deployed in prod as a
 > stateless client. This **supersedes the Lean-over-`libfdb_c` prototype on `main`**: that prototype
-> (the `spec/` theorems, the `libhidama`/`hidama.h` C ABI, the `c/` FFI shim) is the **reference
+> (the `domain/spec/` theorems, the `libhidama`/`hidama.h` C ABI, the `c/` FFI shim) is the **reference
 > model + verification spec**, not the shipping engine. **M0/M1 below are recast on the Flow
 > engine**; the ladder ids and the gate-on-prior rule are unchanged. Lean stays **authoring** (a
 > handle-based AST emits Flow coroutine C++, spike RFD66606-5003) **+ verification**.
@@ -215,7 +215,7 @@ snapshot reads / GRV cache; `check_surface.sh` enforces).
 - **Repository:** public FOSS repo under **`github.com/V-Sekai-fire`** (proposed name `hidama`;
   MIT license, V-Sekai convention). Monorepo: `c/` (FDB shim), `Hidama/` (Lean core +
   C-ABI exports + native RPC server), `include/hidama.h` + `libhidama` (the C ABI),
-  `spec/` (Lean theorems), `driver/` (Elixir Ecto adapter), `bench/` (the benchmarks game),
+  `domain/spec/` (Lean theorems), `driver/` (Elixir Ecto adapter), `bench/` (the benchmarks game),
   `.github/workflows/`, `flake.nix` +
   `flake.lock`.
 - **Reproducible env via a Nix flake.** `flake.nix` pins every toolchain — Lean (elan/lean4), the
@@ -241,7 +241,7 @@ snapshot reads / GRV cache; `check_surface.sh` enforces).
   (from/where/join/select — already relational) maps to the store's relational algebra. No SQL
   parser, no wire emulation — the store's relational model and Ecto's AST line up, so it is direct.
 - **CI (GitHub Actions), all under the Nix flake** (`nix develop` / `nix flake check`; toolchains
-  pinned by `flake.lock`): (a) build Lean + C, link `libfdb_c`; (b) `lake build` the `spec/`
+  pinned by `flake.lock`): (a) build Lean + C, link `libfdb_c`; (b) `lake build` the `domain/spec/`
   theorems; (c) integration gates against a **real FDB from the flake** (`configure new single
   memory`) — smoke, strong-consistency, ETNF-conformance, size-bound; (d) Elixir `mix test`
   running the Ecto adapter against a live store instance. All green = merge.

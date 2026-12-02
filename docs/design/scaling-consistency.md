@@ -124,10 +124,10 @@ with *Efficiency*); the same sandbox the stack's godot-sandbox already uses. Why
   deterministic alloc/iteration. Metering at translation boundaries. Fast (JIT) *and* deterministic.
 - **Port libriscv to Lean — don't vendor the C++.** A Lean↔C++ FFI for the compute engine is an
   interface that can fail, and the engine is core, so the engine **reimplements RISC-V in Lean**:
-  decode/semantics as Lean (verifiable against `spec/`), and the **JIT backend emits C → compiles via
+  decode/semantics as Lean (verifiable against `domain/spec/`), and the **JIT backend emits C → compiles via
   the flake's clang → `dlopen`** with the deterministic flags above. Only the FDB client stays C (its
   stable C ABI is unavoidable). **Highest-risk/scope item** — stage it: a Lean interpreter first (pin
-  semantics + determinism in `spec/`), then the emit-C JIT for production speed.
+  semantics + determinism in `domain/spec/`), then the emit-C JIT for production speed.
 - **Isolated & safe.** The guest cannot escape; its only effects are **host-calls** into the
   **relational-logic engine** (vmcall-style — relational `query` / `getByIndex` / AOI reads and the
   **referee-gated guarded commit**: the REBAC authority check applied at the host ECALL boundary inside
