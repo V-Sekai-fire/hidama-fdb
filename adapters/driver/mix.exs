@@ -2,7 +2,7 @@ defmodule Hidama.MixProject do
   use Mix.Project
 
   # Consumed in dev as a GitHub dependency:
-  #   {:hidama, github: "V-Sekai-fire/hidama-fdb", sparse: "driver"}
+  #   {:hidama, github: "V-Sekai-fire/hidama-fdb", sparse: "adapters/driver"}
   # Hex.pm publishing is deferred to GA.
   def project do
     [

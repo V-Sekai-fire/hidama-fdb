@@ -1,8 +1,8 @@
 /-
   FdbStorage.lean — the production adapter for the FDB-shaped Storage port.
 
-  @[extern] bindings over the c/fdb_shim C ABI plus an ergonomic IO API that
-  mirrors the pure model in spec/Hidama/Storage.lean: open → db; begin; get;
+  @[extern] bindings over the adapters/c/fdb_shim C ABI plus an ergonomic IO API that
+  mirrors the pure model in domain/spec/Hidama/Storage.lean: open → db; begin; get;
   set; clear; getRange(lo,hi); atomicAdd; commit → CommitResult. FDB errors are
   mapped faithfully (1020 → conflict, 1021 → commitUnknown); 1021 is never
   silently retried because its outcome is genuinely unknown.

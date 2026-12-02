@@ -1,9 +1,9 @@
 /-
-  CAbi.lean — the Lean side of the stable C ABI (`c/hidama.h`, `libhidama`).
+  CAbi.lean — the Lean side of the stable C ABI (`adapters/c/hidama.h`, `libhidama`).
 
   Lean OUT to C via `@[export]` (the lean4-ffi-cross-release pattern), the mirror of
   FdbStorage's C-INTO-Lean `@[extern]` shim. Each `hd_lean_*` symbol is driven by the
-  thin C wrapper in `c/hidama.c`, which owns the opaque `hd_db`/`hd_txn` handles
+  thin C wrapper in `adapters/c/hidama.c`, which owns the opaque `hd_db`/`hd_txn` handles
   and marshals `hd_bytes` ⇄ `ByteArray`; the record-layer key construction and all FDB
   work live here, backed by `FdbStorage`.
 
