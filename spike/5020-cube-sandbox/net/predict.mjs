@@ -10,7 +10,8 @@ const absI = (x) => (x < 0n ? -x : x);
 const B = (x) => BigInt(x);
 
 // Modified-Akima tangent through four scaled velocity samples (Godot makima_interpolate_in_time).
-function tang(p0, p1, p2, p3) {
+// Exported so the rotation predictor (net/rot.mjs) uses the IDENTICAL Akima weighting in log space.
+export function tang(p0, p1, p2, p3) {
 	const w1 = 2n * absI(p3 - p2) + absI(p3 + p2);
 	const w2 = 2n * absI(p1 - p0) + absI(p1 + p0);
 	const s = w1 + w2;
@@ -68,3 +69,9 @@ export function predictPosUm(base, vpp, vp, vf, vt, lag, vmax) {
 	const p = B(base) + dispUm(vpp, vp, vf, vt, lag, vmax);
 	return p > I64_MAX ? I64_MAX : p < I64_MIN ? I64_MIN : p;
 }
+
+// Orientation does NOT use this scalar predictor: rotation is not linear in angular velocity, and a
+// per-axis scalar makima would be geometrically wrong. The orientation predictor is a port of Godot's
+// Animation::spherical_makima_interpolate_in_time (modified-Akima on the quaternion sphere) and lives
+// in net/rot.mjs. tang() above is exported so that port documents its ratio-identity; dispUm is for
+// linear position only.
