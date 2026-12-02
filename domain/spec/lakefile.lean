@@ -3,9 +3,17 @@ open Lake DSL
 
 package «hidama-spec»
 
+-- Witness-DAG driver (iterative-deepening + plausible certification), vendored and
+-- toolchain-bumped to this package's Lean; see vendor/plausible-witness-dag/VENDOR.md.
+require «plausible-witness-dag» from "vendor/plausible-witness-dag"
+
 @[default_target]
 lean_lib Hidama
 
 @[default_target]
 lean_exe «etnf-golden» where
   root := `Hidama.GoldenReplay
+
+-- Runs the FlowRV frontier witnesses through plausible's deepening ladder.
+lean_exe «flowrv-witnesses» where
+  root := `Hidama.FlowRVWitnesses
