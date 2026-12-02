@@ -1,0 +1,85 @@
+// WebTransport client to the fdbserver netphys authority (S0). Datagrams only: the client sends
+// 13-byte GRAB/TAKE/RELEASE requests and receives two datagram kinds back, told apart by length —
+// a 100-byte EntityPacket on the STATE feed, or a 5-byte authority reply to a request. The fz_ca
+// self-signed leaf is pinned with serverCertificateHashes, so no public CA is needed.
+
+import { SIZE, Class, decode, decodeReply, encode, encodeRequest } from "./entity-packet.mjs";
+import { decodeCertHash } from "./config.mjs";
+
+export const Status = Object.freeze({ down: "down", connecting: "connecting", up: "up" });
+
+// Sort an incoming datagram to the right handler purely by its length (the wire has no tag byte).
+export function routeDatagram(bytes, handlers) {
+	if (bytes.length >= SIZE) handlers.onState?.(decode(bytes));
+	else if (bytes.length >= 5) handlers.onReply?.(decodeReply(bytes));
+}
+
+export class NetphysClient {
+	constructor(config, handlers = {}) {
+		this.config = config;
+		this.handlers = handlers;
+		this.transport = null;
+		this.writer = null;
+		this.status = Status.down;
+		this.closed = false;
+	}
+
+	setStatus(s) { this.status = s; this.handlers.onStatus?.(s); }
+
+	async connect() {
+		if (typeof WebTransport === "undefined") { this.setStatus(Status.down); return false; }
+		this.setStatus(Status.connecting);
+		try {
+			const hash = decodeCertHash(this.config.certHashB64Url);
+			const opts = hash ? { serverCertificateHashes: [{ algorithm: "sha-256", value: hash }] } : {};
+			const wt = new WebTransport(this.config.url, opts);
+			await wt.ready;
+			this.transport = wt;
+			this.writer = wt.datagrams.writable.getWriter();
+			this.setStatus(Status.up);
+			this.pumpDatagrams(wt.datagrams.readable);
+			wt.closed.catch(() => {}).finally(() => this.onDrop());
+			return true;
+		} catch (_e) { this.onDrop(); return false; }
+	}
+
+	async pumpDatagrams(readable) {
+		const reader = readable.getReader();
+		try {
+			for (;;) {
+				const { value, done } = await reader.read();
+				if (done) break;
+				if (value) routeDatagram(new Uint8Array(value), this.handlers);
+			}
+		} catch (_e) { /* reader torn down on drop */ }
+	}
+
+	onDrop() {
+		if (this.status !== Status.down) this.setStatus(Status.down);
+		this.transport = null; this.writer = null;
+	}
+
+	// Fire one GRAB/TAKE/RELEASE for a cube; drops silently when the link is down (toy-sim covers it).
+	async send(action, gid, player) {
+		if (!this.writer) return false;
+		try { await this.writer.write(encodeRequest(action, this.config.zone, gid, player)); return true; }
+		catch (_e) { this.onDrop(); return false; }
+	}
+
+	// Push the transform of a cube this session holds: a full 100-byte EntityPacket upstream. The
+	// authority verifies the sender owns the gid (STATE op), commits it, and rebroadcasts on the feed.
+	async sendState(gid, player, posUm, vel, rot) {
+		if (!this.writer) return false;
+		const bytes = encode({
+			gid, posUm, vel, accel: [0, 0, 0], hlc: 0n,
+			classOwner: (Class.prop << 24) | (player & 0xffffff), subIndex: 0, rot, payload: new Uint8Array(0),
+		});
+		try { await this.writer.write(bytes); return true; } catch (_e) { this.onDrop(); return false; }
+	}
+
+	async close() {
+		this.closed = true;
+		try { await this.transport?.close(); } catch (_e) { /* already gone */ }
+		this.onDrop();
+	}
+}

@@ -1,0 +1,61 @@
+// Client-side reconciliation of the authoritative STATE feed. Pure and transport-free so it runs the
+// same in the browser render loop and in net/selftest.mjs under Node. Each cube keeps a short history
+// of the integer velocity and rotation codes carried by its EntityPackets; between feed samples the
+// position is dead-reckoned with the SAME integer Makima predictor the authority uses (predict.mjs
+// dispUm) and the orientation with the spherical Makima ghost (rot.mjs predictRotCodes), so a viewer
+// sees smooth motion that lands exactly on the next authoritative packet.
+
+import { V_MAX_UM_PER_TICK, splitClassOwner } from "./entity-packet.mjs";
+import { predictPosUm } from "./predict.mjs";
+import { predictRotCodes, codesToQuat } from "./rot.mjs";
+
+const UM_PER_M = 1000000;
+
+// A rolling view of one cube from the feed: the last acked position plus the code history the
+// predictor needs (three velocity triples for dispUm, four rotation triples for predictRotCodes).
+class CubeTrack {
+	constructor() {
+		this.posUm = [0n, 0n, 0n];
+		this.velHist = [[0, 0, 0], [0, 0, 0], [0, 0, 0]]; // L-2, L-1, L
+		this.rotHist = [[0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0]]; // L-3..L
+		this.ownerId = 0; // controlling player from classOwner; 0 == free
+		this.hlc = 0n;
+		this.seen = false;
+	}
+
+	ingest(packet) {
+		this.posUm = [BigInt(packet.posUm[0]), BigInt(packet.posUm[1]), BigInt(packet.posUm[2])];
+		this.velHist = [this.velHist[1], this.velHist[2], packet.vel.slice(0, 3)];
+		this.rotHist = [this.rotHist[1], this.rotHist[2], this.rotHist[3], packet.rot.slice(0, 3)];
+		const co = splitClassOwner(packet.classOwner);
+		this.ownerId = co ? co.owner : this.ownerId;
+		this.hlc = BigInt(packet.hlc);
+		this.seen = true;
+	}
+
+	// Position (metres) and orientation (quaternion x,y,z,w) predicted `lag` ticks past the last sample.
+	predict(lag) {
+		const n = lag < 0 ? 0 : lag | 0;
+		const [a, b, c] = this.velHist;
+		const posM = [0, 1, 2].map((ax) =>
+			Number(predictPosUm(this.posUm[ax], a[ax], b[ax], c[ax], c[ax], n, V_MAX_UM_PER_TICK)) / UM_PER_M);
+		const [r0, r1, r2, r3] = this.rotHist;
+		const rotCodes = n === 0 ? r3 : predictRotCodes(r0, r1, r2, r3, n);
+		return { posM, quat: codesToQuat(rotCodes[0], rotCodes[1], rotCodes[2]) };
+	}
+}
+
+export class SandboxState {
+	constructor() { this.tracks = new Map(); }
+
+	track(gid) {
+		let t = this.tracks.get(gid);
+		if (!t) { t = new CubeTrack(); this.tracks.set(gid, t); }
+		return t;
+	}
+
+	ingest(packet) { this.track(packet.gid).ingest(packet); return this.track(packet.gid); }
+
+	// True while the cube is controlled by a player other than `me` (render it as grabbed-elsewhere).
+	heldByOther(gid, me) { const t = this.tracks.get(gid); return !!t && t.ownerId !== 0 && t.ownerId !== me; }
+}
