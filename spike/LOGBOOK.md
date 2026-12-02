@@ -421,3 +421,51 @@ a no-contention instance legitimately shows `conflict=0` (not a failure). PR #27
 owner/controls case (grab setting `holds` AND `owner` atomically; take guarding `holds` while writing
 `owner`) is deferred with cube `Transform`/`Motion` state. A2 re-run (fork 7.3.81): 64p 1489 / 144p 1074
 committed/s, conflict ≤0.1%, fork-count 0 — appended to `evidence/results.txt`.
+
+---
+
+## 2026-12-02 — RFD66606-5023 — AOT-compile the RelEngine evaluator together with the rules
+
+**Hypothesis.** The generic rules-as-data evaluator, specialized against a *fixed* rule set at build
+time and fused under LTO, gives results identical to interpreting the rules at runtime — but without
+the rule-table scan, the byte deserialization or the generic dispatch. The Futamura first projection:
+`mix(interpreter, program) = compiled program`, the "program" being the stored rules.
+
+**Apparatus.** `spike/5023-aot-relengine/` — a standalone native host harness (no `fdbserver`, no
+FDB, no nix: a lightweight `clang -O2 -flto` build, chosen so it never contends with the concurrent
+`fdbserver` build on the box). `engine.h` ports the fork's recursive, multi-valued `RelEngine.cpp`
+(`V-Sekai-fire/datasource-foundationdb` `spike/5021-query-surface`) faithfully — top-down, depth+fuel
+bounded, rules∪facts, `ext_of`, the exact byte rule serialization and FDB key encoding — over an
+ordered `std::map` store shim (key-ordered, no hashing → deterministic). `specialize.py` is the
+partial evaluator: it unrolls `evaluateGoal`/`continueBody` against each rule set and emits
+`generated_aot.h`; it also emits `corpus.h` (the same rules serialized for the interpreter + the
+golden oracle transcribed from `domain/spec/Hidama/RelEngine.lean` `#guard`s). `build.sh`/`run.sh`.
+
+**Procedure + observations.**
+- Corpus: `content_type` (`ext_of`+`mime`), the Lean `can_view` ALLOW/DENY, the fork
+  `rebac_check_guest.c` recursive `member`/`can_read` over a CYCLIC subgroup graph
+  (`admins→staff→everyone→admins`), and `reach` over an `a→b→c→a` cycle — 11 queries.
+- Specialization removed (asserted via a deterministic engine-step meter, `== 0` on the AOT path):
+  the rule-table scan, the per-query `Rule` deserialization, the term-`kind` branch + generic
+  `Bindings` vector, and the predicate-string dispatch. Kept: binary-EDB fact resolution (facts are
+  data) and the inherent recursion. The `member(alice)` closure costs the interpreter 559 rule-scans
+  + 32 deserializations/query; the AOT path does 0 + 0, with identical fact reads.
+- Differential: AOT == interpreted == the Lean oracle on all 11 queries.
+- Determinism: double-run bit-identical for both engines; the checker built at `-O0/-O1/-O2/-O2-flto`
+  gives byte-identical output (opt level + LTO do not change results).
+- Speed (60000 iters/query): TOTAL 2.41x (interp 126.6 s → aot+lto 52.5 s); per query 1.40x (pure
+  fact lookup, little rule work to remove) to 5.57x (a DENY where the interpreter scans+decodes rules
+  only to derive nothing); deep cyclic closures 1.67–2.79x (both engines walk the same graph).
+
+**Result: PASS.** Specializing the generic evaluator against a fixed rule set and LTO-building it is
+differential-correct, deterministic, and ~2.4x faster than interpreting rules-as-data, with the
+rule-interpretation machinery provably removed. Most of the win is the source-level partial
+evaluation; LTO adds a smaller cross-TU-inlining margin (the two-TU no-LTO and single-TU builds are
+provided for that comparison). `perf` instruction counts were unavailable (broken under this WSL2
+kernel); the engine-step meter stands in.
+
+**Still owed (not this spike):** emit the coroutine form that reads through a real `Transaction`
+(`co_await` key-ordered `getRange`/`get`, no `std::map` shim) so the specialized engine runs inside
+`fdbserver` under Sim2/BUGGIFY; because the transform preserves the reads and their order, bit-identity
+is preserved. Fold with the `spike/5019-schema-as-logic` codec so the specializer also sees the
+physical schema as data.
