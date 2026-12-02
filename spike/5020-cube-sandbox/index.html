@@ -101,6 +101,11 @@
   // design tokens (tokens.css) so the scene tracks the active scheme.
   const GRAVITY = -9.81, FLOOR = 0.0, REST = 0.45, GRAB_RANGE = 0.28, CUBE = 0.18, GRID = 4;
   const DT = 1 / 64; // 64 Hz, matching the hidama authoritative tick
+  // Rotational momentum: cubes carry an angular velocity (rad/s) and tumble under it. On-earth model:
+  // ANG_DRAG is a gentle aerodynamic drag (0.999/step ≈ a ~11 s spin half-life at 64 Hz), so a cube
+  // tumbles across a 1–3 s throw arc looking conserved; the dominant settle is ANG_FLOOR rolling
+  // friction on floor contact, which brings a landed cube to rest in a second or two.
+  const ANG_DRAG = 0.999, ANG_FLOOR = 0.7, SPIN_GAIN = 7, SPIN_RAND = 2.5;
 
   const css = getComputedStyle(document.documentElement);
   const tok = (n, d) => (css.getPropertyValue(n).trim() || d);
@@ -137,7 +142,7 @@
   function makeCube(i) {
     const box = BABYLON.MeshBuilder.CreateBox("cube" + i, { size: CUBE }, scene);
     box.material = new BABYLON.StandardMaterial("cm" + i, scene);
-    box.metadata = { vel: new BABYLON.Vector3(0, 0, 0), held: null, hue: i };
+    box.metadata = { vel: new BABYLON.Vector3(0, 0, 0), angVel: new BABYLON.Vector3(0, 0, 0), held: null, hue: i };
     cubes.push(box); return box;
   }
   function layout() {
@@ -146,7 +151,7 @@
       const box = cubes[i] || makeCube(i);
       box.position.set(-span / 2 + x * stepd, 0.6 + (i % 3) * 0.22, -span / 2 + z * stepd);
       box.rotationQuaternion = BABYLON.Quaternion.FromEulerAngles(0.3 * x, 0.5 * i, 0.2 * z);
-      box.metadata.vel.set(0, 0, 0); box.metadata.held = null; i++;
+      box.metadata.vel.set(0, 0, 0); box.metadata.angVel.set(0, 0, 0); box.metadata.held = null; i++;
     }
   }
   layout();
@@ -180,17 +185,28 @@
     };
   });
 
-  // Deterministic local step — gravity, floor rest.
+  // Advance an orientation quaternion by an angular velocity (rad/s) over dt: q += ½·ω⊗q·dt, then
+  // renormalize so the first-order step doesn't let the quaternion drift off the unit sphere.
+  function integrateSpin(box, w, dt) {
+    const q = box.rotationQuaternion; if (!q) return;
+    const omega = new BABYLON.Quaternion(w.x, w.y, w.z, 0);
+    q.addInPlace(omega.multiply(q).scaleInPlace(0.5 * dt));
+    q.normalize();
+  }
+
+  // Deterministic local step — gravity, floor rest, and spin under angular velocity.
   let acc = 0;
   function step() {
     for (const box of cubes) {
       const m = box.metadata; if (m.held) continue;
       m.vel.y += GRAVITY * DT; box.position.addInPlace(m.vel.scale(DT));
+      integrateSpin(box, m.angVel, DT); m.angVel.scaleInPlace(ANG_DRAG); // gentle air drag; floor friction dominates
       const half = CUBE / 2;
       if (box.position.y <= FLOOR + half) {
         box.position.y = FLOOR + half;
         m.vel.y = Math.abs(m.vel.y) > 0.4 ? -m.vel.y * REST : 0;
         m.vel.x *= 0.82; m.vel.z *= 0.82;
+        m.angVel.scaleInPlace(ANG_FLOOR); // rolling friction, so a thrown cube settles when it lands
       }
     }
   }
@@ -204,23 +220,52 @@
     for (const box of cubes) { const d = BABYLON.Vector3.DistanceSquared(box.position, p); if (d < bd) { bd = d; best = box; } }
     return best;
   }
-  const grab = (box, holder) => { box.metadata.held = holder; box.metadata.vel.set(0, 0, 0); box.material.emissiveColor = color3("--color-good", "#5fc2b6").scale(0.5); };
-  const release = (box, vel) => {
+  const grab = (box, holder) => { box.metadata.held = holder; box.metadata.vel.set(0, 0, 0); box.metadata.angVel.set(0, 0, 0); box.material.emissiveColor = color3("--color-good", "#5fc2b6").scale(0.5); };
+  const release = (box, vel, angVel) => {
     box.metadata.held = null; box.metadata.vel.copyFrom(vel || BABYLON.Vector3.Zero());
+    box.metadata.angVel.copyFrom(angVel || BABYLON.Vector3.Zero());
     box.material.emissiveColor = box.material.diffuseColor.scale(0.14);
   };
 
-  // Desktop pointer grab, so the demo works without a headset too.
-  let dragging = null;
+  // A throw's tumble: spin axis is the throw crossed with the view (so it rolls the way it flies),
+  // scaled by throw speed, plus a small random wobble; near-zero throws get a gentle random tumble.
+  const rand = () => Math.random() - 0.5;
+  function spinFromThrow(vel) {
+    const speed = vel.length();
+    let axis = BABYLON.Vector3.Cross(camera.getForwardRay().direction, vel);
+    if (axis.lengthSquared() < 1e-6) axis = new BABYLON.Vector3(rand(), rand(), rand());
+    axis.normalize();
+    return axis.scale(speed * SPIN_GAIN).add(new BABYLON.Vector3(rand(), rand(), rand()).scale(SPIN_RAND * speed));
+  }
+  // Angular velocity (rad/s) of a controller from the quaternion delta over dt, shortest-arc.
+  function angVelFromQuats(qPrev, qNow, dt) {
+    if (!qPrev || !qNow || dt <= 0) return BABYLON.Vector3.Zero();
+    const dq = qNow.multiply(BABYLON.Quaternion.Inverse(qPrev));
+    if (dq.w < 0) { dq.x = -dq.x; dq.y = -dq.y; dq.z = -dq.z; dq.w = -dq.w; }
+    const w = Math.min(1, Math.abs(dq.w)), s = Math.sqrt(1 - w * w);
+    if (s < 1e-6) return BABYLON.Vector3.Zero();
+    return new BABYLON.Vector3(dq.x, dq.y, dq.z).scale((2 * Math.acos(w)) / (s * dt));
+  }
+
+  // Desktop pointer grab, so the demo works without a headset too. The drag velocity (world units/s,
+  // lightly smoothed) becomes the flick: it throws the cube and, crossed with the view, sets its spin.
+  let dragging = null, dragVel = BABYLON.Vector3.Zero(), lastDrag = null, lastDragT = 0;
   scene.onPointerObservable.add((pi) => {
     if (pi.type === BABYLON.PointerEventTypes.POINTERDOWN && pi.pickInfo?.hit && pi.pickInfo.pickedMesh?.name.startsWith("cube")) {
       dragging = pi.pickInfo.pickedMesh; grab(dragging, "pointer"); camera.detachControl();
+      dragVel = BABYLON.Vector3.Zero(); lastDrag = dragging.position.clone(); lastDragT = performance.now();
     } else if (pi.type === BABYLON.PointerEventTypes.POINTERUP && dragging) {
-      release(dragging, BABYLON.Vector3.Zero()); dragging = null; camera.attachControl(canvas, true);
+      release(dragging, dragVel.clone(), spinFromThrow(dragVel)); dragging = null; camera.attachControl(canvas, true);
     } else if (pi.type === BABYLON.PointerEventTypes.POINTERMOVE && dragging) {
       const ray = scene.createPickingRay(scene.pointerX, scene.pointerY, null, camera);
       const tt = (1.2 - ray.origin.y) / ray.direction.y;
-      if (tt > 0) dragging.position.copyFrom(ray.origin.add(ray.direction.scale(tt)));
+      if (tt > 0) {
+        const next = ray.origin.add(ray.direction.scale(tt));
+        const now = performance.now(), dt = Math.max(1, now - lastDragT) / 1000;
+        if (lastDrag) dragVel = BABYLON.Vector3.Lerp(dragVel, next.subtract(lastDrag).scale(1 / dt), 0.5);
+        lastDrag = next.clone(); lastDragT = now;
+        dragging.position.copyFrom(next);
+      }
     }
   });
 
@@ -246,7 +291,7 @@
     const xr = await scene.createDefaultXRExperienceAsync({ floorMeshes: [ground], disableDefaultUI: true });
     enterBtn.onclick = () => xr.baseExperience.enterXRAsync("immersive-vr", "local-floor");
 
-    const lastPos = new Map(), vel = new Map();
+    const lastPos = new Map(), vel = new Map(), lastRot = new Map(), angVel = new Map();
     xr.input.onControllerAddedObservable.add((ctrl) => {
       ctrl.onMotionControllerInitObservable.add((mc) => {
         const sq = mc.getComponentOfType("squeeze") || mc.getComponentOfType("trigger");
@@ -254,13 +299,19 @@
         sq?.onButtonStateChangedObservable.add(() => {
           const grip = ctrl.grip || ctrl.pointer;
           if (sq.pressed && !gripped) { const box = nearestCube(grip.position, GRAB_RANGE); if (box) { gripped = box; grab(box, ctrl.uniqueId); } }
-          else if (!sq.pressed && gripped) { release(gripped, vel.get(ctrl.uniqueId) || BABYLON.Vector3.Zero()); gripped = null; }
+          else if (!sq.pressed && gripped) { release(gripped, vel.get(ctrl.uniqueId) || BABYLON.Vector3.Zero(), angVel.get(ctrl.uniqueId) || BABYLON.Vector3.Zero()); gripped = null; }
         });
         scene.onBeforeRenderObservable.add(() => {
           const grip = ctrl.grip || ctrl.pointer; if (!grip) return;
+          const dt = Math.max(DT, engine.getDeltaTime() / 1000);
           const prev = lastPos.get(ctrl.uniqueId);
-          if (prev) vel.set(ctrl.uniqueId, grip.position.subtract(prev).scale(1 / Math.max(DT, engine.getDeltaTime() / 1000)));
+          if (prev) vel.set(ctrl.uniqueId, grip.position.subtract(prev).scale(1 / dt));
           lastPos.set(ctrl.uniqueId, grip.position.clone());
+          if (grip.rotationQuaternion) {
+            const prevRot = lastRot.get(ctrl.uniqueId);
+            if (prevRot) angVel.set(ctrl.uniqueId, angVelFromQuats(prevRot, grip.rotationQuaternion, dt));
+            lastRot.set(ctrl.uniqueId, grip.rotationQuaternion.clone());
+          }
           if (gripped) { gripped.position.copyFrom(grip.position); if (grip.rotationQuaternion) gripped.rotationQuaternion = grip.rotationQuaternion.clone(); }
         });
       });

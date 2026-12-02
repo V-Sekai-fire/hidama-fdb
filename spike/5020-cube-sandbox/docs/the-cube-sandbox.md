@@ -64,8 +64,27 @@ The EntityPacket is 100 little-endian bytes (`spec/Hidama/EntityPacket.lean`):
 | 40 | `hlc` | UInt64 (high 48 bits ms, low 16 counter) |
 | 48 | `classOwner` | UInt32 (`class << 24 \| owner`) |
 | 52 | `subIndex` | UInt32 |
-| 56 | `rot` | 3 × Int16 swing-twist codes |
-| 62 | `payload` | 36 bytes |
+| 56 | `rot` | 3 × Int16 swing-twist codes (swing rotation-vector X, swing rotation-vector Z, twist about +Y) |
+| 62 | `angVel` (x,y,z) | 3 × Int16 code: rotation-vector rate, rad/s × 1024, the payload's first slot |
+| 68 | `payload` | 30 remaining bytes |
+
+`rot` keeps the fixed swing-twist codec (`domain/rot/HidamaRot.lean`, ported to `net/rot.mjs`:
+`codesToBasis`/`basisToCodes`, which pivot on the canonical orthonormal 3×3 matrix — the quaternion
+is derived from it only for the makima and Babylon rendering); no euler/Tait-Bryan angles are used.
+`angVel` is a rotation-vector rate
+in the spare `payload` region (bytes 62–67). The ghost predictor dead-reckons orientation on the
+quaternion sphere S³ with a verbatim port of Godot's `Animation::spherical_makima_interpolate_in_time`
+(`net/rot.mjs`) — the real modified-Akima spherical interpolator (`makima_interpolate_in_time` /
+`makima_tangent` / `akima_extrapolate` in log space, with `log`/`exp`/`slerp`/`get_nearest_log` and
+`Basis(q).get_rotation_quaternion` from `quaternion.cpp`/`basis.cpp`), **not** Godot's Catmull
+`spherical_cubic_interpolate` and **not** a per-axis linear makima. It is fed the six quaternion
+samples reconstructed from the `rot`-code history (the newest clamped as the post keys, Godot's
+track-end handling) and extrapolates the lag ahead. `makima_tangent` is ratio-identical to the
+position predictor's `tang()`, so rotation and position share the same modified-Akima weighting. The
+`log`/`exp`/`slerp` are float — acceptable for a client ghost the next authoritative snapshot
+reconciles (only position must match the authority to the micrometre; the wire orientation is the
+exact integer swing-twist codes). The authoritative `EntityPacket.lean` spec models the same packet
+and should gain the matching angular-velocity payload field to stay in sync.
 
 Authority requests are a 13-byte datagram: `action` (`GRAB=0 TAKE=1 STATE=2 RELEASE=3`) then `zone`,
 `gid`, `player` as big-endian UInt32. The reply is the `outcome` (`COMMITTED=0 DENIED=1 CONFLICT=2

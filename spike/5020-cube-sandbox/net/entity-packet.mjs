@@ -9,11 +9,27 @@ export const PAYLOAD_LEN = SIZE - PAYLOAD_OFFSET - RESERVED_LEN; // 36
 
 export const OFF = {
 	GID: 0, POS: 4, VEL: 28, ACCEL: 34, HLC: 40,
-	CLASS_OWNER: 48, SUB_INDEX: 52, ROT: 56, RESERVED: SIZE - RESERVED_LEN,
+	CLASS_OWNER: 48, SUB_INDEX: 52, ROT: 56,
+	ANGVEL: PAYLOAD_OFFSET, // angular velocity claims the payload's first slot (bytes 62..67)
+	RESERVED: SIZE - RESERVED_LEN,
 };
 
 export const V_MAX_UM_PER_TICK = 500000;
 export const A_MAX_UM_PER_TICK2 = 2 * V_MAX_UM_PER_TICK; // 1000000
+
+// The `rot` field (OFF.ROT) is three Int16 swing-twist codes — a FIXED wire definition (swing
+// rotation-vector X, swing rotation-vector Z, twist about +Y). The codes ↔ orientation math lives in
+// net/rot.mjs (a port of domain/rot/HidamaRot.lean); the codec keeps `rot` verbatim as raw Int16.
+//
+// Angular velocity rides OFF.ANGVEL (bytes 62..67) as three Int16 codes: a rotation-vector rate,
+// rad/s × ANGVEL_PER_RADPS, so ±32767 is ±~31.999 rad/s, with 1/1024 rad/s resolution.
+export const ANGVEL_PER_RADPS = 1024;
+
+const clampI16 = (n) => (n > 32767 ? 32767 : n < -32768 ? -32768 : n);
+// Round half away from zero (mirrors predict.mjs rdiv) so quantization is deterministic and odd.
+const iround = (x) => (x >= 0 ? Math.round(x) : -Math.round(-x));
+export const quantAngVel = (radps) => clampI16(iround(radps * ANGVEL_PER_RADPS));
+export const dequantAngVel = (code) => code / ANGVEL_PER_RADPS;
 
 export const Class = Object.freeze({
 	unset: 0, avatar: 1, trackedPart: 2, persona: 3, prop: 4,
@@ -37,6 +53,7 @@ export function decode(bytes) {
 		classOwner: dv.getUint32(OFF.CLASS_OWNER, true),
 		subIndex: dv.getUint32(OFF.SUB_INDEX, true),
 		rot: [i16(OFF.ROT), i16(OFF.ROT + 2), i16(OFF.ROT + 4)],
+		angVel: [i16(OFF.ANGVEL), i16(OFF.ANGVEL + 2), i16(OFF.ANGVEL + 4)],
 		payload: bytes.slice(PAYLOAD_OFFSET, PAYLOAD_OFFSET + PAYLOAD_LEN),
 	};
 }
@@ -62,6 +79,12 @@ export function encode(p) {
 	dv.setInt16(OFF.ROT + 2, p.rot[1], true);
 	dv.setInt16(OFF.ROT + 4, p.rot[2], true);
 	if (p.payload) b.set(p.payload.subarray(0, PAYLOAD_LEN), PAYLOAD_OFFSET);
+	// Angular velocity overlays the payload's first slot after any raw payload bytes are laid down.
+	if (p.angVel) {
+		dv.setInt16(OFF.ANGVEL, p.angVel[0], true);
+		dv.setInt16(OFF.ANGVEL + 2, p.angVel[1], true);
+		dv.setInt16(OFF.ANGVEL + 4, p.angVel[2], true);
+	}
 	return b;
 }
 
