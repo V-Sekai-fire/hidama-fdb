@@ -12,8 +12,8 @@ This document is the design of record. The RFD register entry RFD66606-2503 in
 
 - The prototype was called record-fdb. The name collided with Apple's FoundationDB Record Layer,
   whose pattern hidama reuses without its product, so it is renamed hidama.
-- This design synthesizes the pre-pivot design in [`docs/RFD.md`](RFD.md) (now split under
-  [`docs/design/`](design/)) with the Flow-core engine decision. That engine ADR is **consolidated
+- This design consolidates the pre-pivot design (now split under [`docs/design/`](design/)) with the
+  Flow-core engine decision. That engine ADR is **consolidated
   into this document** — the "Resolved architecture" section below; where the
   pre-pivot design and the Flow-core decision disagree, the Flow-core decision wins.
 - The superseded parts of the pre-pivot design are the Lean engine over `libfdb_c`, the Lean C ABI,
@@ -435,3 +435,33 @@ Residual risks on the stored-procedure VM, to verify before the flagship milesto
   partition and packet-reorder faults, so it is for fast unit checks only.
 - R3: transport-in-sim. Input over an external transport leaves routing and failover outside the
   simulation.
+
+## The design, split across docs/design/
+
+1. [**The design**](design/the-design.md) — the Record Layer pattern, hexagonal ports and adapters, the
+   ETNF relational contract, and the information-theoretic encoding.
+2. [**Scaling, consistency and access**](design/scaling-consistency.md) — 400K commits/s on one logical
+   database, round-trip efficiency, strong consistency, the REBAC contract, and the RISC-V
+   stored-procedure sandbox.
+3. [**Capacity and delivery**](design/capacity-delivery.md) — save-age latency, the flagship-event
+   capacity target, milestones, verification, benchmarks, delivery, non-goals, and the API combinators.
+4. [**Edge and transport**](design/edge-transport.md) — how a client reaches the store: HTTP/3 in
+   `fdbserver`, the three-terminator model, owner-redirect routing (Mode A/B), designated-gateway CID
+   bootstrap, and the routable Connection-ID as a capability.
+
+Empirical scaling rationale: [`commit-scaling`](design/commit-scaling.md) (spike 5012). Guest
+capabilities are macaroons minted from REBAC (RFD66606-2288); networked-physics authority, zone
+hand-over, the cross-cluster transfer, and a content-addressed asset store on ETNF are built in
+[spike 5014](../spike/5014-netphys-rebac/README.md) (`spec/Hidama/{Authority,Zone,Transfer,Macaroon,Asset}.lean`).
+
+## Next steps
+
+1. Grow the relational-logic engine: `web_serve` (the ordered chunk fold plus 200/404) and `rebac_apply`
+   through the guarded commit, then the typed, indexed schema surface (spike 5019), the Ecto adapter, and
+   ETNF conformance.
+2. The fdbserver HTTP/3 data plane ([spike 5018](../spike/5018-fdbserver-quic-dataplane/README.md)): the
+   authority request path and static-asset GET serving behind the sans-io fz_quic core, BUGGIFY-gated.
+   The real-socket transport is in place (`FlowQuicUdp`: fz_quic over Net2/Sim2 `IUDPSocket`).
+3. The Fly crash-fault deploy, and the 400K-commits/s measurement on a tuned multi-proxy cluster.
+
+Build and run steps: [`building.md`](building.md).
