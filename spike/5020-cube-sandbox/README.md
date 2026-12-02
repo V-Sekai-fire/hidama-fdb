@@ -2,7 +2,7 @@
 
 A networked-physics cube sandbox (Babylon.js + WebXR) over the hidama authoritative store. Grab and
 throw the cubes; in the full build, ownership/authority ricochets on contact and is arbitrated inside a
-strict-serializable commit — the store is the referee, so there are zero authority forks by construction.
+strict-serializable commit — the store is the referee, so every client converges on one authoritative state.
 
 This is the **self-contained static demo**: a local deterministic cube sim (64 Hz, `v·k + ½·a·k²`), no
 server required. The next step swaps the local sim for the live EntityPacket feed from the Fly gateway
