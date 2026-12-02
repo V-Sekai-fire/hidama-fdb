@@ -519,9 +519,138 @@ def recFuzzGood : Node Nat := fuzzNode "recursion vs TC oracle (fuzz)" 32 recFuz
 #guard recFuzzGood.holds                                              -- fuzz: clean across the seeded corpus
 #guard (List.range 32).any (fun s => !(recFuzzControlHyp s))          -- control diverges under fuzz
 
+/-! ## FRONTIER +2 — stratified negation (rules-as-data)
+
+"sets and not bags … absent facts in place of nulls … Recursion is stratified." Negation is the
+derived emptiness test (`neg`); it is SAFE (ground args) and STRATIFIED (the negated predicate sits
+in a lower stratum — here `banned` is a base fact, fully known before `ok` is derived). -/
+
+def negDb : Db :=
+  { facts := [ { rel := "person", args := ["alice"] }, { rel := "person", args := ["bob"] },
+               { rel := "banned", args := ["alice"] } ],
+    rules := [ { head := { pred := "ok", args := [.var 0] },
+                 body := [ { pred := "person", args := [.var 0] },
+                           { pred := "banned", args := [.var 0], neg := true } ], varCount := 1 } ] }
+/-- Planted-false control: drop the `NOT banned` literal — admits a banned principal. -/
+def negBrokenDb : Db :=
+  { negDb with rules := [ { head := { pred := "ok", args := [.var 0] },
+                            body := [ { pred := "person", args := [.var 0] } ], varCount := 1 } ] }
+
+def negGoldPos  : Node (List Val) := fixNode "negation: bob (not banned) is ok" negDb "ok" [some "bob"] ["bob"] 10 (.found 10)
+def negGoldExcl : Node (List Val) := fixNode "negation: alice (banned) excluded" negDb "ok" [some "alice"] ["alice"] 11 .provablyNone
+def negControl  : Node (List Val) := fixNode "negation (broken: no NOT) admits alice" negBrokenDb "ok" [some "alice"] ["alice"] 11 (.found 11)
+#guard negGoldPos.holds                                          -- gold: bob admitted
+#guard negGoldExcl.holds                                         -- gold: alice excluded (absent, not null)
+#guard (solveFix negDb "ok" [none]).length == 1                  -- invariant: ok = {bob} exactly (set)
+#guard negControl.holds                                          -- control: broken rule admits banned alice
+
+def genNegDb (seed : Nat) : Db :=
+  let m := 2 + seed % 5
+  let persons := (List.range m).map (fun i => ({ rel := "person", args := [nodeName i] } : Fact))
+  let banned := (List.range m).filterMap (fun i =>
+    if (lcg (seed + i)) % 2 == 0 then some ({ rel := "banned", args := [nodeName i] } : Fact) else none)
+  { facts := persons ++ banned, rules := negDb.rules }
+def negOracle (seed : Nat) : List Val :=
+  let m := 2 + seed % 5
+  (List.range m).filterMap (fun i => if (lcg (seed + i)) % 2 == 0 then none else some (nodeName i))
+def negEng (db : Db) : List Val := (solveFix db "ok" [none]).filterMap (fun t => t[0]?)
+def negFuzzGoodHyp (seed : Nat) : Bool :=
+  let db := genNegDb seed
+  let e := solveFix db "ok" [none]
+  seteq (negEng db) (negOracle seed) && e == solveFix db "ok" [none] && e == nub e
+def negFuzzControlHyp (seed : Nat) : Bool :=
+  seteq (negEng { genNegDb seed with rules := negBrokenDb.rules }) (negOracle seed)
+def negFuzzGood : Node Nat := fuzzNode "negation vs set-difference oracle (fuzz)" 32 negFuzzGoodHyp .provablyNone
+#guard negFuzzGood.holds                                         -- fuzz: ok = persons \ banned across corpus
+#guard (List.range 32).any (fun s => !(negFuzzControlHyp s))     -- control admits banned under fuzz
+
+/-! ## FRONTIER +3 — magic-sets / goal-direction (a rule rewrite, rules-as-data)
+
+The kernel is already goal-directed top-down; magic-sets is the dual rewrite that makes the
+bottom-up fixpoint touch "only the facts reachable from the query constants" (design) — a seed fact
+`m_reach(q)` plus sideways-information-passing rules, computed by the SAME `saturate`, giving the
+same answers as the plain program. -/
+
+def magicRules : List Rule :=
+  [ { head := { pred := "reach", args := [.var 0, .var 1] },
+      body := [ { pred := "m_reach", args := [.var 0] }, { pred := "edge", args := [.var 0, .var 1] } ],
+      varCount := 2 },
+    { head := { pred := "reach", args := [.var 0, .var 1] },
+      body := [ { pred := "m_reach", args := [.var 0] }, { pred := "edge", args := [.var 0, .var 2] },
+                { pred := "reach", args := [.var 2, .var 1] } ], varCount := 3 },
+    { head := { pred := "m_reach", args := [.var 1] },
+      body := [ { pred := "m_reach", args := [.var 0] }, { pred := "edge", args := [.var 0, .var 1] } ],
+      varCount := 2 } ]
+/-- Acyclic graph a→b→c, seeded at `a`. -/
+def magicDb : Db :=
+  { facts := [ { rel := "edge", args := ["a", "b"] }, { rel := "edge", args := ["b", "c"] },
+               { rel := "m_reach", args := ["a"] } ], rules := magicRules }
+/-- Planted-false control: the same rewrite with NO seed fact → derives nothing. -/
+def magicNoSeedDb : Db := { magicDb with facts := magicDb.facts.filter (·.rel != "m_reach") }
+
+def magicGold    : Node (List Val) := fixNode "magic-sets: a reaches c (goal-seeded)" magicDb "reach" [some "a", none] ["a", "c"] 12 (.found 12)
+def magicControl : Node (List Val) := fixNode "magic-sets (broken: no seed) derives nothing" magicNoSeedDb "reach" [some "a", none] ["a", "c"] 12 .provablyNone
+#guard magicGold.holds                                           -- gold: seeded reach matches the plain program
+#guard seteq (solveFix magicDb "m_reach" [none]) [["a"], ["b"], ["c"]]  -- invariant: only seed-reachable materialized
+#guard magicControl.holds                                        -- control: no seed, no answers
+
+def genMagicDb (seed : Nat) : Db :=
+  { facts := (genEdges (2 + seed % 4 + seed % 5) (lcg (seed + 1)) (2 + seed % 4))
+               ++ [{ rel := "m_reach", args := [nodeName 0] }], rules := magicRules }
+def magicFuzzGoodHyp (seed : Nat) : Bool :=
+  let db := genMagicDb seed
+  let e := (solveFix db "reach" [some (nodeName 0), none]).filterMap (fun t => t[1]?)
+  seteq e (oraReach (genReachDb seed))
+    && solveFix db "reach" [some (nodeName 0), none] == solveFix db "reach" [some (nodeName 0), none]
+def magicFuzzControlHyp (seed : Nat) : Bool :=
+  seteq ((solveFix { genMagicDb seed with facts := (genMagicDb seed).facts.filter (·.rel != "m_reach") }
+            "reach" [some (nodeName 0), none]).filterMap (fun t => t[1]?)) (oraReach (genReachDb seed))
+def magicFuzzGood : Node Nat := fuzzNode "magic-sets same answers as plain (fuzz)" 32 magicFuzzGoodHyp .provablyNone
+#guard magicFuzzGood.holds                                       -- fuzz: magic answers == plain reach-from-seed
+#guard (List.range 32).any (fun s => !(magicFuzzControlHyp s))   -- control (no seed) diverges
+
+/-! ## FRONTIER +4 — semi-naive views / incremental maintenance (rules-as-data)
+
+`saturate` IS semi-naive: each round derives only NEW facts (the delta). "Derived and materialized
+relations are kept fresh by semi-naive delta maintenance … so they stay consistent like secondary
+indexes." A view stays equal to the from-scratch fixpoint after a delta insert, and grows
+monotonically. -/
+
+def viewBeforeDb : Db := { facts := [{ rel := "edge", args := ["a", "b"] }], rules := reachDb.rules }
+def viewAfterDb  : Db :=
+  { facts := [{ rel := "edge", args := ["a", "b"] }, { rel := "edge", args := ["b", "c"] }],
+    rules := reachDb.rules }
+
+def viewGold    : Node (List Val) := fixNode "view: delta b→c propagates to reach(a,c)" viewAfterDb "reach" [some "a", none] ["a", "c"] 13 (.found 13)
+def viewControl : Node (List Val) := fixNode "view (stale: delta ignored) misses reach(a,c)" viewBeforeDb "reach" [some "a", none] ["a", "c"] 13 .provablyNone
+#guard viewGold.holds                                            -- gold: maintained view reflects the delta
+#guard (solveFix viewBeforeDb "reach" [none]).all (solveFix viewAfterDb "reach" [none]).contains  -- invariant: monotone (view ⊆ view')
+#guard viewControl.holds                                         -- control: stale view misses the delta
+
+def genDeltaDb (seed : Nat) : Db :=
+  let n := 2 + seed % 4
+  let base := genEdges (n + seed % 5) (lcg (seed + 1)) n
+  let d := lcg (seed + 7)
+  { facts := base ++ [{ rel := "edge", args := [nodeName (d % n), nodeName ((d / n) % n)] }],
+    rules := reachDb.rules }
+def viewFuzzGoodHyp (seed : Nat) : Bool :=
+  let after := genDeltaDb seed
+  let before := genReachDb seed
+  let eAfter := (solveFix after "reach" [some (nodeName 0), none]).filterMap (fun t => t[1]?)
+  seteq eAfter (oraReach after)
+    && (solveFix before "reach" [some (nodeName 0), none]).all
+         (solveFix after "reach" [some (nodeName 0), none]).contains
+def viewFuzzControlHyp (seed : Nat) : Bool :=  -- stale view (ignores the delta) vs the fresh fixpoint
+  seteq ((solveFix (genReachDb seed) "reach" [some (nodeName 0), none]).filterMap (fun t => t[1]?))
+        (oraReach (genDeltaDb seed))
+def viewFuzzGood : Node Nat := fuzzNode "semi-naive view == from-scratch fixpoint (fuzz)" 32 viewFuzzGoodHyp .provablyNone
+#guard viewFuzzGood.holds                                        -- fuzz: maintained == recomputed, monotone
+#guard (List.range 32).any (fun s => !(viewFuzzControlHyp s))    -- control (stale view) diverges
+
 /-- Every gold / control / fuzz node, for the `relengine-witnesses` executable. -/
 def queryNodes : List (Node (List Val)) :=
-  [ k2Gold, k3Gold, ctypeGold, ctypeControl, reachGold, reachControl ]
-def fuzzNodes : List (Node Nat) := [ recFuzzGood ]
+  [ k2Gold, k3Gold, ctypeGold, ctypeControl, reachGold, reachControl,
+    negGoldPos, negGoldExcl, negControl, magicGold, magicControl, viewGold, viewControl ]
+def fuzzNodes : List (Node Nat) := [ recFuzzGood, negFuzzGood, magicFuzzGood, viewFuzzGood ]
 
 end Hidama.RelEngine
