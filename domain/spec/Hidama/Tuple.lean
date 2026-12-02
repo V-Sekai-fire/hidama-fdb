@@ -51,7 +51,7 @@ def decode (k : Key) : Option Tuple :=
 /-- A content byte (`≠ 0`) is consumed verbatim and prepended to the parse of the tail. -/
 theorem parseElem_cons_ne (a : UInt8) (t : List UInt8) (ha : a ≠ 0) :
     parseElem (a :: t) = (parseElem t).map (fun p => (a :: p.1, p.2)) := by
-  rw [parseElem.eq_def]; dsimp only; rw [if_neg ha]
+  rw [parseElem.eq_def]; dsimp only; rw [ite_eq_right ha]
 
 /-- Parsing an encoded element off the front recovers it and leaves the trailing bytes intact. -/
 theorem parseElem_escape (e : List UInt8) :
@@ -99,7 +99,7 @@ theorem decodeFuel_encode (t : Tuple) :
             | cons x xs => simp
           rw [henc]
           simp only [decodeFuel]
-          rw [if_neg hne, parseElem_escape]
+          rw [ite_eq_right hne, parseElem_escape]
           simp [Option.bind, Option.map, ih m hlt]
 
 /-- Round trip: decoding an encoded tuple returns exactly that tuple. -/
