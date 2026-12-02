@@ -1,6 +1,6 @@
 # Capacity & delivery
 
-> Part of the [RFD](../RFD.md): a strong-consistency relational-logic store on FoundationDB for OLTP MMORPG.
+> Part of the [hidama design](../hidama-design.md): a strong-consistency relational-logic store on FoundationDB for OLTP MMORPG.
 
 ## Latency-bound means save-age, not frame latency
 

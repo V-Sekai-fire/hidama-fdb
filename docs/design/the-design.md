@@ -1,6 +1,6 @@
 # The design — Record Layer pattern, architecture, ETNF, encoding
 
-> Part of the [RFD](../RFD.md): a strong-consistency relational-logic store on FoundationDB for OLTP MMORPG.
+> Part of the [hidama design](../hidama-design.md): a strong-consistency relational-logic store on FoundationDB for OLTP MMORPG.
 
 ## The Record Layer pattern — what we build (the whole design)
 

@@ -1,6 +1,6 @@
 # Scaling, consistency & access
 
-> Part of the [RFD](../RFD.md): a strong-consistency relational-logic store on FoundationDB for OLTP MMORPG.
+> Part of the [hidama design](../hidama-design.md): a strong-consistency relational-logic store on FoundationDB for OLTP MMORPG.
 
 ## 400K on ONE logical database
 

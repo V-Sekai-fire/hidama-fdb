@@ -1,7 +1,7 @@
 # Building and running hidama
 
 How to build the engine, add a simulation workload, run the determinism gate, and push. The design is
-in [`hidama-design.md`](hidama-design.md); the roadmap is in [`RFD.md`](RFD.md).
+in [`hidama-design.md`](hidama-design.md), which also carries the roadmap (its "Next steps").
 
 ## The fork
 The FDB client and source is **`V-Sekai-fire/datasource-foundationdb`** on **FoundationDB 8.0**. 8.0

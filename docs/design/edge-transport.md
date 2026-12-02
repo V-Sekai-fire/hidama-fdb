@@ -1,6 +1,6 @@
 # Edge & transport
 
-> Part of the [RFD](../RFD.md): a strong-consistency relational-logic store on FoundationDB for OLTP
+> Part of the [hidama design](../hidama-design.md): a strong-consistency relational-logic store on FoundationDB for OLTP
 > MMORPG. How a client reaches the authoritative store, who terminates TLS, and why the path is as
 > short as it is. Builds on [5005 — QUIC/HTTP-3 in Flow](5005-quic-in-flow.md),
 > [5006 — transport in the simulation](5006-transport-in-sim.md),
