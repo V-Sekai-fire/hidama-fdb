@@ -413,9 +413,9 @@ burst, sustained persistence and the reaction spike.
 Open design questions:
 
 - Transport: either add QUIC and HTTP/3 to Flow's transport in the fork, so the RPC is inside the
-  simulation, or keep an external transport outside it. The earlier Rust quinn and h3 RPC prototype
-  is dropped. The failover workload is driven through in-sim Flow request streams, and the external
-  QUIC path is tested separately through the Fly.io crash-fault deploy.
+  simulation, or keep an external transport outside it. The failover workload is driven through
+  in-sim Flow request streams, and the external QUIC path is tested separately through the Fly.io
+  crash-fault deploy.
 - Windows cross-build: a Flow layer cross-built through llvm-mingw is not yet proven.
 - The Nix flake builds FoundationDB and Flow from the fork and produces `.#libfdb_c`. 8.0 removes the
   actor compiler — Flow actors are C++20 coroutines — so the build needs no mono or C# toolchain. Build

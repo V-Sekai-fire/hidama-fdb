@@ -126,8 +126,8 @@ layer over `fdbclient` NativeAPI**, tested as a `TestWorkload` under the determi
 clustered PK; secondary indexes maintained in-transaction; continuations for scans over the
 5 s/10 MB limits; structured records (large ones split). It keeps the embedding surface from the
 reference prototype: a **C ABI** (`@[export]` → `libhidama` + `hidama.h`) and a thin **native RPC
-over HTTP/3 (QUIC, no head-of-line blocking)** in **C** (ngtcp2 + nghttp3; the Rust quinn/h3
-prototype was dropped), relational-algebra ops, not PG wire. **Smoke gate:** a C test calls the ABI;
+over HTTP/3 (QUIC, no head-of-line blocking)** in **C** (ngtcp2 + nghttp3),
+relational-algebra ops, not PG wire. **Smoke gate:** a C test calls the ABI;
 write via instance A → read via instance B → `fdbcli getrange` shows the subspace/index layout →
 kill A, instance B still serves. **Many-writer gate:** K instances, distinct-key single-row commits,
 strongly consistent, no lost/duplicated tuples.
