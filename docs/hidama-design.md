@@ -6,7 +6,9 @@ single-row commits per second with no primary and no write batching, and runs it
 FoundationDB's deterministic simulator so its own concurrency is reproducible from a seed.
 
 This document is the design of record. The RFD register entry RFD66606-2503 in
-`V-Sekai-fire/rfds` points here and does not copy it.
+`V-Sekai-fire/rfds` points here and does not copy it. The repository layout that carries this
+design — the pure core, the ports it owns, and the adapters — is
+[`docs/design/hexagonal-architecture.md`](design/hexagonal-architecture.md).
 
 ## Status and provenance
 
@@ -452,7 +454,7 @@ Residual risks on the stored-procedure VM, to verify before the flagship milesto
 Empirical scaling rationale: [`commit-scaling`](design/commit-scaling.md) (spike 5012). Guest
 capabilities are macaroons minted from REBAC (RFD66606-2288); networked-physics authority, zone
 hand-over, the cross-cluster transfer, and a content-addressed asset store on ETNF are built in
-[spike 5014](../spike/5014-netphys-rebac/README.md) (`spec/Hidama/{Authority,Zone,Transfer,Macaroon,Asset}.lean`).
+[spike 5014](../spike/5014-netphys-rebac/README.md) (`domain/spec/Hidama/{Authority,Zone,Transfer,Macaroon,Asset}.lean`).
 
 ## Next steps
 

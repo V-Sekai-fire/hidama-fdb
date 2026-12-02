@@ -39,7 +39,7 @@ package «hidama-fdb-adapter» where
     "-lpthread", "-ldl", "-lm"
   ]
 
--- The committed shim lives at <repo>/c, three levels up from this package dir.
+-- The committed shim lives at <repo>/adapters/c, three levels up from this package dir.
 def shimDirOf (pkg : NPackage n) : FilePath := pkg.dir / ".." / ".." / ".." / "c"
 
 -- Compile the shared C shim against the real FDB header (system cc, not leanc).

@@ -15,4 +15,8 @@ Status: **the architecture is stable, the Flow engine is viable, and the core is
 - **Deterministic stored procs:** RISC-V guests — authoritative zones run a Flow interpreter server-side, clients run the libriscv JIT; the same guests run the game sim.
 - **Ports/adapters:** an FDB `Storage` port with adapters; C ABI, HTTP/3 (QUIC) RPC, Elixir Ecto adapter.
 
+Layout: a hexagon — [`domain/`](domain/) (pure core + Lean proofs), [`ports/`](ports/) (the
+interfaces), [`adapters/`](adapters/) (FDB, C ABI, Ecto). See
+[`docs/design/hexagonal-architecture.md`](docs/design/hexagonal-architecture.md).
+
 Design: [`docs/hidama-design.md`](docs/hidama-design.md) · RFDs: [`docs/rfd/`](docs/rfd/SERIALS.md) · Build: [`docs/building.md`](docs/building.md).

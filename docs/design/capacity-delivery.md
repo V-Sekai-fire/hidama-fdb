@@ -107,7 +107,7 @@ A web-validated review surfaces these gaps, each mapped to a milestone:
 > `docs/hidama-design.md` → "Resolved architecture"). The engine is an **FDB Flow (C++) layer** run
 > under FDB's deterministic simulator (BUGGIFY) for seed-reproducible testing, deployed in prod as a
 > stateless client. This **supersedes the Lean-over-`libfdb_c` prototype on `main`**: that prototype
-> (the `spec/` theorems, the `libhidama`/`hidama.h` C ABI, the `c/` FFI shim) is the **reference
+> (the `domain/spec/` theorems, the `libhidama`/`hidama.h` C ABI, the `adapters/c/` FFI shim) is the **reference
 > model + verification spec**, not the shipping engine. **M0/M1 below are recast on the Flow
 > engine**; the ladder ids and the gate-on-prior rule are unchanged. Lean stays **authoring** (a
 > handle-based AST emits Flow coroutine C++, spike RFD66606-5003) **+ verification**.
@@ -139,7 +139,7 @@ join/restrict); shared cached schema/metadata; online index backfill. **ETNF gat
 no batching. **Latency gate** (save-age) + **event-load gate** (join burst + ~1M w/s sustained +
 100K atomic increments).
 
-**M-D — Elixir Ecto adapter (TDD, alongside M1→M2).** `driver/` implements `Ecto.Adapter` +
+**M-D — Elixir Ecto adapter (TDD, alongside M1→M2).** `adapters/driver/` implements `Ecto.Adapter` +
 `Ecto.Adapter.Schema` + `Ecto.Adapter.Queryable` over the store's native RPC: Ecto query AST →
 the store's relational algebra; `Repo.insert/all/update/delete`, changesets, migrations. **No SQL,
 no PG/Cockroach wire.** Gate: an ExUnit suite runs a real Ecto `Repo` against a live store instance
@@ -213,9 +213,9 @@ snapshot reads / GRV cache; `check_surface.sh` enforces).
 ## Delivery — repository, CI/CD, TDD, Elixir Ecto adapter
 
 - **Repository:** public FOSS repo under **`github.com/V-Sekai-fire`** (proposed name `hidama`;
-  MIT license, V-Sekai convention). Monorepo: `c/` (FDB shim), `Hidama/` (Lean core +
+  MIT license, V-Sekai convention). Monorepo: `adapters/c/` (FDB shim), `adapters/lean/` (Lean core +
   C-ABI exports + native RPC server), `include/hidama.h` + `libhidama` (the C ABI),
-  `spec/` (Lean theorems), `driver/` (Elixir Ecto adapter), `bench/` (the benchmarks game),
+  `domain/spec/` (Lean theorems), `adapters/driver/` (Elixir Ecto adapter), `bench/` (the benchmarks game),
   `.github/workflows/`, `flake.nix` +
   `flake.lock`.
 - **Reproducible env via a Nix flake.** `flake.nix` pins every toolchain — Lean (elan/lean4), the
@@ -236,12 +236,12 @@ snapshot reads / GRV cache; `check_surface.sh` enforces).
   **HTTP/3 over QUIC → no head-of-line blocking** — each in-flight request is its own QUIC stream,
   so a slow scan never stalls others — matching the stack's QUIC transport. Clients (the Elixir
   adapter, future ones) speak it.
-- **Elixir integration = a native Ecto adapter, CRDB/PG ignored.** `driver/` implements Ecto's
+- **Elixir integration = a native Ecto adapter, CRDB/PG ignored.** `adapters/driver/` implements Ecto's
   `Adapter` + `Schema` + `Queryable` behaviours directly over the store RPC; Ecto's query AST
   (from/where/join/select — already relational) maps to the store's relational algebra. No SQL
   parser, no wire emulation — the store's relational model and Ecto's AST line up, so it is direct.
 - **CI (GitHub Actions), all under the Nix flake** (`nix develop` / `nix flake check`; toolchains
-  pinned by `flake.lock`): (a) build Lean + C, link `libfdb_c`; (b) `lake build` the `spec/`
+  pinned by `flake.lock`): (a) build Lean + C, link `libfdb_c`; (b) `lake build` the `domain/spec/`
   theorems; (c) integration gates against a **real FDB from the flake** (`configure new single
   memory`) — smoke, strong-consistency, ETNF-conformance, size-bound; (d) Elixir `mix test`
   running the Ecto adapter against a live store instance. All green = merge.

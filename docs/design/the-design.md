@@ -36,7 +36,7 @@ testable without FDB:
 - **Core / domain (the hexagon):** the relational model — relations, tuples, keys, ETNF/satellites,
   the native value codec, the relational-**logic** engine (algebra + safe recursion / fixpoint).
   **Pure Lean, no I/O, no FDB, no transport.** The
-  `spec/` theorems are about this core.
+  `domain/spec/` theorems are about this core.
 - **Outbound (driven) port — `Storage`, an *FDB-shaped contract*.** The port models FDB's
   capabilities faithfully, not a lowest-common-denominator KV: **ordered keys**, **strictly-
   serializable transactions** (versioned reads, conflict ranges), `get/set/clear/getRange` with
@@ -53,8 +53,8 @@ testable without FDB:
   - **C ABI** (`@[export]` → `libhidama`), **HTTP/3 RPC** (QUIC server), **Elixir Ecto adapter** —
     each drives the core through the inbound port. A new transport = a new adapter, core unchanged.
 
-Layout: `Hidama/Core/` (domain + ports), `Hidama/Adapter/Fdb/` + `Adapter/Mem/`, inbound
-adapters in `c/` (C ABI), the RPC server, `driver/` (Ecto). TDD payoff: the core + algebra are
+Layout: `adapters/lean/Core/` (domain + ports), `adapters/lean/Adapter/Fdb/` + `Adapter/Mem/`, inbound
+adapters in `adapters/c/` (C ABI), the RPC server, `adapters/driver/` (Ecto). TDD payoff: the core + algebra are
 tested against `MemStorage` (fast, deterministic); `FdbStorage` gets its own integration gate; the
 strict-serializability / 400K claims are verified only on the FDB adapter.
 
