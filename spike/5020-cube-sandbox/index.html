@@ -78,7 +78,7 @@
     <p class="kicker">hidama · spike 5014</p>
     <h1><span class="kanji">火玉</span>&nbsp; Cube Sandbox</h1>
     <p>A networked-physics cube sandbox. Grab and throw the cubes — in the full build, authority ricochets
-      on contact and the store is the referee, so there are zero forks by construction.</p>
+      on contact and the store is the referee, so every player sees the same world.</p>
     <p id="xrmsg">Checking for a VR headset…</p>
     <div class="row">
       <button class="btn" id="enterxr" disabled>Enter VR</button>
@@ -237,7 +237,8 @@
   const xrmsg = document.getElementById("xrmsg"), enterBtn = document.getElementById("enterxr");
   (async () => {
     if (!(navigator.xr && await navigator.xr.isSessionSupported?.("immersive-vr"))) {
-      xrmsg.textContent = "No immersive-VR here — drag the cubes with the mouse, or open this on the Steam Frame.";
+      xrmsg.textContent = "Drag the cubes with the mouse — or open this in a VR headset to play in immersive VR.";
+      enterBtn.style.display = "none"; // no session support: hide the button instead of leaving it disabled
       return;
     }
     xrmsg.textContent = "VR ready. Press Enter VR; squeeze a controller near a cube to grab, release to throw.";
