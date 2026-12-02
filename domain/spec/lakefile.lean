@@ -17,3 +17,7 @@ lean_exe «etnf-golden» where
 -- Runs the FlowRV frontier witnesses through plausible's deepening ladder.
 lean_exe «flowrv-witnesses» where
   root := `Hidama.FlowRVWitnesses
+
+-- Runs the RelEngine frontier witnesses through plausible's deepening ladder.
+lean_exe «relengine-witnesses» where
+  root := `Hidama.RelEngineWitnesses
