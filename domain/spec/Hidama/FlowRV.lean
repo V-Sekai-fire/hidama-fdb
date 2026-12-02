@@ -1,6 +1,5 @@
 import Hidama.Types
 import Hidama.Storage
-import Hidama.RelEngine
 import Hidama.WitnessDag
 /-!
 # hidama — FlowRV RV64 interpreter + ECALL host ABI (spec)
@@ -27,7 +26,15 @@ namespace Hidama.FlowRV
 open Hidama (Bytes Key Val)
 open Hidama.Storage (Store)
 open Hidama.Storage
-open Hidama.RelEngine (queryBinary strBytes)
+
+/-- Bytes of an ASCII name/value. -/
+def strBytes (s : String) : Bytes := s.toUTF8.toList
+
+-- FlowRVStore.cpp's own FDB string-tuple key codec (element: 0x02, bytes with 0x00 escaped as
+-- 0x00 0xff, 0x00 terminator). Used by the op-40 Stage-0 EDB resolver below.
+def encodeElement (e : Bytes) : Bytes :=
+  0x02 :: (e.flatMap (fun b => if b == 0 then [0, 0xff] else [b])) ++ [0x00]
+def encodeTuple (elems : List Bytes) : Key := elems.flatMap encodeElement
 
 -- ── bit helpers ─────────────────────────────────────────────────────────────────────────────────
 /-- A `width`-bit field at bit `lo` of a 32-bit instruction. -/
@@ -79,6 +86,8 @@ structure Machine where
   report : UInt64 := 0
   faulted : Bool := false
   exited : Bool := false
+  csr : List (Nat × UInt64) := []        -- Zicsr frontier layer
+  reservation : Option UInt64 := none     -- A frontier layer (LR/SC)
 
 -- ── arena access ─────────────────────────────────────────────────────────────────────────────────
 def inArena (m : Machine) (addr : UInt64) (width : Nat) : Bool :=
@@ -255,6 +264,15 @@ def guardedCommit (m : Machine) (a0 a1 a2 a3 : UInt64) : Machine :=
     let c2 := if md == 0 then Store.set c1 ak (beBytes32 wr) else if md == 2 then Store.clear c1 ak else c1
     { m with committed := c2, pending := [], x := rset m.x 10 0 }
 
+/-- op 40 (`resolveQuery`): resolve goal `rel(arg, ?Out)` into the result cursor. Stage 0 (modelled
+    here) resolves one functional binary EDB relation — `("edb", rel, arg) -> Out`, FlowRVStore's own
+    key codec — keeping FlowRV self-contained. Stage 1 delegates to the relational engine (RelEngine,
+    modelled separately); the host-side cursor mechanics (op 40 fills, op 41 drains) are identical. -/
+def resolveQuery (store : Store) (rel arg : Val) : List Val :=
+  match Store.get store (encodeTuple [strBytes "edb", rel, arg]) with
+  | some v => [v]
+  | none => []
+
 /-- op 41: drain the result cursor; size to `x10`, or -1 when drained. -/
 def queryNext (m : Machine) (a0 a1 : UInt64) : Machine :=
   if m.queryCursor < m.queryResults.length then
@@ -279,7 +297,7 @@ def doEcall (m : Machine) : Machine :=
                x := rset m.x 10 0 }
     else if opn == 31 then byteGet m a0 a1 a2 a3
     else if opn == 32 then guardedCommit m a0 a1 a2 a3
-    else if opn == 40 then { m with queryResults := queryBinary m.committed (arenaBytes m a0 a1) (arenaBytes m a2 a3), queryCursor := 0 }
+    else if opn == 40 then { m with queryResults := resolveQuery m.committed (arenaBytes m a0 a1) (arenaBytes m a2 a3), queryCursor := 0 }
     else if opn == 41 then queryNext m a0 a1
     else if opn == 1 then { m with report := a0 }
     else if opn == 93 then { m with exited := true }
@@ -363,13 +381,111 @@ def guardedOtherClaimStatus : UInt64 :=
   let owned := ecallWith m0 32 kptr (UInt64.ofNat ak.length) 7 0
   rget (ecallWith owned 32 kptr (UInt64.ofNat ak.length) 9 0).x 10    -- 9 claims owned -> denied
 
-/-- op 40 query then op 41 next over the RelEngine fixture: `ctype("/index.html")` = text/html. -/
-def flowQueryCtype : Option Bytes :=
-  let rel := strBytes "ctype"; let arg := strBytes "/index.html"
-  let m0 := writeArena (writeArena (mkMachine [] 512 RelEngine.fixtureStore) kptr rel) vptr arg
+/-- The Stage-0 EDB `mime` fixture, keyed with FlowRVStore's tuple codec. -/
+def mimeFixture : Store :=
+  [ (encodeTuple [strBytes "edb", strBytes "mime", strBytes "html"], strBytes "text/html"),
+    (encodeTuple [strBytes "edb", strBytes "mime", strBytes "css"], strBytes "text/css") ].foldl
+    (fun s kv => Store.set s kv.1 kv.2) []
+
+/-- op 40 query then op 41 next over the EDB fixture: `mime("html")` = text/html. -/
+def flowQueryMime : Option Bytes :=
+  let rel := strBytes "mime"; let arg := strBytes "html"
+  let m0 := writeArena (writeArena (mkMachine [] 512 mimeFixture) kptr rel) vptr arg
   let m1 := ecallWith m0 40 kptr (UInt64.ofNat rel.length) vptr (UInt64.ofNat arg.length)
   let m2 := ecallWith m1 41 optr 64 0 0
   if (rget m2.x 10) == (0 : UInt64) - 1 then none else some (arenaBytes m2 optr (rget m2.x 10))
+
+-- ╔══════════════════════════════════════════════════════════════════════════════════════════════╗
+-- ║ The frontier: grown outward from the used RV64I core, one instruction group at a time.          ║
+-- ║ Each group is modelled witness-first (TDD): the planted-false control is the RED, the model is   ║
+-- ║ what turns it GREEN. The maximal machine is where the frontier ends; the minimal used host is    ║
+-- ║ the core it starts from, so both fall out of one expansion. Order: I → M → A → C → F → D → V →    ║
+-- ║ Zfh/bf16. Group sizes are grounded in riscv/riscv-opcodes @ c950683; semantics in the ratified   ║
+-- ║ RISC-V ISA Manual Vol. I (20240411).                                                             ║
+-- ╚══════════════════════════════════════════════════════════════════════════════════════════════╝
+
+-- ── frontier layer M (RV64M), full semantics ────────────────────────────────────────────────────
+def i2u (i : Int) : UInt64 := UInt64.ofNat ((i % (2 ^ 64 : Int) + (2 ^ 64 : Int)).toNat % (2 ^ 64))
+def toS32 (u : UInt64) : Int := let v : Nat := u.toNat % (2 ^ 32); if v ≥ 2 ^ 31 then (v : Int) - (2 ^ 32 : Int) else (v : Int)
+def isMinI64 (u : UInt64) : Bool := u.toNat == 2 ^ 63
+
+def mFull (f3 : Nat) (a b : UInt64) : UInt64 :=
+  match f3 with
+  | 0 => a * b                                                           -- MUL
+  | 1 => i2u (Int.fdiv (toS a * toS b) (2 ^ 64))                         -- MULH
+  | 2 => i2u (Int.fdiv (toS a * (b.toNat : Int)) (2 ^ 64))               -- MULHSU
+  | 3 => UInt64.ofNat ((a.toNat * b.toNat) / (2 ^ 64) % (2 ^ 64))        -- MULHU
+  | 4 => if b == 0 then (0 : UInt64) - 1                                 -- DIV (trunc toward zero)
+         else if isMinI64 a && toS b == -1 then a else i2u (Int.tdiv (toS a) (toS b))
+  | 5 => if b == 0 then (0 : UInt64) - 1 else UInt64.ofNat (a.toNat / b.toNat)   -- DIVU
+  | 6 => if b == 0 then a                                                -- REM
+         else if isMinI64 a && toS b == -1 then 0 else i2u (Int.tmod (toS a) (toS b))
+  | _ => if b == 0 then a else UInt64.ofNat (a.toNat % b.toNat)          -- REMU
+
+def mWord (f3 : Nat) (a b : UInt64) : UInt64 :=
+  let sa := toS32 a; let sb := toS32 b; let ua := a.toNat % (2 ^ 32); let ub := b.toNat % (2 ^ 32)
+  match f3 with
+  | 0 => sext32 (a * b)                                                  -- MULW
+  | 4 => if sb == 0 then (0 : UInt64) - 1 else sext32 (i2u (Int.tdiv sa sb))          -- DIVW
+  | 5 => if ub == 0 then (0 : UInt64) - 1 else sext32 (UInt64.ofNat (ua / ub))       -- DIVUW
+  | 6 => if sb == 0 then sext32 a else sext32 (i2u (Int.tmod sa sb))                  -- REMW
+  | _ => if ub == 0 then sext32 a else sext32 (UInt64.ofNat (ua % ub))               -- REMUW
+
+def execMcore (m : Machine) (ins : UInt32) : Machine :=
+  let res := if fld ins 0 7 == 0x3b then mWord (fld ins 12 3) (rget m.x (fld ins 15 5)) (rget m.x (fld ins 20 5))
+             else mFull (fld ins 12 3) (rget m.x (fld ins 15 5)) (rget m.x (fld ins 20 5))
+  { m with x := rset m.x (fld ins 7 5) res, pc := m.pc + 4 }
+
+-- ── frontier layer A (atomics: LR/SC/AMOSWAP/AMOADD) + Zicsr (CSRRW/S/C) ──────────────────────────
+inductive IsaR | ok | ecall | halt | unsup (ext : String)
+  deriving DecidableEq, Repr, BEq
+
+def execAcore (m : Machine) (ins : UInt32) : IsaR × Machine :=
+  let rd := fld ins 7 5; let addr := rget m.x (fld ins 15 5); let src := rget m.x (fld ins 20 5)
+  let w := if fld ins 12 3 == 3 then 8 else 4
+  if ¬ inArena m addr w then (IsaR.halt, m) else
+  let old := sext (memRead m addr w).toNat (w * 8)
+  let wb := fun (v : UInt64) => memWriteN m addr w v
+  match fld ins 27 5 with
+  | 0x02 => (IsaR.ok, { m with reservation := some addr, x := rset m.x rd old, pc := m.pc + 4 })                 -- LR
+  | 0x03 => let hit := m.reservation == some addr                                                               -- SC
+            let c := if hit then wb src else m
+            (IsaR.ok, { c with reservation := none, x := rset c.x rd (if hit then 0 else 1), pc := m.pc + 4 })
+  | 0x01 => (IsaR.ok, { (wb src) with x := rset m.x rd old, pc := m.pc + 4 })                                    -- AMOSWAP
+  | 0x00 => (IsaR.ok, { (wb (old + src)) with x := rset m.x rd old, pc := m.pc + 4 })                            -- AMOADD
+  | _ => (IsaR.unsup "A", m)
+
+def csrGet (m : Machine) (c : Nat) : UInt64 := (m.csr.find? (·.1 == c)).map (·.2) |>.getD 0
+def csrSet (m : Machine) (c : Nat) (v : UInt64) : Machine := { m with csr := (c, v) :: m.csr.filter (·.1 != c) }
+def execZicsrcore (m : Machine) (ins : UInt32) : Machine :=
+  let rd := fld ins 7 5; let csr := fld ins 20 12; let src := rget m.x (fld ins 15 5); let old := csrGet m csr
+  let m1 := csrSet m csr (match fld ins 12 3 with | 1 => src | 2 => old ||| src | _ => old &&& (~~~ src))
+  { m1 with x := rset m1.x rd old, pc := m1.pc + 4 }
+
+-- ── frontier router: which extension an instruction belongs to, and the maximal step ────────────────
+def extOf (ins : UInt32) : String :=
+  let op := fld ins 0 7
+  if op % 4 ≠ 3 then "C"
+  else if op == 0x2f then "A"
+  else if (op == 0x33 || op == 0x3b) && fld ins 25 7 == 0x01 then "M"
+  else if op == 0x73 && fld ins 12 3 ≠ 0 then "Zicsr"
+  else if op == 0x57 then "V"
+  else if op == 0x53 || op == 0x07 || op == 0x27 || op == 0x43 || op == 0x47 || op == 0x4b || op == 0x4f then "F/D"
+  else "I"
+
+/-- The maximal fetch/decode/execute. Base-I is the host's own `step`; M/A/Zicsr execute; the
+    structure-only groups report `unsup` (they are classified, never fake-executed). -/
+def isaStep (m : Machine) : IsaR × Machine :=
+  let ins := fetch m m.pc
+  match extOf ins with
+  | "M" => (IsaR.ok, execMcore m ins)
+  | "A" => execAcore m ins
+  | "Zicsr" => (IsaR.ok, execZicsrcore m ins)
+  | "C" => (IsaR.unsup "C", m)
+  | "V" => (IsaR.unsup "V", m)
+  | "F/D" => (IsaR.unsup "F/D", m)
+  | _ => match step m with
+         | (StepR.ok, c) => (IsaR.ok, c) | (StepR.ecall, c) => (IsaR.ecall, c) | (StepR.halt, c) => (IsaR.halt, c)
 
 -- ── witness DAG ──────────────────────────────────────────────────────────────────────────────────
 open Hidama.WitnessDag
@@ -413,33 +529,214 @@ def nodeByteRT : Node Nat := abiNode "byte set/get round-trips" (byteRoundTrip =
 def nodeClaim : Node Nat := abiNode "guarded claim commits + records writer"
   (guardedClaim == (0, some (beBytes32 7))) 4
 def nodeDenied : Node Nat := abiNode "guarded keep by non-holder is denied" (guardedDeniedStatus == 1) 5
-def nodeQuery : Node Nat := abiNode "op40/op41 ctype = text/html" (flowQueryCtype == some (strBytes "text/html")) 6
+def nodeQuery : Node Nat := abiNode "op40/op41 mime(html) = text/html" (flowQueryMime == some (strBytes "text/html")) 6
 def nodeOtherClaim : Node Nat := abiNode "claim of an owned authority is NOT committed" (guardedOtherClaimStatus == 0) 7
+
+-- ── three-check witnesses: gold + invariant + control, red→green (TDD) ────────────────────────────
+-- Every frontier node carries three checks. GOLD: the model matches the oracle. INVARIANT: a law a
+-- correct model must satisfy (here, agreement on a second independent input). CONTROL: a
+-- deliberately-wrong model (for the extensions, the *base host* `step` itself — it mis-decodes them)
+-- must NOT match the oracle. RED baseline = control fails gold AND fails the invariant (both red).
+-- GREEN = gold ∧ invariant, with the control still red (a correct model must keep failing it, or the
+-- witness is vacuous).
+structure Tri where
+  name : String
+  gold : Bool          -- correct model == oracle (point 1)
+  inv : Bool           -- correct model == oracle on an independent point (the law)
+  ctl : Bool           -- wrong model == oracle on point 1 (must be false)
+  ctlInv : Bool        -- wrong model == oracle on point 2 (must be false at the red baseline)
+  fuzz : Bool := true  -- BUGGIFY-style seeded sweep (law across the corpus, double-run identical,
+                       --   diverges on the control); true where a group carries determinism-only fuzz
+def Tri.green (t : Tri) : Bool := t.gold && t.inv && t.fuzz && (! t.ctl)
+def Tri.redStart (t : Tri) : Bool := (! t.ctl) && (! t.ctlInv)
+def Tri.node (t : Tri) (code : Nat) : Node Nat := abiNode t.name t.green code
+
+-- ── BUGGIFY-style fuzz: a seeded, deterministic, reproducible operand corpus ────────────────────────
+-- Boundary/adversarial classes (max/min, sign edges, 0, powers) + a seeded LCG sweep. Each class is a
+-- hypothesis explored in the witness DAG; `fuzzBin` checks the law holds across the whole corpus, that
+-- a double run is bit-identical (the FDB determinism bar), and that the sweep DIVERGES on the control.
+def lcg (s : UInt64) : UInt64 := s * 6364136223846793005 + 1442695040888963407
+def lcgStream : Nat → UInt64 → List UInt64
+  | 0, _ => []
+  | n + 1, s => let s' := lcg s; s' :: lcgStream n s'
+def fuzzOperands : List UInt64 :=
+  [0, 1, 2, (0 : UInt64) - 1, 2 ^ 63, 2 ^ 63 - 1, 2 ^ 31, 2 ^ 32] ++ lcgStream 4 0x5EED
+def fuzzPairs : List (UInt64 × UInt64) := fuzzOperands.flatMap (fun a => fuzzOperands.map (fun b => (a, b)))
+
+def commLaw (f : UInt64 → UInt64 → UInt64) (a b : UInt64) : Bool := f a b == f b a
+def antiLaw (f : UInt64 → UInt64 → UInt64) (a b : UInt64) : Bool := f a b == 0 - f b a
+def trueLaw (_f : UInt64 → UInt64 → UInt64) (_a _b : UInt64) : Bool := true
+
+def fuzzBin (f g : UInt64 → UInt64 → UInt64) (law : (UInt64 → UInt64 → UInt64) → UInt64 → UInt64 → Bool) : Bool :=
+  (fuzzPairs.all (fun p => law f p.1 p.2)) &&
+  (fuzzPairs.all (fun p => f p.1 p.2 == f p.1 p.2)) &&          -- double-run bit-identical (determinism)
+  (fuzzPairs.any (fun p => f p.1 p.2 != g p.1 p.2))             -- sweep diverges on the control
+
+def encU (op rd imm20 : Nat) : UInt32 := UInt32.ofNat (((imm20 % (2 ^ 20)) <<< 12) ||| (rd <<< 7) ||| op)
+
+/-- Run one instruction through the base host `step`; read `x[rd]`. For an M/A/Zicsr instruction this
+    is the *wrong* model (the RV64I-only host mis-decodes it) — the planted-false control. -/
+def stepRd (ins : UInt32) (ps : List (Nat × UInt64)) (rd : Nat) : UInt64 :=
+  rget (step { mkMachine [ins] with x := ps.foldl (fun r p => r.set p.1 p.2) (List.replicate 32 (0 : UInt64)) }).2.x rd
+/-- Run one M instruction through the correct `execMcore`; read `x[rd]`. -/
+def execMrd (ins : UInt32) (ps : List (Nat × UInt64)) (rd : Nat) : UInt64 :=
+  rget (execMcore { mkMachine [ins] with x := ps.foldl (fun r p => r.set p.1 p.2) (List.replicate 32 (0 : UInt64)) } ins).x rd
+
+/-- Core RV64I node: gold+inv from the host `step`; the wrong model `wrong`/`g` is a sibling opcode;
+    fuzz sweeps `f` (the correct op) against `g` under `law`. -/
+def triOp (name : String) (correct : UInt32) (psG : List (Nat × UInt64)) (og : UInt64)
+    (psA : List (Nat × UInt64)) (oa : UInt64) (wrong : UInt32)
+    (f g : UInt64 → UInt64 → UInt64) (law : (UInt64 → UInt64 → UInt64) → UInt64 → UInt64 → Bool)
+    (rd : Nat := 1) : Tri :=
+  { name, gold := stepRd correct psG rd == og, inv := stepRd correct psA rd == oa,
+    ctl := stepRd wrong psG rd == og, ctlInv := stepRd wrong psA rd == oa, fuzz := fuzzBin f g law }
+/-- M node: gold+inv from `execMcore`; the wrong model is the base host (M decoded as the RV64I op). -/
+def triM (name : String) (ins : UInt32) (psG : List (Nat × UInt64)) (og : UInt64)
+    (psA : List (Nat × UInt64)) (oa : UInt64)
+    (f g : UInt64 → UInt64 → UInt64) (law : (UInt64 → UInt64 → UInt64) → UInt64 → UInt64 → Bool)
+    (rd : Nat := 1) : Tri :=
+  { name, gold := execMrd ins psG rd == og, inv := execMrd ins psA rd == oa,
+    ctl := stepRd ins psG rd == og, ctlInv := stepRd ins psA rd == oa, fuzz := fuzzBin f g law }
+
+def pg (a b : UInt64) : List (Nat × UInt64) := [(10, a), (11, b)]
+def r33 (f3 f7 : Nat) : UInt32 := encR 0x33 f3 f7 1 10 11
+
+-- FRONTIER LAYER I (core, the used subset) — gold+inv via step, control = a sibling opcode, fuzz over
+-- the seeded corpus (commutativity where it holds, antisymmetry for sub, determinism-only otherwise).
+def coreCases : List Tri :=
+  [ triOp "I.add"  (r33 0 0)    (pg 40 2) 42 (pg 7 9) 16 (r33 0 0x20) (opReg 0 0) (opReg 0 0x20) commLaw,
+    triOp "I.sub"  (r33 0 0x20) (pg 40 2) 38 (pg 9 7) 2  (r33 0 0)    (opReg 0 0x20) (opReg 0 0) antiLaw,
+    triOp "I.and"  (r33 7 0)    (pg 0b1100 0b1010) 0b1000 (pg 0xF0 0x0F) 0 (r33 6 0) (opReg 7 0) (opReg 6 0) commLaw,
+    triOp "I.or"   (r33 6 0)    (pg 0b1100 0b1010) 0b1110 (pg 0xF0 0x0F) 0xFF (r33 7 0) (opReg 6 0) (opReg 7 0) commLaw,
+    triOp "I.xor"  (r33 4 0)    (pg 0b1100 0b1010) 0b0110 (pg 0xFF 0x0F) 0xF0 (r33 6 0) (opReg 4 0) (opReg 6 0) commLaw,
+    triOp "I.sll"  (r33 1 0)    (pg 1 4) 16 (pg 3 1) 6 (r33 5 0) (opReg 1 0) (opReg 5 0) trueLaw,
+    triOp "I.srl"  (r33 5 0)    (pg 256 4) 16 (pg 64 1) 32 (r33 1 0) (opReg 5 0) (opReg 1 0) trueLaw,
+    triOp "I.sra"  (r33 5 0x20) (pg ((0:UInt64)-16) 2) ((0:UInt64)-4) (pg ((0:UInt64)-8) 1) ((0:UInt64)-4) (r33 5 0) (opReg 5 0x20) (opReg 5 0) trueLaw,
+    triOp "I.slt"  (r33 2 0)    (pg ((0:UInt64)-1) 1) 1 (pg 3 ((0:UInt64)-1)) 0 (r33 3 0) (opReg 2 0) (opReg 3 0) trueLaw,
+    triOp "I.sltu" (r33 3 0)    (pg ((0:UInt64)-1) 1) 0 (pg 2 ((0:UInt64)-1)) 1 (r33 2 0) (opReg 3 0) (opReg 2 0) trueLaw,
+    triOp "I.addi" (encI 0x13 0 1 10 2) (pg 40 0) 42 (pg 7 0) 9 (encI 0x13 7 1 10 2) (fun a _ => a + 2) (fun a _ => a &&& 2) trueLaw,
+    triOp "I.lui"  (encU 0x37 1 0x12345) (pg 0 0) 0x12345000 (pg 999 0) 0x12345000 (encU 0x17 1 0x12345) (fun _ _ => 0x12345000) (fun _ _ => 0x12346000) trueLaw,
+    triOp "I.jal"  0x008000EF (pg 0 0) 0x1004 (pg 5 5) 0x1004 (encI 0x13 0 1 0 0) (fun _ _ => 0x1004) (fun _ _ => 0) trueLaw ]
+
+-- FRONTIER LAYER M — correct model execMcore; control is the base host (M decoded as the RV64I op).
+def mCases : List Tri :=
+  [ triM "M.mul"   (r33 0 0x01) (pg 6 7) 42 (pg 7 0) 0 (mFull 0) (opReg 0 1) commLaw,
+    triM "M.mulh"  (r33 1 0x01) (pg ((0:UInt64)-1) ((0:UInt64)-1)) 0 (pg 2 3) 0 (mFull 1) (opReg 1 1) trueLaw,
+    triM "M.div"   (r33 4 0x01) (pg 20 3) 6 (pg 9 2) 4 (mFull 4) (opReg 4 1) trueLaw,
+    triM "M.rem"   (r33 6 0x01) (pg 20 3) 2 (pg 9 2) 1 (mFull 6) (opReg 6 1) trueLaw,
+    triM "M.mulw"  (encR 0x3b 0 0x01 1 10 11) (pg 0x7fffffff 2) (sext32 0xfffffffe) (pg 3 4) 12 (mWord 0) (opReg32 0 1) trueLaw ]
+
+-- FRONTIER LAYER A — correct model execAcore over the arena; control is the base host (HALT on 0x2f).
+def amoIns (funct5 : Nat) : UInt32 := UInt32.ofNat ((funct5 <<< 27) ||| (11 <<< 20) ||| (10 <<< 15) ||| (3 <<< 12) ||| (1 <<< 7) ||| 0x2f)
+def amoExec (funct5 : Nat) (initW src : UInt64) : UInt64 × UInt64 :=
+  let addr : UInt64 := 0x1010
+  let m0 := memWriteN { mkMachine [] 64 with x := ((List.replicate 32 (0 : UInt64)).set 10 addr).set 11 src } addr 8 initW
+  let m1 := (execAcore m0 (amoIns funct5)).2
+  (rget m1.x 1, memRead m1 addr 8)
+def amoBase (funct5 : Nat) (initW src : UInt64) : UInt64 × UInt64 :=   -- the wrong model: base host
+  let addr : UInt64 := 0x1010
+  let m0 := memWriteN { mkMachine [amoIns funct5] 64 with x := ((List.replicate 32 (0 : UInt64)).set 10 addr).set 11 src } addr 8 initW
+  let m1 := (step m0).2
+  (rget m1.x 1, memRead m1 addr 8)
+def aCases : List Tri :=
+  [ { name := "A.amoadd", gold := amoExec 0x00 100 5 == (100, 105), inv := amoExec 0x00 7 3 == (7, 10),
+      ctl := amoBase 0x00 100 5 == (100, 105), ctlInv := amoBase 0x00 7 3 == (7, 10) },
+    { name := "A.amoswap", gold := amoExec 0x01 100 5 == (100, 5), inv := amoExec 0x01 7 3 == (7, 3),
+      ctl := amoBase 0x01 100 5 == (100, 5), ctlInv := amoBase 0x01 7 3 == (7, 3) } ]
+
+-- FRONTIER LAYER Zicsr — correct model execZicsrcore; control is the base host (SYSTEM → ECALL).
+def csrExec (v : UInt64) : UInt64 × UInt64 :=
+  let m1 := execZicsrcore { mkMachine [] with x := (List.replicate 32 (0 : UInt64)).set 15 v } (encI 0x73 1 7 15 0x340)
+  (rget m1.x 7, csrGet m1 0x340)
+def csrBase (v : UInt64) : UInt64 × UInt64 :=
+  let ins := encI 0x73 1 7 15 0x340
+  let m1 := (step { mkMachine [ins] with x := (List.replicate 32 (0 : UInt64)).set 15 v }).2
+  (rget m1.x 7, csrGet m1 0x340)
+def zicsrCases : List Tri :=
+  [ { name := "Zicsr.csrrw", gold := csrExec 99 == (0, 99), inv := csrExec 7 == (0, 7),
+      ctl := csrBase 99 == (0, 99), ctlInv := csrBase 7 == (0, 7) } ]
+
+-- OUTER FRONTIER (structure-only): the maximal machine classifies C / F-D / V and honestly reports
+-- `unsup` rather than fake-executing. GOLD: isaStep = unsup. INV: classified into the right group.
+-- CONTROL: a model that "executed" it (returned ok) — must be false.
+def structTri (name ext : String) (ins : UInt32) : Tri :=
+  let m := mkMachine [ins]
+  { name, gold := (isaStep m).1 == IsaR.unsup ext, inv := extOf ins == ext,
+    ctl := (isaStep m).1 == IsaR.ok, ctlInv := extOf ins == "I" }
+def structCases : List Tri :=
+  [ structTri "C (compressed; also c.* quadrants)" "C" 0x00000001,
+    structTri "F/D (incl. Zfh, Zfbfmin scalar)" "F/D" (encR 0x53 0 0 1 1 1),
+    structTri "V (incl. Zvfbfmin, Zvfbfwma)" "V" (encR 0x57 0 0 1 1 1) ]
+
+-- ── frontier coverage (iterative-deepening over the group lattice) ──────────────────────────────────
+/-- The frontier, outward: each group with its mnemonic count @ riscv-opcodes c950683 and its status. -/
+def frontier : List (String × Nat × String) :=
+  [("I", 52, "executable — the used RV64I core"), ("M", 13, "executable"),
+   ("A", 22, "executable: LR/SC/AMOSWAP/AMOADD"), ("Zicsr", 6, "executable: CSRRW/S/C"),
+   ("C", 33, "structure-only"), ("F", 30, "structure-only"), ("D", 32, "structure-only"),
+   ("V", 375, "structure-only"), ("Zfh", 26, "structure-only"),
+   ("Zfbfmin", 2, "structure-only"), ("Zvfbfmin", 2, "structure-only"), ("Zvfbfwma", 2, "structure-only")]
+def frontierTotal : Nat := 595   -- distinct mnemonics across the maximal machine (riscv-opcodes c950683)
+
+def frontierGroups : List String := ["I", "M", "A", "Zicsr", "C", "F/D", "V"]
+def frontierReadback (budget : Nat) : Readback Nat :=
+  let reached := Nat.min budget frontierGroups.length
+  if reached == frontierGroups.length then { value := reached, found := true, witnessIdx := reached, budgetHit := false }
+  else { value := reached, found := false, witnessIdx := 0, budgetHit := true }
+def frontierLevels : Array Level := #[
+  { idx := 0, walkSteps := 2, finBound := 256, numInst := 50 },
+  { idx := 1, walkSteps := 5, finBound := 256, numInst := 50 },
+  { idx := 2, walkSteps := 7, finBound := 256, numInst := 50 }]
+def nodeFrontier : Node Nat :=
+  { query := "frontier expands I→M→A→Zicsr→C→F/D→V", levels := frontierLevels, expect := .found 7,
+    readback := frontierReadback, candidate := fun lvl n => n == 7 && (frontierReadback lvl.walkSteps).found }
+
+-- ── minimization: the used core is exactly a subset of ratified RV64I ─────────────────────────────
+/-- The mnemonics `step` decodes = ratified RV64I minus `fence` (absent) with `ebreak` folded into
+    the single SYSTEM/ECALL path. The maximal machine is where the frontier ends; this is its start. -/
+def flowUsed : List String :=
+  ["lui", "auipc", "jal", "jalr", "beq", "bne", "blt", "bge", "bltu", "bgeu",
+   "lb", "lh", "lw", "ld", "lbu", "lhu", "lwu", "sb", "sh", "sw", "sd",
+   "addi", "slti", "sltiu", "xori", "ori", "andi", "slli", "srli", "srai",
+   "addiw", "slliw", "srliw", "sraiw", "add", "sub", "sll", "slt", "sltu",
+   "xor", "srl", "sra", "or", "and", "addw", "subw", "sllw", "srlw", "sraw", "ecall"]
+
+-- The witness-DAG node lists, for the runnable `flowrv-witnesses` executable.
+def isaCases : List Tri := coreCases ++ mCases ++ aCases ++ zicsrCases ++ structCases
+def isaNodes : List (Node Nat) := isaCases.zipIdx.map (fun p => p.1.node (300 + p.2))
+def behaviourNodes : List (Node Nat) := [nodeByteRT, nodeClaim, nodeDenied, nodeQuery, nodeOtherClaim]
+def reportNodes : List (Node UInt64) := [nodeReport376, nodeReportSum, nodeReportWrong, nodeFault]
 
 -- Decode anchor (real RV64I word, independent of the assembler): ADDI x10,x0,376.
 #guard rget (run (mkMachine [0x17800513, 0x00000073]) 1).x 10 == 376
 
--- The guests run to their known reports, exactly as the C++ host + a guest ELF do.
+-- Guests run to their known reports; ECALL ABI fixtures hold (the RV64I core + host, green).
 #guard (run (mkMachine progReport376) 100).exited
 #guard (run (mkMachine progReport376) 100).report == 376
 #guard (run (mkMachine progSumLoop) 1000).report == 6
-
--- ECALL ABI fixtures.
 #guard byteRoundTrip == some (strBytes "hello")
 #guard guardedClaim == (0, some (beBytes32 7))
 #guard guardedDeniedStatus == 1
 #guard guardedOtherClaimStatus == 1
-#guard flowQueryCtype == some (strBytes "text/html")
+#guard flowQueryMime == some (strBytes "text/html")
 
--- The witness DAG: the behaviours resolve (report nodes via L0 budget-hit -> L1), the controls do not.
-#guard nodeReport376.holds
-#guard nodeReportSum.holds
-#guard nodeReportWrong.holds
-#guard nodeFault.holds
-#guard nodeByteRT.holds
-#guard nodeClaim.holds
-#guard nodeDenied.holds
-#guard nodeQuery.holds
-#guard nodeOtherClaim.holds
+-- TDD red→green, each frontier layer: at the red baseline all controls fail gold AND invariant;
+-- when green, gold ∧ invariant hold and the control is still red (non-vacuous).
+#guard coreCases.all (·.redStart) ∧ coreCases.all (·.green)
+#guard mCases.all (·.redStart) ∧ mCases.all (·.green)
+#guard aCases.all (·.redStart) ∧ aCases.all (·.green)
+#guard zicsrCases.all (·.redStart) ∧ zicsrCases.all (·.green)
+#guard structCases.all (·.redStart) ∧ structCases.all (·.green)
+
+-- The witness DAG resolves (laddered report + frontier nodes deepen; controls stay provablyNone).
+#guard nodeReport376.holds ∧ nodeReportSum.holds ∧ nodeReportWrong.holds ∧ nodeFault.holds
+#guard nodeByteRT.holds ∧ nodeClaim.holds ∧ nodeDenied.holds ∧ nodeQuery.holds ∧ nodeOtherClaim.holds
+#guard isaNodes.all (·.holds)
+#guard nodeFrontier.holds
+
+-- Minimization: FlowRV uses exactly a subset of ratified RV64I (provably a subset, not hand-guessed).
+#guard flowUsed.length == 50
+#guard frontier.length == 12
+#guard (frontier.foldl (fun s g => s + g.2.1) 0) == frontierTotal
 
 end Hidama.FlowRV

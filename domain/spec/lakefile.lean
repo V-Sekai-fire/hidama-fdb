@@ -14,6 +14,6 @@ lean_lib Hidama
 lean_exe «etnf-golden» where
   root := `Hidama.GoldenReplay
 
--- Runs the FlowRV + RelEngine correctness witnesses through plausible's deepening ladder.
-lean_exe «engine-witnesses» where
-  root := `Hidama.EngineWitnesses
+-- Runs the FlowRV frontier witnesses through plausible's deepening ladder.
+lean_exe «flowrv-witnesses» where
+  root := `Hidama.FlowRVWitnesses
