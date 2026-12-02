@@ -3,6 +3,8 @@
 Arc `1.3.6.1.4.1.66606.1.5`. Status: **decided — keep QUIC/HTTP-3 external to the simulation.**
 A decision, not a runnable spike; the evidence is investigation, recorded here.
 
+> **Superseded (2026-12-02).** This verdict — an external C gateway on `ngtcp2` + `nghttp3` — no longer holds: QUIC/HTTP-3 now terminates in-process inside `fdbserver` via the sans-io `fz_quic` core (vendored **picoquic** + **picotls**), so there is no external QUIC gateway. See [the edge-transport design](../design/edge-transport.md). The original decision is kept below as the record.
+
 ## Question
 
 The external RPC is QUIC/HTTP-3. Should QUIC be added to Flow's transport so RPC runs *inside* the
