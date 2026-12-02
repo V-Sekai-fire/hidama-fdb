@@ -6,7 +6,9 @@ single-row commits per second with no primary and no write batching, and runs it
 FoundationDB's deterministic simulator so its own concurrency is reproducible from a seed.
 
 This document is the design of record. The RFD register entry RFD66606-2503 in
-`V-Sekai-fire/rfds` points here and does not copy it.
+`V-Sekai-fire/rfds` points here and does not copy it. The repository layout that carries this
+design — the pure core, the ports it owns, and the adapters — is
+[`docs/design/hexagonal-architecture.md`](design/hexagonal-architecture.md).
 
 ## Status and provenance
 
