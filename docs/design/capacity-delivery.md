@@ -103,14 +103,14 @@ A web-validated review surfaces these gaps, each mapped to a milestone:
 
 ## Milestones (gate each on the prior)
 
-> **Engine pivot — read the ladder through this lens** (see `docs/HANDOFF.md` and
+> **Engine pivot — read the ladder through this lens** (see
 > `docs/hidama-design.md` → "Resolved architecture"). The engine is an **FDB Flow (C++) layer** run
 > under FDB's deterministic simulator (BUGGIFY) for seed-reproducible testing, deployed in prod as a
 > stateless client. This **supersedes the Lean-over-`libfdb_c` prototype on `main`**: that prototype
 > (the `spec/` theorems, the `libhidama`/`hidama.h` C ABI, the `c/` FFI shim) is the **reference
 > model + verification spec**, not the shipping engine. **M0/M1 below are recast on the Flow
 > engine**; the ladder ids and the gate-on-prior rule are unchanged. Lean stays **authoring** (a
-> handle-based AST emits Flow `.actor.cpp`, spike RFD66606-5003) **+ verification**.
+> handle-based AST emits Flow coroutine C++, spike RFD66606-5003) **+ verification**.
 
 **M0 — spike + model.** Define the ETNF→FDB key mapping (relation/satellite subspaces, tuple-layer
 keys, clustered PK, one secondary index). Prototype in our stack: write a tuple + maintain its

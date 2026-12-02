@@ -1,9 +1,12 @@
 # RFD66606-5003 — U2: emitter output through the Flow actor compiler
 
-Confirms the emitter approach: the Lean handle-based AST emits plain Flow `.actor.cpp` using four
-"sugars", and the **stock actor compiler** turns them into a `Future` state machine with no new
-syntax. Also confirms the fork's **Python** compiler (`flow/actorcompiler_py`) is at parity with
-its C# compiler (`flow/actorcompiler`), so the build needs no C# toolchain.
+Confirms the emitter approach: a Lean handle-based AST emits plain Flow actors using four "sugars",
+and a Flow-actor compile turns them into a `Future` state machine with no new syntax.
+
+Under FoundationDB 8.0 the actor compiler is gone — Flow actors are C++20 coroutines — so the emitter
+emits coroutine C++ (`co_await`) directly and the build carries no actor compiler, C# or Python. The
+probes below are the original check against the pre-8.0 actor compiler; the sugar-to-`Future` mapping
+they validate carries over to the coroutine form unchanged.
 
 ## Probes (representative emitter output, hand-written)
 
