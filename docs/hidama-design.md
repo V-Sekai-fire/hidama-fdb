@@ -14,7 +14,7 @@ This document is the design of record. The RFD register entry RFD66606-2503 in
   whose pattern hidama reuses without its product, so it is renamed hidama.
 - This design synthesizes the pre-pivot design in [`docs/RFD.md`](RFD.md) (now split under
   [`docs/design/`](design/)) with the Flow-core engine decision. That engine ADR is **consolidated
-  into this document** — the "Resolved architecture" section below — and `docs/HANDOFF.md`; where the
+  into this document** — the "Resolved architecture" section below; where the
   pre-pivot design and the Flow-core decision disagree, the Flow-core decision wins.
 - The superseded parts of the pre-pivot design are the Lean engine over `libfdb_c`, the Lean C ABI,
   the Rust HTTP/3 RPC, and the plan to port libriscv into Lean. A later design pass,
@@ -200,29 +200,30 @@ consensus, so the port-level SimStorage idea is dropped in favor of the real sim
 deploy exercises hidama's crash-fault behavior across stateless instances. The Elixir Ecto adapter
 is retained as the integration surface.
 
-Feasibility is proven on the development desk: `libflow` builds, with boost from source and the
-actorcompiler through mono and jemalloc off; a hand-written `ACTOR` compiles, links and runs; and a
+Feasibility holds on the development desk: `libflow` builds with boost from source and jemalloc off; a
+hand-written Flow coroutine compiles, links and runs; and a
 simulation run is bit-deterministic per seed, where the same seed gives the same Unseed and a
 different seed gives a different interleaving. A full custom-workload run under the simulator closes
 the remaining verification.
 
 ## Emitter-first authoring
 
-Lean stays the authoring and verification layer, and the actorcompiler with a C++ compiler finish
-the build. A Lean handle-based AST emits Flow `.actor.cpp`. No new AST node kinds are needed,
+Lean stays the authoring and verification layer; a C++20 compiler finishes the build. (8.0 removes the
+actor compiler — Flow actors are C++20 coroutines — so there is no separate actor-compiler step and no
+mono or C# toolchain.) A Lean handle-based AST emits Flow coroutine C++. No new AST node kinds are needed,
 because Flow-awareness is emitter sugar plus a hand-written host-call shim in C++ over `fdbclient`:
 
 - Pointers, FFI, structs and strings are handles, which are unsigned ids with buffer indexing and
   host-calls.
-- `await` is an async host-call recognized by name, emitted as `wait(...)`, so any function that
-  transitively contains one is emitted as an `ACTOR` returning a `Future`.
+- `await` is an async host-call recognized by name, emitted as `co_await`, so any function that
+  transitively contains one is a coroutine returning a `Future`.
 - `retry` is an ordinary loop, because the host-call returns a status code (ok, conflict or
   commit-unknown) that the shim converts from a Flow `Error`, so there are no exceptions in the AST.
 - `choose` and `when` are a `select` over a future array that returns an index and a value, built
   by the shim from a promise, a per-future tagging actor and loser cancellation, and dispatched by
   an ordinary branch.
 
-A build-time compile-check, emit then actorcompiler then compiler, validates the emitter's output.
+A build-time compile-check, emit then a C++20 compiler, validates the emitter's output.
 
 ## Stored procedures and the game-sim under Flow
 
@@ -402,8 +403,8 @@ burst, sustained persistence and the reaction spike.
   mutation.
 - OLAP and scan-heavy workloads: the storage is specialized for the small hot working set of OLTP.
 - libclang: not used, for code generation or for binding extraction. The emitter emits text from the
-  typed Lean AST, and the actor compiler and host-call catalog are hand-written; libclang cannot
-  parse the `ACTOR`/`wait`/`choose` syntax anyway.
+  typed Lean AST, and the host-call catalog is hand-written; libclang cannot
+  parse the coroutine/`co_await`/`choose` syntax anyway.
 
 ## Open questions and residual risks
 
@@ -414,10 +415,13 @@ Open design questions:
   is dropped. The failover workload is driven through in-sim Flow request streams, and the external
   QUIC path is tested separately through the Fly.io crash-fault deploy.
 - Windows cross-build: a Flow layer cross-built through llvm-mingw is not yet proven.
-- The Nix flake needs rework to build FoundationDB and Flow from the fork. The fork now carries a
-  Python port of the actor compiler, `flow/actorcompiler_py`, at byte-parity with the C# compiler
-  (its `parity.sh` is the oracle; confirmed by RFD66606-5003), so the build no longer needs mono or
-  a C# toolchain and the flake targets `python3` instead.
+- The Nix flake builds FoundationDB and Flow from the fork and produces `.#libfdb_c`. 8.0 removes the
+  actor compiler — Flow actors are C++20 coroutines — so the build needs no mono or C# toolchain. Build
+  and run steps are in [`building.md`](building.md).
+- The storage schema is data, not code: a typed, declarative `schema` relation derives the physical
+  key and index layout (spike RFD66606-5019 proves the derived-not-hand-written core). Growing it to the
+  typed-attribute, composable-key-expression, Lean-typed surface and folding it into the relational
+  engine is open.
 
 Residual risks on the stored-procedure VM, to verify before the flagship milestone:
 
