@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="en" data-theme="observatory">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Cube Sandbox — hidama</title>
+<!-- House design system: V-Sekai-fire/contract-design-chibifire (DTCG, OKLab). tokens.css is the
+     generated three-scheme token set, bundled verbatim. Fonts (OFL) via Google Fonts. -->
+<link rel="stylesheet" href="./tokens.css" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500&family=IBM+Plex+Mono:wght@400;500&family=Cormorant+Garamond:wght@500;600&family=Marcellus&display=swap" />
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    background: var(--color-paper); color: var(--color-ink); overflow: hidden;
+    font-family: var(--font-family-sans); font-size: var(--font-size-text);
+  }
+  #render { width: 100vw; height: 100vh; display: block; touch-action: none; outline: none; }
+
+  .hud {
+    position: fixed; z-index: 10;
+    left: max(var(--space-page-compact), env(safe-area-inset-left, 0px));
+    top: max(var(--space-page-compact), env(safe-area-inset-top, 0px));
+    max-width: min(92vw, var(--window-column));
+  }
+  .card {
+    background: var(--color-card); color: var(--color-ink);
+    backdrop-filter: blur(10px); border: var(--border-width) solid var(--color-rule);
+    border-radius: var(--radius-card); box-shadow: var(--shadow-card);
+    padding: var(--space-card-y) var(--space-card-x);
+  }
+  .kicker {
+    font-family: var(--font-family-mono); font-size: var(--font-size-kicker);
+    letter-spacing: calc(var(--font-tracking-kicker) * 1em); text-transform: uppercase;
+    color: var(--color-kicker); margin: 0 0 .4rem;
+  }
+  h1 {
+    font-family: var(--font-family-serif); font-weight: var(--font-weight-heading);
+    font-size: var(--font-size-card-heading); color: var(--color-heading);
+    margin: 0 0 .35rem; letter-spacing: calc(var(--font-tracking-heading) * 1em);
+  }
+  .kanji { color: var(--color-lit-hi); }
+  p { margin: .3rem 0; color: var(--color-mute); line-height: var(--font-leading-lede); }
+  .row { display: flex; flex-wrap: wrap; gap: var(--space-dot); margin-top: var(--space-gap); align-items: center; }
+  .btn {
+    display: inline-flex; align-items: center; gap: .45rem;
+    background: var(--color-button); color: var(--color-button-text); border: 0;
+    border-radius: var(--radius-control); padding: var(--space-button-y) var(--space-button-x);
+    font-family: var(--font-family-sans); font-weight: var(--font-weight-medium); font-size: var(--font-size-label);
+    cursor: pointer;
+  }
+  .btn:hover:not(:disabled) { background: var(--color-button-hover); }
+  .btn:disabled { opacity: .45; cursor: default; }
+  .btn.ghost { background: transparent; color: var(--color-ink); border: var(--border-width) solid var(--color-rule); }
+  .schemes { margin-top: var(--space-gap); display: flex; gap: 6px; }
+  .schemes button {
+    flex: 1; font-family: var(--font-family-mono); font-size: var(--font-size-hint);
+    padding: 6px 4px; border-radius: var(--radius-small); cursor: pointer;
+    background: transparent; color: var(--color-mute); border: var(--border-width) solid var(--color-rule);
+  }
+  .schemes button[aria-pressed="true"] { color: var(--color-button-text); background: var(--color-lit); border-color: var(--color-lit); }
+  .stat {
+    position: fixed; z-index: 10;
+    right: max(var(--space-page-compact), env(safe-area-inset-right, 0px));
+    top: max(var(--space-page-compact), env(safe-area-inset-top, 0px));
+    font-family: var(--font-family-mono); font-size: var(--font-size-hint);
+    color: var(--color-mute); text-align: right; line-height: 1.6; pointer-events: none;
+  }
+  .stat b { color: var(--color-good); font-weight: var(--font-weight-medium); }
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
+</style>
+</head>
+<body>
+  <canvas id="render"></canvas>
+  <div class="hud"><div class="card">
+    <p class="kicker">hidama · spike 5014</p>
+    <h1><span class="kanji">火玉</span>&nbsp; Cube Sandbox</h1>
+    <p>A networked-physics cube sandbox. Grab and throw the cubes — in the full build, authority ricochets
+      on contact and the store is the referee, so there are zero forks by construction.</p>
+    <p id="xrmsg">Checking for a VR headset…</p>
+    <div class="row">
+      <button class="btn" id="enterxr" disabled>Enter VR</button>
+      <button class="btn ghost" id="reset">Reset cubes</button>
+    </div>
+    <div class="schemes" role="group" aria-label="Colour scheme">
+      <button data-scheme="paper-and-ink">Paper</button>
+      <button data-scheme="observatory" aria-pressed="true">Observatory</button>
+      <button data-scheme="blueprint">Blueprint</button>
+    </div>
+  </div></div>
+  <div class="stat" id="stat"></div>
+
+  <script src="https://cdn.jsdelivr.net/npm/babylonjs@7.54.3/babylon.js"></script>
+  <script>
+  "use strict";
+  // Self-contained demo: a local deterministic cube sim (vel + accel gravity, floor rest) so the page
+  // runs on a pure static host with no server. Stage 3 swaps this for the Fly gateway's live EntityPacket
+  // feed over WebTransport; the rules mirror spike 5014 (v·k + ½·a·k²). Colours come from the Chibifire
+  // design tokens (tokens.css) so the scene tracks the active scheme.
+  const GRAVITY = -9.81, FLOOR = 0.0, REST = 0.45, GRAB_RANGE = 0.28, CUBE = 0.18, GRID = 4;
+  const DT = 1 / 64; // 64 Hz, matching the hidama authoritative tick
+
+  const css = getComputedStyle(document.documentElement);
+  const tok = (n, d) => (css.getPropertyValue(n).trim() || d);
+  const hex6 = (s) => (/^#[0-9a-f]{6}$/i.test(s) ? s : null);
+  function color3(n, d) { const v = hex6(tok(n, d)); return v ? BABYLON.Color3.FromHexString(v) : BABYLON.Color3.FromHexString(d); }
+  function palette() {
+    const out = [];
+    for (let i = 1; i <= 12; i++) { const v = hex6(tok(`--part-mask-${String(i).padStart(2, "0")}`, "")); if (v) out.push(v); }
+    return out.length ? out : ["#5b8cff", "#c0531f", "#46c09a"];
+  }
+
+  const canvas = document.getElementById("render");
+  const engine = new BABYLON.Engine(canvas, true, { stencil: true, preserveDrawingBuffer: true });
+  const scene = new BABYLON.Scene(engine);
+
+  const camera = new BABYLON.ArcRotateCamera("cam", -Math.PI / 2.4, Math.PI / 2.9, 4.5,
+      new BABYLON.Vector3(0, 0.9, 0), scene);
+  camera.wheelPrecision = 40; camera.lowerRadiusLimit = 1.5; camera.upperRadiusLimit = 12;
+  camera.attachControl(canvas, true);
+
+  const key = new BABYLON.HemisphericLight("key", new BABYLON.Vector3(0.3, 1, 0.2), scene);
+  key.intensity = 0.9;
+  const sun = new BABYLON.DirectionalLight("sun", new BABYLON.Vector3(-0.5, -1, -0.4), scene);
+  sun.position = new BABYLON.Vector3(4, 8, 4); sun.intensity = 1.05;
+
+  const ground = BABYLON.MeshBuilder.CreateGround("ground", { width: 10, height: 10 }, scene);
+  const gmat = new BABYLON.StandardMaterial("gmat", scene); ground.material = gmat;
+  const grid = BABYLON.MeshBuilder.CreateGround("grid", { width: 10, height: 10, subdivisions: 20 }, scene);
+  grid.position.y = 0.001;
+  const gridMat = new BABYLON.StandardMaterial("gm", scene);
+  gridMat.wireframe = true; gridMat.disableLighting = true; gridMat.alpha = 0.5; grid.material = gridMat;
+
+  const cubes = [];
+  function makeCube(i) {
+    const box = BABYLON.MeshBuilder.CreateBox("cube" + i, { size: CUBE }, scene);
+    box.material = new BABYLON.StandardMaterial("cm" + i, scene);
+    box.metadata = { vel: new BABYLON.Vector3(0, 0, 0), held: null, hue: i };
+    cubes.push(box); return box;
+  }
+  function layout() {
+    let i = 0; const span = 0.9, stepd = span / (GRID - 1);
+    for (let x = 0; x < GRID; x++) for (let z = 0; z < GRID; z++) {
+      const box = cubes[i] || makeCube(i);
+      box.position.set(-span / 2 + x * stepd, 0.6 + (i % 3) * 0.22, -span / 2 + z * stepd);
+      box.rotationQuaternion = BABYLON.Quaternion.FromEulerAngles(0.3 * x, 0.5 * i, 0.2 * z);
+      box.metadata.vel.set(0, 0, 0); box.metadata.held = null; i++;
+    }
+  }
+  layout();
+  document.getElementById("reset").onclick = layout;
+
+  // Apply the active design-scheme colours to the 3D scene.
+  function applyScheme() {
+    const c = getComputedStyle(document.documentElement);
+    const t = (n, d) => (c.getPropertyValue(n).trim() || d);
+    const paper = hex6(t("--color-paper", "#0b1026")) || "#0b1026";
+    scene.clearColor = BABYLON.Color4.FromHexString(paper + "ff");
+    gmat.diffuseColor = color3("--color-paper-2", "#121a3a"); gmat.specularColor = new BABYLON.Color3(0.04, 0.05, 0.08);
+    gridMat.emissiveColor = color3("--color-rule", "#2a3670");
+    const pal = palette();
+    cubes.forEach((box, i) => {
+      const held = box.metadata.held;
+      const base = BABYLON.Color3.FromHexString(pal[i % pal.length]);
+      const m = box.material;
+      m.diffuseColor = base; m.emissiveColor = held ? color3("--color-good", "#5fc2b6").scale(0.5) : base.scale(0.14);
+      m.specularColor = new BABYLON.Color3(0.2, 0.2, 0.22);
+    });
+  }
+  applyScheme();
+
+  // Scheme switcher (the three Chibifire schemes on one token set).
+  document.querySelectorAll(".schemes button").forEach((b) => {
+    b.onclick = () => {
+      document.documentElement.dataset.theme = b.dataset.scheme;
+      document.querySelectorAll(".schemes button").forEach((o) => o.setAttribute("aria-pressed", String(o === b)));
+      applyScheme();
+    };
+  });
+
+  // Deterministic local step — gravity, floor rest.
+  let acc = 0;
+  function step() {
+    for (const box of cubes) {
+      const m = box.metadata; if (m.held) continue;
+      m.vel.y += GRAVITY * DT; box.position.addInPlace(m.vel.scale(DT));
+      const half = CUBE / 2;
+      if (box.position.y <= FLOOR + half) {
+        box.position.y = FLOOR + half;
+        m.vel.y = Math.abs(m.vel.y) > 0.4 ? -m.vel.y * REST : 0;
+        m.vel.x *= 0.82; m.vel.z *= 0.82;
+      }
+    }
+  }
+  scene.onBeforeRenderObservable.add(() => {
+    acc += Math.min(engine.getDeltaTime() / 1000, 0.1);
+    let n = 0; while (acc >= DT && n++ < 8) { step(); acc -= DT; }
+  });
+
+  function nearestCube(p, range) {
+    let best = null, bd = range * range;
+    for (const box of cubes) { const d = BABYLON.Vector3.DistanceSquared(box.position, p); if (d < bd) { bd = d; best = box; } }
+    return best;
+  }
+  const grab = (box, holder) => { box.metadata.held = holder; box.metadata.vel.set(0, 0, 0); box.material.emissiveColor = color3("--color-good", "#5fc2b6").scale(0.5); };
+  const release = (box, vel) => {
+    box.metadata.held = null; box.metadata.vel.copyFrom(vel || BABYLON.Vector3.Zero());
+    box.material.emissiveColor = box.material.diffuseColor.scale(0.14);
+  };
+
+  // Desktop pointer grab, so the demo works without a headset too.
+  let dragging = null;
+  scene.onPointerObservable.add((pi) => {
+    if (pi.type === BABYLON.PointerEventTypes.POINTERDOWN && pi.pickInfo?.hit && pi.pickInfo.pickedMesh?.name.startsWith("cube")) {
+      dragging = pi.pickInfo.pickedMesh; grab(dragging, "pointer"); camera.detachControl();
+    } else if (pi.type === BABYLON.PointerEventTypes.POINTERUP && dragging) {
+      release(dragging, BABYLON.Vector3.Zero()); dragging = null; camera.attachControl(canvas, true);
+    } else if (pi.type === BABYLON.PointerEventTypes.POINTERMOVE && dragging) {
+      const ray = scene.createPickingRay(scene.pointerX, scene.pointerY, null, camera);
+      const tt = (1.2 - ray.origin.y) / ray.direction.y;
+      if (tt > 0) dragging.position.copyFrom(ray.origin.add(ray.direction.scale(tt)));
+    }
+  });
+
+  engine.runRenderLoop(() => scene.render());
+  addEventListener("resize", () => engine.resize());
+
+  const statEl = document.getElementById("stat");
+  setInterval(() => {
+    const held = cubes.filter((b) => b.metadata.held).length;
+    statEl.innerHTML = `cubes <b>${cubes.length}</b> · held <b>${held}</b> · ${engine.getFps().toFixed(0)} fps<br>local sim · gateway feed <b>offline</b>`;
+  }, 250);
+
+  // WebXR immersive-VR with controller grab/throw — runs on the Steam Frame's on-device browser.
+  const xrmsg = document.getElementById("xrmsg"), enterBtn = document.getElementById("enterxr");
+  (async () => {
+    if (!(navigator.xr && await navigator.xr.isSessionSupported?.("immersive-vr"))) {
+      xrmsg.textContent = "No immersive-VR here — drag the cubes with the mouse, or open this on the Steam Frame.";
+      return;
+    }
+    xrmsg.textContent = "VR ready. Press Enter VR; squeeze a controller near a cube to grab, release to throw.";
+    enterBtn.disabled = false;
+    const xr = await scene.createDefaultXRExperienceAsync({ floorMeshes: [ground], disableDefaultUI: true });
+    enterBtn.onclick = () => xr.baseExperience.enterXRAsync("immersive-vr", "local-floor");
+
+    const lastPos = new Map(), vel = new Map();
+    xr.input.onControllerAddedObservable.add((ctrl) => {
+      ctrl.onMotionControllerInitObservable.add((mc) => {
+        const sq = mc.getComponentOfType("squeeze") || mc.getComponentOfType("trigger");
+        let gripped = null;
+        sq?.onButtonStateChangedObservable.add(() => {
+          const grip = ctrl.grip || ctrl.pointer;
+          if (sq.pressed && !gripped) { const box = nearestCube(grip.position, GRAB_RANGE); if (box) { gripped = box; grab(box, ctrl.uniqueId); } }
+          else if (!sq.pressed && gripped) { release(gripped, vel.get(ctrl.uniqueId) || BABYLON.Vector3.Zero()); gripped = null; }
+        });
+        scene.onBeforeRenderObservable.add(() => {
+          const grip = ctrl.grip || ctrl.pointer; if (!grip) return;
+          const prev = lastPos.get(ctrl.uniqueId);
+          if (prev) vel.set(ctrl.uniqueId, grip.position.subtract(prev).scale(1 / Math.max(DT, engine.getDeltaTime() / 1000)));
+          lastPos.set(ctrl.uniqueId, grip.position.clone());
+          if (gripped) { gripped.position.copyFrom(grip.position); if (grip.rotationQuaternion) gripped.rotationQuaternion = grip.rotationQuaternion.clone(); }
+        });
+      });
+    });
+  })().catch((e) => { xrmsg.textContent = "VR init failed: " + e.message; });
+  </script>
+</body>
+</html>
