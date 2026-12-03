@@ -5,6 +5,8 @@ import * as EP from "./entity-packet.mjs";
 import { dispUm, predictPosUm } from "./predict.mjs";
 import * as PR from "./predict.mjs";
 import * as ROT from "./rot.mjs";
+import { SandboxState } from "./reconcile.mjs";
+import { ownerUrlOf } from "./config.mjs";
 
 let pass = 0;
 const ok = (c, m) => { assert.ok(c, m); console.log("  ok:", m); pass++; };
@@ -173,5 +175,26 @@ ok(
 	predictPosUm(9223372036854775807n, 32767, 32767, 32767, 32767, 255, 1000000) === 9223372036854775807n,
 	"predictPosUm saturates to I64_MAX",
 );
+
+// 7. Stage F: the union feed dedupes by (subIndex == island zone, gid), never gid alone, and routing
+//    derives the /owner discovery url from the cert-hash endpoint.
+{
+	const mk = (zone, gid, owner) => ({
+		gid, posUm: [0n, 0n, 0n], vel: [0, 0, 0], accel: [0, 0, 0], hlc: 0n,
+		classOwner: (EP.Class.prop << 24) | (owner & 0xffffff), subIndex: zone, rot: [0, 0, 0], angVel: [0, 0, 0],
+		payload: new Uint8Array(0),
+	});
+	const feed = new SandboxState();
+	feed.ingest(mk(7777, 1, 101)); // island A, gid 1, held by player 101
+	feed.ingest(mk(7778, 1, 202)); // island B, SAME gid 1, held by player 202
+	ok(feed.tracks.size === 2, "two islands' gid-1 cubes are distinct tracks (subIndex, gid)");
+	ok(feed.get(7777, 1).ownerId === 101 && feed.get(7778, 1).ownerId === 202, "each island's gid-1 keeps its own owner");
+	ok(feed.heldByOther(7778, 1, 101) && !feed.heldByOther(7777, 1, 101), "heldByOther is per (zone, gid)");
+	feed.ingest(mk(7777, 1, 303)); // a newer sample for A's gid 1 updates in place (dedupe, not a 3rd track)
+	ok(feed.tracks.size === 2 && feed.get(7777, 1).ownerId === 303, "re-ingest dedupes in place");
+
+	const cfg = { discoveryUrl: "https://host:7444/cert-hash" };
+	ok(ownerUrlOf(cfg, 7778) === "https://host:7444/owner?zone=7778", "ownerUrlOf derives /owner from /cert-hash");
+}
 
 console.log(`\nALL ${pass} CHECKS PASSED`);

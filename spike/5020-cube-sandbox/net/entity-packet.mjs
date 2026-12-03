@@ -109,7 +109,9 @@ export function splitCommandSubIndex(w) {
 // ── authority request/reply framing (the gateway's WT datagram; big-endian, unlike the packet) ──
 
 export const Op = Object.freeze({ GRAB: 0, TAKE: 1, STATE: 2, RELEASE: 3, RESET: 4 });
-export const Outcome = Object.freeze({ COMMITTED: 0, DENIED: 1, CONFLICT: 2, ERR: 3 });
+// REDIRECT (5) is a netphysd-level outcome above the carved 0..3 space: the node reached is not this
+// island's owner, so the client re-resolves the owner endpoint from discovery and reconnects there.
+export const Outcome = Object.freeze({ COMMITTED: 0, DENIED: 1, CONFLICT: 2, ERR: 3, REDIRECT: 5 });
 
 /** 13-byte request: action u8, then zone/gid/player as big-endian u32. */
 export function encodeRequest(action, zone, gid, player) {
