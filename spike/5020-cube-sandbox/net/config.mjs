@@ -9,9 +9,9 @@ const params = new URLSearchParams(globalThis.location?.search ?? "");
 
 export const CONFIG = Object.freeze({
 	// The netphys authority's WebTransport session path is /zone; a Fly deploy only swaps this host.
-	url: params.get("gw") ?? "https://127.0.0.1:7443/zone",
+	url: params.get("gw") ?? "https://cube-sandbox.fly.dev/zone",
 	// Discovery endpoint serving {"serverCertificateHashes":[{"algorithm","value"}]} for the pin.
-	discoveryUrl: params.get("disc") ?? "http://127.0.0.1:7444/cert-hash",
+	discoveryUrl: params.get("disc") ?? "https://cube-sandbox.fly.dev/cert-hash",
 	// Optional manual pin; wins over discovery when set. Empty => fetch from discoveryUrl.
 	certHashB64Url: params.get("cert") ?? "",
 	zone: Number(params.get("zone") ?? 7777) >>> 0,
