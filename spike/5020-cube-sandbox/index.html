@@ -238,7 +238,7 @@
 
   // ── the authority link (no fallback) ────────────────────────────────────────────────────────────
   const PLAYER = (Math.random() * 0xffffff) >>> 0; // this tab's 24-bit id, fits classOwner.owner
-  const feed = new SandboxState(); // authoritative STATE packets, keyed by gid
+  const feed = new SandboxState(); // authoritative STATE packets, keyed by (island zone, gid)
   const sampleMs = new Map(); // gid -> performance.now() of its last feed sample (predictor lag)
   const mine = new Map(); // gid -> "held": cubes this tab holds and streams upstream
   const replyWatch = new Map(); // gid -> watchdog timer id for a pending grab reply
@@ -362,7 +362,7 @@
     if (netStatus !== Status.up) return;
     for (const box of cubes) {
       const gid = gidOf(box); if (mine.has(gid)) continue;
-      const t = feed.tracks.get(gid); if (!t || !t.seen) continue;
+      const t = feed.get(CONFIG.zone, gid); if (!t || !t.seen) continue;
       const lag = Math.min(20, Math.max(0, Math.round((performance.now() - (sampleMs.get(gid) ?? 0)) / (DT * 1000))));
       const { posM, quat, atRest } = t.predict(lag);
       const b = wireToBabylon(posM, quat); // canonical wire pose -> Babylon render frame
@@ -375,7 +375,7 @@
         BABYLON.Vector3.LerpToRef(box.position, target, SMOOTH, box.position);
         box.rotationQuaternion = BABYLON.Quaternion.Slerp(box.rotationQuaternion ?? targetQ, targetQ, SMOOTH);
       }
-      box.metadata.held = feed.heldByOther(gid, PLAYER) ? "remote" : null;
+      box.metadata.held = feed.heldByOther(CONFIG.zone, gid, PLAYER) ? "remote" : null;
     }
   }
 

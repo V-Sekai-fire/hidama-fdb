@@ -62,14 +62,23 @@ class CubeTrack {
 export class SandboxState {
 	constructor() { this.tracks = new Map(); }
 
-	track(gid) {
-		let t = this.tracks.get(gid);
-		if (!t) { t = new CubeTrack(); this.tracks.set(gid, t); }
+	// The union feed can carry cubes from several islands (several owners), and gids repeat across
+	// islands, so the dedupe key is (subIndex == island zone, gid) -- never gid alone. A client that
+	// unions more than one owner's feed thus merges them without colliding same-gid cubes.
+	static key(zone, gid) { return `${zone >>> 0}:${gid >>> 0}`; }
+
+	track(zone, gid) {
+		const k = SandboxState.key(zone, gid);
+		let t = this.tracks.get(k);
+		if (!t) { t = new CubeTrack(); this.tracks.set(k, t); }
 		return t;
 	}
 
-	ingest(packet) { this.track(packet.gid).ingest(packet); return this.track(packet.gid); }
+	ingest(packet) { const t = this.track(packet.subIndex, packet.gid); t.ingest(packet); return t; }
+
+	// The track for one island's cube, or undefined if unseen.
+	get(zone, gid) { return this.tracks.get(SandboxState.key(zone, gid)); }
 
 	// True while the cube is controlled by a player other than `me` (render it as grabbed-elsewhere).
-	heldByOther(gid, me) { const t = this.tracks.get(gid); return !!t && t.ownerId !== 0 && t.ownerId !== me; }
+	heldByOther(zone, gid, me) { const t = this.get(zone, gid); return !!t && t.ownerId !== 0 && t.ownerId !== me; }
 }
