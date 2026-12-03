@@ -94,9 +94,9 @@
   <div class="hud"><div class="card">
     <p class="kicker">hidama · spike 5014</p>
     <h1><span class="kanji">火玉</span>&nbsp; Cube Sandbox</h1>
-    <p>A networked-physics cube sandbox. Grab and throw the cubes — the fdbserver netphys store is the
-      referee, so every player sees the same authoritative world. There is no local fallback: if the
-      authority is unreachable the scene freezes and says so.</p>
+    <p>A networked-physics cube sandbox. Grab and throw the cubes — a netphys server on FoundationDB is
+      the referee, so every player shares one authoritative world. There's no offline mode: if the
+      server is unreachable, the scene freezes and says so.</p>
     <p id="xrmsg">Checking for a VR headset…</p>
     <div class="row">
       <button class="btn" id="enterxr" disabled>Enter VR</button>
@@ -251,10 +251,10 @@
     banner.hidden = false;
     if (netStatus === Status.connecting) {
       banner.className = "banner connecting";
-      banner.textContent = "Connecting to the netphys authority…";
+      banner.textContent = "Connecting to the netphys server…";
     } else {
       banner.className = "banner error";
-      banner.textContent = "Authority unreachable — the cube sandbox needs the live netphys server. The scene is frozen.";
+      banner.textContent = "Server unreachable — the world lives on the netphys server, so the scene is frozen until it reconnects.";
     }
   }
   function setFrozen(on) { if (frozen === on) return; frozen = on; applyScheme(); }
@@ -390,11 +390,11 @@
   const xrmsg = document.getElementById("xrmsg"), enterBtn = document.getElementById("enterxr");
   (async () => {
     if (!(navigator.xr && await navigator.xr.isSessionSupported?.("immersive-vr"))) {
-      xrmsg.textContent = "Drag the cubes with the mouse — or open this in a VR headset to play in immersive VR.";
+      xrmsg.textContent = "Drag the cubes with your mouse — or open this on a VR headset to play in VR.";
       enterBtn.style.display = "none";
       return;
     }
-    xrmsg.textContent = "VR ready. Press Enter VR; squeeze a controller near a cube to grab, release to throw.";
+    xrmsg.textContent = "VR ready. Press Enter VR, then squeeze a controller near a cube to grab — release to throw.";
     enterBtn.disabled = false;
     const xr = await scene.createDefaultXRExperienceAsync({ floorMeshes: [ground], disableDefaultUI: true });
     enterBtn.onclick = () => xr.baseExperience.enterXRAsync("immersive-vr", "local-floor");
