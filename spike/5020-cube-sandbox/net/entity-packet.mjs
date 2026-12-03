@@ -108,7 +108,7 @@ export function splitCommandSubIndex(w) {
 
 // ── authority request/reply framing (the gateway's WT datagram; big-endian, unlike the packet) ──
 
-export const Op = Object.freeze({ GRAB: 0, TAKE: 1, STATE: 2, RELEASE: 3 });
+export const Op = Object.freeze({ GRAB: 0, TAKE: 1, STATE: 2, RELEASE: 3, RESET: 4 });
 export const Outcome = Object.freeze({ COMMITTED: 0, DENIED: 1, CONFLICT: 2, ERR: 3 });
 
 /** 13-byte request: action u8, then zone/gid/player as big-endian u32. */

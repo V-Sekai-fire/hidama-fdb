@@ -101,6 +101,7 @@
     <div class="row">
       <button class="btn" id="enterxr" disabled>Enter VR</button>
       <button class="btn ghost" id="recenter">Recenter view</button>
+      <button class="btn ghost" id="reset">Reset positions</button>
     </div>
     <div class="schemes" role="group" aria-label="Colour scheme">
       <button data-scheme="paper-and-ink">Paper</button>
@@ -294,6 +295,12 @@
     mine.delete(gid); const box = cubes[CONFIG.cubeOfGid(gid)];
     if (box) { box.metadata.held = null; box.material.emissiveColor = box.material.diffuseColor.scale(0.14); }
   }
+
+  // Reset positions: ask the authority to re-init the world (RESET op, gid 0). The feed then re-renders
+  // the re-initialised cubes for every session. A no-op while the authority is unreachable.
+  document.getElementById("reset").onclick = () => {
+    if (netStatus === Status.up) client.send(Op.RESET, 0, PLAYER);
+  };
 
   // A m/s velocity -> the EntityPacket Int16 per-axis code (full scale == V_MAX_UM_PER_TICK µm/tick).
   const velCode = (ms) => {
