@@ -18,7 +18,45 @@ export const CONFIG = Object.freeze({
 	// A cube maps 1:1 to a global id; gid 0 is reserved, so cube index i is gid i+1.
 	gidOfCube: (i) => i + 1,
 	cubeOfGid: (gid) => gid - 1,
+	// Honor the island-owner routing (discovery /owner + WT redirect). On by default when a discovery
+	// endpoint is configured; ?route=0 pins the client to the baked gateway (dev / single node).
+	route: (params.get("route") ?? "1") !== "0",
 });
+
+// The discovery /owner?zone=N URL, derived from the cert-hash discovery endpoint on the same origin.
+export function ownerUrlOf(config, zone) {
+	if (!config.discoveryUrl) return null;
+	const base = config.discoveryUrl.replace(/\/cert-hash.*$/, "");
+	return `${base}/owner?zone=${zone >>> 0}`;
+}
+
+// Resolve an island's OWNER node to a connect target. The authority stores the owner endpoint as
+// "host:port:hashPort"; this turns it into the WebTransport url (/zone path) and the owner's own
+// discovery url (so the cert pin is fetched from the owner, not the node we first asked). Returns null
+// when routing is off, discovery is absent, the island is unleased, or the endpoint is empty -- the
+// caller then keeps the baked config.url, which is the common "first connect is already direct" case.
+export async function resolveOwner(config, zone) {
+	if (!config.route) return null;
+	const url = ownerUrlOf(config, zone);
+	if (!url) return null;
+	try {
+		const ctl = new AbortController();
+		const timer = setTimeout(() => ctl.abort(), 2500);
+		const resp = await fetch(url, { cache: "no-store", signal: ctl.signal }).finally(() => clearTimeout(timer));
+		const j = await resp.json();
+		if (!j || !j.owner || !j.endpoint) return null;
+		const parts = String(j.endpoint).split(":"); // host:port:hashPort
+		if (parts.length < 3) return null;
+		const [host, port, hashPort] = parts;
+		return {
+			owner: j.owner >>> 0,
+			url: `https://${host}:${port}/zone`,
+			discoveryUrl: `https://${host}:${hashPort}/cert-hash`,
+		};
+	} catch (_e) {
+		return null; // discovery unreachable: fall back to the baked gateway and let the handshake decide
+	}
+}
 
 // base64url (no padding) -> Uint8Array, for the serverCertificateHashes pin.
 export function decodeCertHash(b64url) {

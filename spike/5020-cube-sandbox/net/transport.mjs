@@ -3,8 +3,8 @@
 // a 100-byte EntityPacket on the STATE feed, or a 5-byte authority reply to a request. The fz_ca
 // self-signed leaf is pinned with serverCertificateHashes, so no public CA is needed.
 
-import { SIZE, Class, decode, decodeReply, encode, encodeRequest } from "./entity-packet.mjs";
-import { resolveCertHashes } from "./config.mjs";
+import { SIZE, Class, Outcome, decode, decodeReply, encode, encodeRequest } from "./entity-packet.mjs";
+import { resolveCertHashes, resolveOwner } from "./config.mjs";
 
 export const Status = Object.freeze({ down: "down", connecting: "connecting", reconnecting: "reconnecting", up: "up" });
 
@@ -24,6 +24,30 @@ export class NetphysClient {
 		this.closed = false;
 		this.attempt = 0;      // consecutive failed attempts; drives the backoff and the "attempt N" banner
 		this.retryTimer = null;
+		// The effective owner endpoint for this.config.zone, resolved from discovery each connect and on a
+		// redirect. Starts as the baked gateway so a no-discovery / routing-off deploy is unchanged.
+		this.target = { url: config.url, discoveryUrl: config.discoveryUrl };
+		// Replies are routed through here so a REDIRECT is handled by the transport, not the app.
+		this.routeHandlers = {
+			onState: (p) => this.handlers.onState?.(p),
+			onReply: (r) => this.onReply(r),
+		};
+	}
+
+	// A REDIRECT means this node is not the island's owner: re-resolve the owner and reconnect there. Any
+	// other reply is the app's. The guard stops a redirect storm if resolution keeps pointing back.
+	onReply(r) {
+		if (r.outcome === Outcome.REDIRECT) {
+			if (!this.redirecting) { this.redirecting = true; this.reconnectToOwner(); }
+			return;
+		}
+		this.handlers.onReply?.(r);
+	}
+
+	async reconnectToOwner() {
+		try { await this.transport?.close(); } catch (_e) { /* already gone */ }
+		this.transport = null; this.writer = null;
+		if (!this.closed) this.connect();
 	}
 
 	setStatus(s) { this.status = s; this.handlers.onStatus?.(s); }
@@ -40,11 +64,19 @@ export class NetphysClient {
 		if (typeof WebTransport === "undefined") { this.setStatus(Status.down); return false; }
 		this.setStatus(this.attempt === 0 ? Status.connecting : Status.reconnecting);
 		try {
-			// Re-fetched EVERY attempt: the fz_ca leaf rotates and a redeploy mints a new one, so a stale
-			// pinned hash must never wedge reconnect.
-			const hashes = await resolveCertHashes(this.config);
+			// Resolve the island's owner endpoint from discovery (the lease is the routing directory) so the
+			// connect goes straight to the owner; falls back to the baked gateway when routing is off or
+			// discovery is absent. This is also the reconnect path after a REDIRECT.
+			const owner = await resolveOwner(this.config, this.config.zone);
+			this.target = owner
+				? { url: owner.url, discoveryUrl: owner.discoveryUrl }
+				: { url: this.config.url, discoveryUrl: this.config.discoveryUrl };
+			this.redirecting = false;
+			// Re-fetched EVERY attempt from the OWNER's discovery: the fz_ca leaf rotates and a redeploy mints
+			// a new one, so a stale pinned hash must never wedge reconnect.
+			const hashes = await resolveCertHashes({ discoveryUrl: this.target.discoveryUrl, certHashB64Url: this.config.certHashB64Url });
 			const opts = hashes ? { serverCertificateHashes: hashes } : {};
-			const wt = new WebTransport(this.config.url, opts);
+			const wt = new WebTransport(this.target.url, opts);
 			await wt.ready;
 			this.transport = wt;
 			this.writer = wt.datagrams.writable.getWriter();
@@ -62,7 +94,7 @@ export class NetphysClient {
 			for (;;) {
 				const { value, done } = await reader.read();
 				if (done) break;
-				if (value) routeDatagram(new Uint8Array(value), this.handlers);
+				if (value) routeDatagram(new Uint8Array(value), this.routeHandlers);
 			}
 		} catch (_e) { /* reader torn down on drop */ }
 	}
@@ -89,11 +121,13 @@ export class NetphysClient {
 
 	// Push the transform of a cube this session holds: a full 100-byte EntityPacket upstream. The
 	// authority verifies the sender owns the gid (STATE op), commits it, and rebroadcasts on the feed.
-	async sendState(gid, player, posUm, vel, rot) {
+	async sendState(gid, player, posUm, vel, rot, zone = this.config.zone) {
 		if (!this.writer) return false;
+		// subIndex carries the island zone back to the authority (it stamped it on the STATE feed), so a
+		// multi-island node routes this push to the right island -- the (subIndex, gid) contract.
 		const bytes = encode({
 			gid, posUm, vel, accel: [0, 0, 0], hlc: 0n,
-			classOwner: (Class.prop << 24) | (player & 0xffffff), subIndex: 0, rot, payload: new Uint8Array(0),
+			classOwner: (Class.prop << 24) | (player & 0xffffff), subIndex: zone >>> 0, rot, payload: new Uint8Array(0),
 		});
 		try { await this.writer.write(bytes); return true; } catch (_e) { this.onDrop(); return false; }
 	}
