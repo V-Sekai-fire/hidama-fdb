@@ -18,6 +18,10 @@ lean_exe «etnf-golden» where
 lean_exe «flowrv-witnesses» where
   root := `Hidama.FlowRVWitnesses
 
+-- Runs the FlowRV multi-hart (SMP) witnesses through plausible's deepening ladder.
+lean_exe «flowrv-smp-witnesses» where
+  root := `Hidama.FlowRVSmpWitnesses
+
 -- Runs the RelEngine frontier witnesses through plausible's deepening ladder.
 lean_exe «relengine-witnesses» where
   root := `Hidama.RelEngineWitnesses
