@@ -19,5 +19,6 @@ import Hidama.Asset
 import Hidama.WitnessDag
 import Hidama.FlowRV
 import Hidama.FlowRVSmp
+import Hidama.FlowRVRvwmo
 import Hidama.RelEngine
 import Hidama.RelEngineWitnesses

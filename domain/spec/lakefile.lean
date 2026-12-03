@@ -22,6 +22,10 @@ lean_exe «flowrv-witnesses» where
 lean_exe «flowrv-smp-witnesses» where
   root := `Hidama.FlowRVSmpWitnesses
 
+-- Runs the FlowRV weak-memory (RVWMO) litmus witnesses through plausible's deepening ladder.
+lean_exe «flowrv-rvwmo-witnesses» where
+  root := `Hidama.FlowRVRvwmoWitnesses
+
 -- Runs the RelEngine frontier witnesses through plausible's deepening ladder.
 lean_exe «relengine-witnesses» where
   root := `Hidama.RelEngineWitnesses
