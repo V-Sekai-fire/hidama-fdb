@@ -1,0 +1,23 @@
+The database is available.
+
+[0 fence-no-window]
+  200 rounds: current-epoch commits ok=200, stale-epoch rejected=200, DOUBLE-WRITES=0
+  VERDICT: PASS (exactly one writer per tick; no window)
+[1 failover latency]  baseline tick 300 digest 4be82f53034a
+  miss=   5ms  detect= 41.12  claim= 8.43  resume1= 5.31  TOTAL= 54.86 ms  bit-identical=True
+  miss=   8ms  detect= 25.32  claim= 4.79  resume1= 5.55  TOTAL= 35.66 ms  bit-identical=True
+  miss=  15ms  detect= 30.65  claim= 4.27  resume1= 3.94  TOTAL= 38.85 ms  bit-identical=True
+  tick budget = 15.62 ms; 5025 TTL-expiry failover = ~999 ms
+  best TOTAL = 35.66 ms at miss=8ms (28x faster than 5025); sub-tick=False; all bit-identical=True
+  VERDICT: PASS
+[2 false positive / alive-but-slow]
+  standby claimed epoch 2, resumed to tick 300, digest 4be82f53034a
+  old owner after stall: wrote=False action=stepped_down fenced_at=150
+  sole owner after = True (owner=SB epoch=2); old owner fenced+stepped-down = True; resume bit-identical = True
+  VERDICT: PASS (false positive is SAFE - no split-brain, only a spurious handoff)
+[3 returning owner]
+  standby took over at epoch 2; returning owner tried to resume with stale epoch 1
+  returning owner: wrote=False action=stepped_down (current owner=SB epoch=2)
+  VERDICT: PASS (stale owner cannot write; steps down / re-registers as standby)
+
+SUMMARY: {'no_window': 'PASS', 'failover': 'PASS', 'false_positive': 'PASS', 'returning_owner': 'PASS'}
