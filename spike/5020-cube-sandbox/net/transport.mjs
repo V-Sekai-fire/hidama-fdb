@@ -4,7 +4,7 @@
 // self-signed leaf is pinned with serverCertificateHashes, so no public CA is needed.
 
 import { SIZE, Class, decode, decodeReply, encode, encodeRequest } from "./entity-packet.mjs";
-import { decodeCertHash } from "./config.mjs";
+import { resolveCertHashes } from "./config.mjs";
 
 export const Status = Object.freeze({ down: "down", connecting: "connecting", up: "up" });
 
@@ -30,8 +30,8 @@ export class NetphysClient {
 		if (typeof WebTransport === "undefined") { this.setStatus(Status.down); return false; }
 		this.setStatus(Status.connecting);
 		try {
-			const hash = decodeCertHash(this.config.certHashB64Url);
-			const opts = hash ? { serverCertificateHashes: [{ algorithm: "sha-256", value: hash }] } : {};
+			const hashes = await resolveCertHashes(this.config);
+			const opts = hashes ? { serverCertificateHashes: hashes } : {};
 			const wt = new WebTransport(this.config.url, opts);
 			await wt.ready;
 			this.transport = wt;
