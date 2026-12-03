@@ -200,4 +200,53 @@ def hex (b : Bytes) : String :=
     s ++ String.ofList (Nat.toDigits 16 (x.toNat / 16))
       ++ String.ofList (Nat.toDigits 16 (x.toNat % 16))) ""
 
+/-! ## Canonical world frame — GODOT (Y-up, right-handed, -Z forward, metres)
+
+The wire / FDB / STATE feed is Godot-native. The netphys cube sim runs MuJoCo
+(Z-up, right-handed) internally and converts at the guest I/O boundary
+(`fdbserver/netphys/.../mjc_world_guest.c`). The change of basis MuJoCo → Godot
+is the proper rotation `Rx(-90°)` that maps `+Z → +Y`:
+
+```
+        ⎡ 1  0  0 ⎤
+  M  =  ⎢ 0  0  1 ⎥      det M = +1   (a rotation, never a reflection — both frames are RH)
+        ⎣ 0 -1  0 ⎦
+```
+
+Positions and world vectors (velocities): `p_godot = M · p_mjc`. Orientations:
+the matching quaternion similarity `q_godot = qM ⊗ q_mjc ⊗ qM⁻¹`, with
+`qM = {w,x,y,z} = (√½, -√½, 0, 0)`. The inverse (Godot → MuJoCo, used for the
+incoming grab/throw input ops) is `Mᵀ` (M is orthonormal). The transform is a
+fixed deterministic linear map — no RNG — so it is BUGGIFY-safe and the
+double-run physics digest stays bit-identical. A Godot client needs zero
+conversion; a Babylon client needs only a handedness flip. -/
+
+/-- Change of basis from the MuJoCo world frame (Z-up, RH) to the canonical Godot world frame
+(Y-up, RH). Integer entries (a signed permutation) so the round-trip is exact. -/
+def frameMjcToGodot : List (List Int) := [[1, 0, 0], [0, 0, 1], [0, -1, 0]]
+
+/-- Entry `(i,j)` of a 3×3 integer matrix (0 outside range — the matrices here are always 3×3). -/
+def mElem (m : List (List Int)) (i j : Nat) : Int := (m.getD i []).getD j 0
+/-- 3×3 integer matrix product. -/
+def mMul (a b : List (List Int)) : List (List Int) :=
+  (List.range 3).map (fun i => (List.range 3).map (fun j =>
+    (List.range 3).foldl (fun s k => s + mElem a i k * mElem b k j) 0))
+/-- 3×3 transpose. -/
+def mT (m : List (List Int)) : List (List Int) :=
+  (List.range 3).map (fun i => (List.range 3).map (fun j => mElem m j i))
+/-- 3×3 identity. -/
+def I3 : List (List Int) := [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
+/-- 3×3 determinant (cofactor along row 0). -/
+def det3 (m : List (List Int)) : Int :=
+  mElem m 0 0 * (mElem m 1 1 * mElem m 2 2 - mElem m 1 2 * mElem m 2 1)
+  - mElem m 0 1 * (mElem m 1 0 * mElem m 2 2 - mElem m 1 2 * mElem m 2 0)
+  + mElem m 0 2 * (mElem m 1 0 * mElem m 2 1 - mElem m 1 1 * mElem m 2 0)
+
+-- The frame change is a proper rotation, and its inverse is its transpose: the I/O round-trip is exact.
+#guard det3 frameMjcToGodot == 1
+#guard mMul frameMjcToGodot (mT frameMjcToGodot) == I3   -- M · Mᵀ = I
+#guard mMul (mT frameMjcToGodot) frameMjcToGodot == I3   -- Mᵀ · M = I
+#guard mElem (mMul frameMjcToGodot [[0], [0], [1]]) 0 0 == 0  -- M maps +Z (MuJoCo up) ...
+#guard mElem (mMul frameMjcToGodot [[0], [0], [1]]) 1 0 == 1  -- ... to +Y (Godot up)
+
 end Hidama.EntityPacket
