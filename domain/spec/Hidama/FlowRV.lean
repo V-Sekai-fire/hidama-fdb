@@ -10,9 +10,9 @@ host ABI that drives real FoundationDB storage. The guest runs RV64I; its ECALLs
 with the host.
 
 Decode: a faithful RV64I base (`step()`'s whole opcode switch — LUI/AUIPC/JAL/JALR, branches,
-loads/stores, OP-IMM, OP, and the RV64 word forms OP-IMM-32/OP-32), with signed/unsigned and the
-32-bit word truncation modelled explicitly over `UInt64` bit patterns. An out-of-arena access or an
-undecodable opcode faults (HALT), as in the C++.
+loads/stores, OP-IMM, OP, the RV64 word forms OP-IMM-32/OP-32, and MISC-MEM FENCE/FENCE.I as a
+single-hart no-op), with signed/unsigned and the 32-bit word truncation modelled explicitly over
+`UInt64` bit patterns. An out-of-arena access or an undecodable opcode faults (HALT), as in the C++.
 
 ECALL ABI (modelled completely — the correctness-bearing part), from the dispatch in `_run`:
 `x17` = op; `x10..x13` = a0..a3; results in `x10`.
@@ -211,6 +211,7 @@ def step (m : Machine) : StepR × Machine :=
   | 0x1b => okx (rset m.x rd (opImm32 f3 ins a immI)) next
   | 0x33 => okx (rset m.x rd (opReg f3 f7 a b)) next
   | 0x3b => okx (rset m.x rd (opReg32 f3 f7 a b)) next
+  | 0x0f => if f3 == 0 || f3 == 1 then okx m.x next else (StepR.halt, m)  -- FENCE (f3=0) / FENCE.I (f3=1): single-hart no-op
   | 0x73 => (StepR.ecall, m)
   | _ => (StepR.halt, m)
 
@@ -338,6 +339,10 @@ def mkMachine (prog : List UInt32) (extra : Nat := 512) (committed : Store := []
 /-- `addi x10,x0,376; addi x17,x0,1; ecall(report); addi x17,x0,93; ecall(exit)` — real RV64I words
     (anchors the decode independently of the assembler). Reports 376, FlowRVStore's default pass. -/
 def progReport376 : List UInt32 := [0x17800513, 0x00100893, 0x00000073, 0x05d00893, 0x00000073]
+
+/-- `progReport376` fronted by `fence iorw,iorw` (0x0ff0000f) and `fence.i` (0x0000100f) — the raw
+    MISC-MEM words the MuJoCo rv64gc guest emits. Both single-hart no-ops, so it still reports 376. -/
+def progFenceReport : List UInt32 := [0x0ff0000f, 0x0000100f] ++ progReport376
 
 /-- Down-counted sum 3+2+1 = 6 via a backward `bne` loop; exercises ADDI (±), ADD and BRANCH. -/
 def progSumLoop : List UInt32 :=
@@ -523,6 +528,7 @@ def abiNode (name : String) (ok : Bool) (code : Nat) : Node Nat :=
 
 def nodeReport376 : Node UInt64 := reportNode "guest reports 376" progReport376 376 1
 def nodeReportSum : Node UInt64 := reportNode "sum-loop guest reports 6" progSumLoop 6 2
+def nodeReportFence : Node UInt64 := reportNode "fence/fence.i-fronted guest reports 376" progFenceReport 376 8
 def nodeReportWrong : Node UInt64 := reportMissNode "guest never reports 999" progReport376 999
 def nodeFault : Node UInt64 := reportMissNode "faulting guest never reports" [0x00000000, 0x00000073] 376
 def nodeByteRT : Node Nat := abiNode "byte set/get round-trips" (byteRoundTrip == some (strBytes "hello")) 3
@@ -692,20 +698,22 @@ def nodeFrontier : Node Nat :=
     readback := frontierReadback, candidate := fun lvl n => n == 7 && (frontierReadback lvl.walkSteps).found }
 
 -- ── minimization: the used core is exactly a subset of ratified RV64I ─────────────────────────────
-/-- The mnemonics `step` decodes = ratified RV64I minus `fence` (absent) with `ebreak` folded into
-    the single SYSTEM/ECALL path. The maximal machine is where the frontier ends; this is its start. -/
+/-- The mnemonics `step` decodes = ratified RV64I (`fence` now a single-hart no-op, matching the
+    interpreter) with `ebreak` folded into the single SYSTEM/ECALL path; `step` also no-ops `fence.i`
+    (Zifencei, outside base RV64I so not listed here). The maximal machine is where the frontier
+    ends; this is its start. -/
 def flowUsed : List String :=
   ["lui", "auipc", "jal", "jalr", "beq", "bne", "blt", "bge", "bltu", "bgeu",
    "lb", "lh", "lw", "ld", "lbu", "lhu", "lwu", "sb", "sh", "sw", "sd",
    "addi", "slti", "sltiu", "xori", "ori", "andi", "slli", "srli", "srai",
    "addiw", "slliw", "srliw", "sraiw", "add", "sub", "sll", "slt", "sltu",
-   "xor", "srl", "sra", "or", "and", "addw", "subw", "sllw", "srlw", "sraw", "ecall"]
+   "xor", "srl", "sra", "or", "and", "addw", "subw", "sllw", "srlw", "sraw", "fence", "ecall"]
 
 -- The witness-DAG node lists, for the runnable `flowrv-witnesses` executable.
 def isaCases : List Tri := coreCases ++ mCases ++ aCases ++ zicsrCases ++ structCases
 def isaNodes : List (Node Nat) := isaCases.zipIdx.map (fun p => p.1.node (300 + p.2))
 def behaviourNodes : List (Node Nat) := [nodeByteRT, nodeClaim, nodeDenied, nodeQuery, nodeOtherClaim]
-def reportNodes : List (Node UInt64) := [nodeReport376, nodeReportSum, nodeReportWrong, nodeFault]
+def reportNodes : List (Node UInt64) := [nodeReport376, nodeReportSum, nodeReportFence, nodeReportWrong, nodeFault]
 
 -- Decode anchor (real RV64I word, independent of the assembler): ADDI x10,x0,376.
 #guard rget (run (mkMachine [0x17800513, 0x00000073]) 1).x 10 == 376
@@ -714,6 +722,14 @@ def reportNodes : List (Node UInt64) := [nodeReport376, nodeReportSum, nodeRepor
 #guard (run (mkMachine progReport376) 100).exited
 #guard (run (mkMachine progReport376) 100).report == 376
 #guard (run (mkMachine progSumLoop) 1000).report == 6
+
+-- FENCE (f3=0) / FENCE.I (f3=1) are MISC-MEM (0x0f) single-hart no-ops that advance pc, so a guest
+-- emitting them (the MuJoCo rv64gc guest) runs unchanged; any other MISC-MEM funct3 still faults.
+#guard (step (mkMachine [0x0ff0000f])).2.pc == 0x1004       -- FENCE: pc advanced, no fault
+#guard (step (mkMachine [0x0000100f])).2.pc == 0x1004       -- FENCE.I: pc advanced, no fault
+#guard (step (mkMachine [0x0000200f])).2.pc == 0x1000       -- unknown MISC-MEM funct3: HALT, pc held
+#guard (run (mkMachine progFenceReport) 100).exited
+#guard (run (mkMachine progFenceReport) 100).report == 376
 #guard byteRoundTrip == some (strBytes "hello")
 #guard guardedClaim == (0, some (beBytes32 7))
 #guard guardedDeniedStatus == 1
@@ -729,13 +745,13 @@ def reportNodes : List (Node UInt64) := [nodeReport376, nodeReportSum, nodeRepor
 #guard structCases.all (·.redStart) ∧ structCases.all (·.green)
 
 -- The witness DAG resolves (laddered report + frontier nodes deepen; controls stay provablyNone).
-#guard nodeReport376.holds ∧ nodeReportSum.holds ∧ nodeReportWrong.holds ∧ nodeFault.holds
+#guard nodeReport376.holds ∧ nodeReportSum.holds ∧ nodeReportFence.holds ∧ nodeReportWrong.holds ∧ nodeFault.holds
 #guard nodeByteRT.holds ∧ nodeClaim.holds ∧ nodeDenied.holds ∧ nodeQuery.holds ∧ nodeOtherClaim.holds
 #guard isaNodes.all (·.holds)
 #guard nodeFrontier.holds
 
 -- Minimization: FlowRV uses exactly a subset of ratified RV64I (provably a subset, not hand-guessed).
-#guard flowUsed.length == 50
+#guard flowUsed.length == 51
 #guard frontier.length == 12
 #guard (frontier.foldl (fun s g => s + g.2.1) 0) == frontierTotal
 
