@@ -39,7 +39,11 @@ export async function resolveCertHashes(config) {
 	if (manual) return [{ algorithm: "sha-256", value: manual }];
 	if (!config.discoveryUrl) return null;
 	try {
-		const j = await (await fetch(config.discoveryUrl, { cache: "no-store" })).json();
+		// Bound the fetch: a hung discovery endpoint must not wedge connect() on "connecting" forever.
+		const ctl = new AbortController();
+		const timer = setTimeout(() => ctl.abort(), 2500);
+		const resp = await fetch(config.discoveryUrl, { cache: "no-store", signal: ctl.signal }).finally(() => clearTimeout(timer));
+		const j = await resp.json();
 		const list = Array.isArray(j.serverCertificateHashes) ? j.serverCertificateHashes : [];
 		const hashes = [];
 		for (const h of list) {
