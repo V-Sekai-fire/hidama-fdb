@@ -6,7 +6,7 @@
 import { SIZE, Class, decode, decodeReply, encode, encodeRequest } from "./entity-packet.mjs";
 import { resolveCertHashes } from "./config.mjs";
 
-export const Status = Object.freeze({ down: "down", connecting: "connecting", up: "up" });
+export const Status = Object.freeze({ down: "down", connecting: "connecting", reconnecting: "reconnecting", up: "up" });
 
 // Sort an incoming datagram to the right handler purely by its length (the wire has no tag byte).
 export function routeDatagram(bytes, handlers) {
@@ -22,25 +22,38 @@ export class NetphysClient {
 		this.writer = null;
 		this.status = Status.down;
 		this.closed = false;
+		this.attempt = 0;      // consecutive failed attempts; drives the backoff and the "attempt N" banner
+		this.retryTimer = null;
 	}
 
 	setStatus(s) { this.status = s; this.handlers.onStatus?.(s); }
 
+	// Exponential backoff: 500 ms, 1 s, 2 s, 4 s, … capped at 30 s, plus up to +25% jitter so clients
+	// returning after a redeploy don't retry in lockstep. Retries continue at the cap indefinitely.
+	backoffMs() {
+		const BASE = 500, CAP = 30000;
+		const delay = Math.min(CAP, BASE * 2 ** this.attempt);
+		return delay + Math.floor(Math.random() * delay * 0.25);
+	}
+
 	async connect() {
 		if (typeof WebTransport === "undefined") { this.setStatus(Status.down); return false; }
-		this.setStatus(Status.connecting);
+		this.setStatus(this.attempt === 0 ? Status.connecting : Status.reconnecting);
 		try {
+			// Re-fetched EVERY attempt: the fz_ca leaf rotates and a redeploy mints a new one, so a stale
+			// pinned hash must never wedge reconnect.
 			const hashes = await resolveCertHashes(this.config);
 			const opts = hashes ? { serverCertificateHashes: hashes } : {};
 			const wt = new WebTransport(this.config.url, opts);
 			await wt.ready;
 			this.transport = wt;
 			this.writer = wt.datagrams.writable.getWriter();
+			this.attempt = 0; // success: reset the backoff to base
 			this.setStatus(Status.up);
 			this.pumpDatagrams(wt.datagrams.readable);
 			wt.closed.catch(() => {}).finally(() => this.onDrop());
 			return true;
-		} catch (_e) { this.onDrop(); return false; }
+		} catch (_e) { this.scheduleReconnect(); return false; }
 	}
 
 	async pumpDatagrams(readable) {
@@ -54,9 +67,17 @@ export class NetphysClient {
 		} catch (_e) { /* reader torn down on drop */ }
 	}
 
-	onDrop() {
-		if (this.status !== Status.down) this.setStatus(Status.down);
+	onDrop() { this.scheduleReconnect(); }
+
+	// Tear the dead session down and queue the next attempt with exponential backoff. The guard keeps a
+	// single pending timer even when both the failed write and wt.closed report the same drop.
+	scheduleReconnect() {
 		this.transport = null; this.writer = null;
+		if (this.closed || this.retryTimer) return;
+		const delay = this.backoffMs();
+		this.attempt++;
+		this.setStatus(Status.reconnecting);
+		this.retryTimer = setTimeout(() => { this.retryTimer = null; if (!this.closed) this.connect(); }, delay);
 	}
 
 	// Fire one GRAB/TAKE/RELEASE for a cube; drops silently when the link is down (toy-sim covers it).
@@ -79,7 +100,8 @@ export class NetphysClient {
 
 	async close() {
 		this.closed = true;
+		if (this.retryTimer) { clearTimeout(this.retryTimer); this.retryTimer = null; }
 		try { await this.transport?.close(); } catch (_e) { /* already gone */ }
-		this.onDrop();
+		this.transport = null; this.writer = null;
 	}
 }
