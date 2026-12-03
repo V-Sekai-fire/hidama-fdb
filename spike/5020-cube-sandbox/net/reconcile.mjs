@@ -11,6 +11,14 @@ import { predictRotCodes, codesToQuat } from "./rot.mjs";
 
 const UM_PER_M = 1000000;
 
+// At-rest deadzone. A settled cube's authoritative velocity codes are ~0, but dead-reckoning any
+// residual code over the inter-sample lag nudges the pose each frame and then snaps back on the next
+// STATE packet — the visible micro-wobble. Below this many velocity codes a cube is treated as at
+// rest: no extrapolation, snap to the authoritative pose, hold still. 24 codes ≈ 0.024 m/s, well under
+// any real grab/throw (~0.1 m/s ≈ 100 codes), so moving cubes still dead-reckon normally.
+const REST_VEL_CODE = 24;
+const maxAbs3 = (v) => Math.max(Math.abs(v[0]), Math.abs(v[1]), Math.abs(v[2]));
+
 // A rolling view of one cube from the feed: the last acked position plus the code history the
 // predictor needs (three velocity triples for dispUm, four rotation triples for predictRotCodes).
 class CubeTrack {
@@ -33,15 +41,21 @@ class CubeTrack {
 		this.seen = true;
 	}
 
+	// True when the latest authoritative velocity is within the rest deadzone (cube is settled).
+	atRest() { return maxAbs3(this.velHist[2]) <= REST_VEL_CODE; }
+
 	// Position (metres) and orientation (quaternion x,y,z,w) predicted `lag` ticks past the last sample.
+	// A cube in the rest deadzone is pinned to its authoritative pose (effective lag 0) so it holds
+	// perfectly still instead of jittering on extrapolated residual velocity.
 	predict(lag) {
-		const n = lag < 0 ? 0 : lag | 0;
+		const rest = this.atRest();
+		const n = rest || lag < 0 ? 0 : lag | 0;
 		const [a, b, c] = this.velHist;
 		const posM = [0, 1, 2].map((ax) =>
 			Number(predictPosUm(this.posUm[ax], a[ax], b[ax], c[ax], c[ax], n, V_MAX_UM_PER_TICK)) / UM_PER_M);
 		const [r0, r1, r2, r3] = this.rotHist;
 		const rotCodes = n === 0 ? r3 : predictRotCodes(r0, r1, r2, r3, n);
-		return { posM, quat: codesToQuat(rotCodes[0], rotCodes[1], rotCodes[2]) };
+		return { posM, quat: codesToQuat(rotCodes[0], rotCodes[1], rotCodes[2]), atRest: rest };
 	}
 }
 

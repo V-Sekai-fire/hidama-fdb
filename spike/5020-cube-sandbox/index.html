@@ -167,6 +167,7 @@
     box.material = new BABYLON.StandardMaterial("cm" + i, scene);
     box.metadata = { held: null, hue: i };
     box.rotationQuaternion = BABYLON.Quaternion.Identity();
+    box.isVisible = false; // hidden until its first authoritative STATE frame — no placeholder flash
     cubes.push(box); return box;
   }
   // Initial placeholder layout until the first feed sample arrives; the authority overwrites it.
@@ -248,9 +249,11 @@
   const client = new NetphysClient(CONFIG, {
     onStatus: (s) => {
       netStatus = s;
-      if (s === Status.up) { setFrozen(false); showBanner(); }
-      else if (s === Status.down) enterError("session down");
-      else showBanner();
+      switch (s) {
+        case Status.up: setFrozen(false); showBanner(); break;
+        case Status.down: enterError("session down"); break;
+        default: showBanner(); break; // connecting
+      }
     },
     onState: (p) => {
       try { feed.ingest(p); sampleMs.set(p.gid, performance.now()); }
@@ -311,15 +314,25 @@
 
   // Render each cube the authority owns from the STATE feed, dead-reckoned to now by the predictor.
   // Cubes this tab holds are driven by input (below) and skipped here. Nothing moves while frozen.
+  const SMOOTH = 0.35; // render-time lerp toward the authoritative pose: smooths the 64 Hz corrections
+  const SNAP_DIST2 = 0.25; // (0.5 m)^2 — a bigger jump is a teleport/RESET, applied crisply not smeared
   function applyFeed() {
     if (netStatus !== Status.up) return;
     for (const box of cubes) {
       const gid = gidOf(box); if (mine.has(gid)) continue;
       const t = feed.tracks.get(gid); if (!t || !t.seen) continue;
       const lag = Math.min(20, Math.max(0, Math.round((performance.now() - (sampleMs.get(gid) ?? 0)) / (DT * 1000))));
-      const { posM, quat } = t.predict(lag);
-      box.position.set(posM[0], posM[1], posM[2]);
-      box.rotationQuaternion = new BABYLON.Quaternion(quat.x, quat.y, quat.z, quat.w);
+      const { posM, quat, atRest } = t.predict(lag);
+      const target = new BABYLON.Vector3(posM[0], posM[1], posM[2]);
+      const targetQ = new BABYLON.Quaternion(quat.x, quat.y, quat.z, quat.w);
+      if (!box.isVisible) { // first authoritative frame: reveal at the exact pose, no smear
+        box.isVisible = true; box.position.copyFrom(target); box.rotationQuaternion = targetQ;
+      } else if (atRest || BABYLON.Vector3.DistanceSquared(box.position, target) > SNAP_DIST2) {
+        box.position.copyFrom(target); box.rotationQuaternion = targetQ; // rest: hold exact · far: teleport
+      } else { // in motion: ease toward the authoritative pose so corrections read as smooth, not jittery
+        BABYLON.Vector3.LerpToRef(box.position, target, SMOOTH, box.position);
+        box.rotationQuaternion = BABYLON.Quaternion.Slerp(box.rotationQuaternion ?? targetQ, targetQ, SMOOTH);
+      }
       box.metadata.held = feed.heldByOther(gid, PLAYER) ? "remote" : null;
     }
   }
