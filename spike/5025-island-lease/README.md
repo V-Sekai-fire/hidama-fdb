@@ -10,7 +10,8 @@ netphysd refactor. It does **not** touch weftspun (4700/8200/8210); it stands up
 scratch `fdbserver` (fork 7.3.82, the same binary weftspun runs) on **port 4850**, reuses the
 fork's `libfdb_c` through the a2-venv `fdb` bindings (api 730), and re-implements the guest's
 contact-island partition minimally (union-find over AABB overlap — the production source is
-entities-zone `.../Jolt/Physics/IslandBuilder.{h,cpp}`).
+MuJoCo's own constraint-island detection: the `mjData` island fields behind the `mjENBL_ISLAND`
+enable-bit, read directly by the resident guest `mjc_world_guest.c`, with no separate island-builder).
 
 ## The one primitive under test
 `("island_lease", island_id) -> (owner, expiry_ms)` in FDB, with per-island durable state

@@ -3,10 +3,12 @@
 #
 # Spike 5025 - deterministic cube sim + contact islanding + predictive merge broad-phase.
 #
-# Throwaway stand-in for the guest's Jolt IslandBuilder partition (the production source is
-# entities-zone .../Jolt/Physics/IslandBuilder.{h,cpp}): axis-aligned unit cubes, fixed dt,
-# semi-implicit Euler, floor plane, pairwise AABB impulse resolution. Determinism bar =
-# same host + same code + same seed -> bit-identical (all state is IEEE-754 double, hashed raw).
+# Throwaway stand-in for the guest's MuJoCo constraint-island detection (the production source is
+# MuJoCo's own islands - mjData fields nisland/island_dofadr/... behind the mjENBL_ISLAND enable-bit,
+# read directly by the resident guest mjc_world_guest.c; there is no separate island-builder): the
+# union-find here only mimics that partition. Axis-aligned unit cubes, fixed dt, semi-implicit Euler,
+# floor plane, pairwise AABB impulse resolution. Determinism bar = same host + same code + same seed
+# -> bit-identical (all state is IEEE-754 double, hashed raw).
 import struct, hashlib
 
 DT = 1.0 / 64.0          # 64 Hz tick
