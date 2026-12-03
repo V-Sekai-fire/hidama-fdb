@@ -504,3 +504,39 @@ are allocation/string-key bound (libc malloc 43–50%); the interpreter's hot fr
 rest is the kept `rt_edb` key encode/decode both paths share. asmjit generalizes to the FlowRV
 guest→native (RISC-V → x86-64) deterministic binary translation (noted in the README; not built here).
 Apparatus: `spike/5024-asmjit-jit-relengine/`, evidence under `evidence/`.
+
+---
+
+## 2026-12-03 — RFD66606-5030 — the Morton PositionalKey keyspace for the netphys authority store
+
+**Hypothesis.** The netphys authority store can key its positional rows (transform/body) by the
+proven Morton (Z-order) `PositionalKey` so single-row commits spread across FDB storage teams and an
+area-of-interest query is one range read, while each authority *decision* row (holds/owner/clock)
+stays a single key so contention serializes (spike 5014's zero-forks invariant). The bar is
+determinism: position → fixed integer grid → interleaved code → key must be bit-identical across
+runs and nodes, or the distributed sim diverges.
+
+**Apparatus.** `spike/5030-positional-key-netphys/` — `positional_key.h` ports
+`domain/spec/Hidama/PositionalKey.lean` (itself from `V-Sekai-fire/contract-spatial-oracle`, MIT) to
+one C encode; `determinism.cpp` (no FDB), `shard_spread.cpp` and `aoi.cpp` (libfdb_c) run against an
+isolated scratch 3-process fork cluster on `127.0.0.1:4710-4712` with small shard knobs (never the
+weftspun cluster on 4700). fork `libfdb_c` 7.3.82, api 730.
+
+**Procedure + observation.**
+- **(a) determinism.** Reproduces all 9 `#guard`s of `PositionalKey.lean` (round-trips,
+  depth-7 prefix-cell containment, within-zone code order, zone dominance); asserts the canonical
+  `posKeyOfCode(3,1)` tuple-codec bytes; a 200 000-body cloud folds to key-digest `4c29da9a51b71446`
+  on two passes (identical) and the same digest at `-O0` and `-O2` (integer-only, opt-invariant).
+- **(b) shard-spread.** A 1000-write burst bucketed over 2^30 codes: positional 251/256 buckets,
+  max-bucket fraction 0.010; a monotonic append log 1/256, fraction 1.000. Live: the burst touches 3
+  storage processes (positional) vs 2 (monotonic); populated range ~100 shards
+  (`get_range_split_points`). The max-bucket fraction is the cluster-size-independent proof.
+- **(c) AOI.** A 40³ lattice; a depth-3 prefix cell (125 neighbours) is served by ONE positional
+  range read at recall 1.000 / precision 1.000; an equal-width hashed-key window returns 125
+  unrelated rows, recall 0.008.
+
+**Result: PASS on all three axes.** The Morton `PositionalKey` keying is sound and deterministic.
+The single-key authority invariant is preserved (positional component added to TF_TAG=10 + body rows
+only, not to holds/owner/clock). `positional_key.h` is the single source of truth the
+`V-Sekai-fire/datasource-foundationdb` wire-up and the Stage-F island→node placement router reuse.
+Evidence under `evidence/`.
