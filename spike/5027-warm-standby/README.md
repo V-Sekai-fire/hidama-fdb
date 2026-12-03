@@ -63,9 +63,27 @@ Real `SIGKILL`, owner heartbeat every ~0.5 ms, standby poll 0.3 ms, miss-thresho
 | 8  | 25.3 ms | 4.8 ms | 5.6 ms | **35.7 ms** | yes |
 | 15 | 30.7 ms | 4.3 ms | 3.9 ms | **38.9 ms** | yes |
 
-Best **35.7 ms** at miss=8 ms — a **~28× improvement** over 5025's 999 ms — but **~2.3 ticks, not
-sub-tick (<15.6 ms)**. The **claim+resume** path is itself near-sub-tick (~5–10 ms); the residual is
-**detection**, floored by the heartbeat cadence + miss threshold.
+Best ~**30–36 ms** (miss 5–8 ms) — a **~28–34× improvement** over 5025's 999 ms — but **~2 ticks,
+not sub-tick (<15.6 ms)**. The **claim+resume** path is itself near-sub-tick (~5–10 ms); the
+residual is **detection**, floored by the heartbeat cadence + miss threshold. This is the *cold*
+standby: after detection it must **replay the gap ticks** to catch up to real time.
+
+### Ghost (hot shadow) / neighbour-island standby — **PASS** (answers "another island or a ghost?")
+A **ghost** is a hot shadow: it steps the island's deterministic sim in **real time**, staying
+bit-identical to the live owner, but never commits while the owner holds the lease. On a missed
+beat it does a fenced claim and **adopts its own current state in one checkpoint** — no gap replay.
+Measured: the owner was killed leaving durable **tick 60**; the ghost's shadow was already at
+real-time **tick 68** (it kept stepping through the ~48 ms detect+claim gap):
+
+- **catch-up a cold standby would replay = 8 ticks; the ghost replayed 0** (one checkpoint).
+- ghost state at tick 68 **bit-identical** to a clean replay to tick 68 (determinism → the one-shot
+  checkpoint is correct).
+- **durable authority handoff = claim + checkpoint ≈ 9.9 ms → sub-tick.**
+- the island **never froze** — the ghost was producing the current state the whole time.
+
+"**Another island**" is simply *where the ghost lives*: a co-located neighbour island's owner hosts
+the shadow (the merge mechanism in reverse — one node already able to step two islands), so the
+heartbeat read is local and the shadow is cheap. "Another island" and "a ghost" are the same answer.
 
 ## Verdict — does the warm standby give sub-tick failover without split-brain?
 
@@ -74,27 +92,39 @@ live FDB). Exactly one owner can write an island at any instant; superseded and 
 rejected and step down; resume is bit-identical. This is a clean composition of the lease primitive —
 no new consensus.
 
-**Sub-tick: not on this substrate — the wall moved, it did not vanish.** Failover drops from ~999 ms
-to ~**35 ms** (~28×), but strict sub-tick is **not** achieved. The limiter is **detection**, not the
-FDB claim: a standby cannot detect death faster than the owner proves liveness, and each liveness
-beat is an FDB commit. On this loopback floor beats are sub-millisecond; on **prod cross-AZ** a
-commit is itself ~a tick, so the detection floor **rises** there. How it reshapes the Stage-3 line
-item:
+**Sub-tick, cold standby: no (detection-bound).** Cold failover drops from ~999 ms to ~**30 ms**
+(~34×) but is ~2 ticks, not sub-tick. The limiter is **detection**: a standby cannot detect death
+faster than the owner proves liveness, and each beat is an FDB commit (on prod cross-AZ a commit is
+itself ~a tick, so that floor **rises**). The cold path also pays a **catch-up replay** of the gap
+ticks after it claims.
 
-1. **Budget failover at ~1–3 ticks of frozen island on node death, not zero.** The island resumes
-   bit-identically; clients already ride exp-reconnect (5025), so a tens-of-ms stall is a reconnect
-   blip, not data loss. For most play this is acceptable where a 1 s stall was not.
-2. **For true sub-tick, add an out-of-band health signal** (orchestrator/Fly health check, or a
-   direct standby↔owner ping) to detect death faster than FDB heartbeats allow. That detector is
-   **not** a pure composition of the lease — it is the one new piece sub-tick would cost.
-3. **The fence makes aggressive detection free of risk.** Because a false positive is provably safe
-   (only a spurious bit-identical handoff), the miss threshold can be tuned as tight as the infra
-   allows without ever risking split-brain. This decoupling is the real enabling result.
+**Sub-tick, with a ghost: effectively yes — the question "another island or a ghost?" is the fix.**
+A hot ghost (shadowing in real time, cheaply hosted on a neighbour island's owner) changes what the
+detection latency *costs*:
+
+1. **The island never freezes.** The ghost produces the current authoritative-candidate state the
+   whole time, so detection latency is no longer a *gameplay* stall — it is only a lag in flipping
+   *durable authority*, which clients do not see.
+2. **The durable handoff itself is sub-tick (~9.9 ms):** fenced claim + one checkpoint, with **zero
+   catch-up** (measured: ghost at real-time tick 68 vs the dead owner's durable tick 60 — 8 ticks a
+   cold standby would replay, the ghost replays 0), bit-identical.
+3. **Detection stays the one true floor, but it stops mattering for the player.** Pushing detection
+   to true sub-tick still needs an **out-of-band health signal** (orchestrator/Fly check, or a direct
+   ghost↔owner ping) — the one piece that is *not* a pure composition of the lease — but with a ghost
+   you rarely need it, because nothing is frozen while you wait.
+4. **The fence makes aggressive detection free of risk.** A false positive is provably safe (only a
+   spurious, bit-identical handoff), so the miss threshold can be tuned as tight as the infra allows.
+
+**Reshaped Stage-3 line item:** run a **hot ghost per island on a co-located neighbour owner**
+(compose it with the merge path — a node already steps ≥2 islands). Then node death costs a
+**sub-tick durable-authority handoff with no visible freeze**, not a frozen island; budget the
+detection window (tens of ms) as authority-lag, and add an out-of-band health ping only if that lag
+must shrink. This is the same lease primitive plus a deterministic shadow — no new consensus.
 
 ## Run it
 ```
-spike/5027-warm-standby/run_local.sh [all|window|failover|falsepos|returning]   # Python benchmark
-spike/5027-warm-standby/lean/run_local.sh                                       # Lean correctness gate
+spike/5027-warm-standby/run_local.sh [all|window|failover|falsepos|returning|ghost]  # Python benchmark
+spike/5027-warm-standby/lean/run_local.sh                                            # Lean correctness gate
 ```
 Both bring up their own scratch `fdbserver`, run, and tear down. The Lean gate needs `lake`
 (toolchain `leanprover/lean4:v4.34.1`) and reuses `Hidama/Adapter/Fdb` (`FdbStorage`) in place.

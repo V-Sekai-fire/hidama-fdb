@@ -86,6 +86,23 @@ def commit_tick_fenced(db, i, me, my_epoch, prev_tick, blob, ttl_ms):
         return (True, "", cur[1])
     return _t(db)
 
+def adopt_checkpoint(db, i, me, my_epoch, tick, blob, ttl_ms):
+    # A ghost (hot shadow) that already holds the current real-time state jumps the durable tick
+    # straight to `tick` in ONE fenced txn - no per-tick CAS replay of the gap. Safe because the
+    # epoch fence makes us the sole writer; the deterministic sim guarantees `blob` at `tick` is
+    # exactly what the chain of per-tick commits would have produced.
+    @fdb.transactional
+    def _t(tr):
+        cur = _unpack(tr[lkey(i)].wait(), 2)
+        if cur is None or cur[0] != me or cur[1] != my_epoch:
+            return (False, "fenced")
+        now = _now_ms()
+        tr[skey(i)] = struct.pack(">Q", tick) + blob
+        tr[hkey(i)] = _pack(me, my_epoch, tick, now)
+        tr[lkey(i)] = _pack(me, my_epoch, now + ttl_ms)
+        return (True, "")
+    return _t(db)
+
 def beat(db, i, me, my_epoch, ttl_ms):
     # Lightweight liveness beat, decoupled from a sim step. Fenced like a commit.
     @fdb.transactional

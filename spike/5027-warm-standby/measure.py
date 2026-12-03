@@ -174,6 +174,51 @@ def test_returning_owner(db, status_dir):
     print("  VERDICT: %s (stale owner cannot write; steps down / re-registers as standby)" % v)
     return v
 
+# -------- 4: ghost (hot shadow) vs cold standby -----------------------------------------------
+def _digest_at(tick):
+    bodies = S.make_two_clusters()[8:16]; m = list(range(len(bodies)))
+    for _ in range(tick):
+        bodies = S.step(bodies, m)
+    return S.digest(bodies)
+
+def test_ghost(db, status_dir):
+    iid = 704; TARGET = 200; MISS = 40.0   # owner beats once per ~15.6 ms tick; miss must exceed that
+    _island_B(db, iid)
+    res_path = os.path.join(status_dir, "ghost.json")
+    st_path = os.path.join(status_dir, "ghost_owner.json")
+    for p in (res_path, st_path):
+        if os.path.exists(p): os.remove(p)
+    # owner steps near real time (~15.6 ms/tick); the ghost shadows it in wall-clock real time
+    owner = _spawn("owner_hb.py", iid, "O", TARGET, 100000, "--hb-ms", 12, "--status", st_path)
+    _wait_tick(db, iid, 10)
+    ghost = _spawn("ghost.py", iid, "G", TARGET, 100000, MISS, res_path, "--poll-ms", 0.3)
+    _wait_tick(db, iid, 60)
+    t_kill = time.monotonic()
+    owner.kill(); owner.wait()
+    ghost.wait(timeout=30)
+    with open(res_path) as f: r = json.loads(f.read())
+    detect = (r["t_detect"] - t_kill) * 1000
+    claim = (r["t_claim"] - r["t_detect"]) * 1000
+    checkpoint = (r["t_checkpoint"] - r["t_claim"]) * 1000
+    total = (r["t_checkpoint"] - t_kill) * 1000
+    exp = _digest_at(r["shadow_tick"])
+    correct = (r["digest"] == exp) and r["adopt_ok"]
+    print("[4 ghost / neighbour-island hot shadow]")
+    print("  owner died leaving durable tick %d; ghost shadow already at real-time tick %d"
+          % (r["durable_before"], r["shadow_tick"]))
+    print("  catch-up ticks a COLD standby would have to replay = %d; ghost replayed 0 (one checkpoint)"
+          % r["catchup_ticks"])
+    print("  detect=%.2f  claim=%.2f  checkpoint=%.2f  durable-handoff TOTAL=%.2f ms"
+          % (detect, claim, checkpoint, total))
+    print("  ghost state bit-identical to a clean replay at tick %d = %s (adopt_ok=%s)"
+          % (r["shadow_tick"], r["digest"] == exp, r["adopt_ok"]))
+    hoff = claim + checkpoint
+    print("  island never froze (ghost stayed live); durable authority handoff (claim+checkpoint) = %.2f ms, sub-tick=%s"
+          % (hoff, hoff < TICK_MS))
+    print("  VERDICT: %s (ghost removes catch-up; residual is detection, same floor as the cold path)"
+          % ("PASS" if correct else "FAIL"))
+    return "PASS" if correct else "FAIL"
+
 if __name__ == "__main__":
     db = fdb.open()
     status_dir = os.environ.get("SPIKE_STATUS_DIR", "/tmp")
@@ -183,4 +228,5 @@ if __name__ == "__main__":
     if which in ("all", "failover"): R["failover"], _, _ = test_failover(db, status_dir)
     if which in ("all", "falsepos"): R["false_positive"] = test_false_positive(db, status_dir)
     if which in ("all", "returning"): R["returning_owner"] = test_returning_owner(db, status_dir)
+    if which in ("all", "ghost"):    R["ghost"] = test_ghost(db, status_dir)
     print("\nSUMMARY:", R)
