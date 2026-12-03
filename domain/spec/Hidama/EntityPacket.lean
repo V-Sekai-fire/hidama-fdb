@@ -13,6 +13,18 @@ as three Int16 wire codes, so that part is deliberately omitted here.
 class and its packet is dropped. The `command` class (128) reuses the pos/vel/
 accel/rot bytes as a 78-byte data run; `sub_index` then splits into
 `(used << 16) | type`.
+
+## Canonical spatial frame
+
+Every spatial field is in ONE canonical frame: **Y-up, right-handed, -Z forward,
+metres** (the Godot convention). `pos` is absolute micrometres in this frame, so
+height is `pos.y`; `vel` and `accel` share these axes; `rot` is the orientation
+in this frame. This is the single source of truth — the authority and the store
+never convert (zero conversion on the deterministic path); the sim guest emits
+Godot-native, so a Godot renderer is native. A renderer in a left-handed
+convention (e.g. Babylon, +Z forward) converts only at its own mesh boundary with
+a handedness flip (negate Z): position `(x,y,z) → (x,y,-z)` and quaternion
+`(x,y,z,w) → (-x,-y,z,w)`; both are involutions (same map each direction).
 -/
 
 namespace Hidama.EntityPacket

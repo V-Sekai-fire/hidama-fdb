@@ -130,6 +130,25 @@
   const UM = 1000000; // micrometres per metre (the EntityPacket position unit)
   const REPLY_TIMEOUT_MS = 1500; // a grab with no authority reply this long is a connection failure
 
+  // ── Frame change of basis (the ONLY place the client leaves the canonical wire frame) ─────────────
+  // Canonical wire/sim frame (domain/spec/Hidama/EntityPacket.lean): Godot — Y-up, right-handed, -Z
+  // forward, metres. Babylon renders Y-up but LEFT-handed (+Z forward). The two share Y-up and differ
+  // only in handedness, so the change of basis is one reflection:
+  //     M = diag(1, 1, -1)            det M = -1  (right↔left handed; Y-up preserved);  M⁻¹ = M
+  // A position changes basis by M·v. A ROTATION changes basis by conjugation R' = M·R·M⁻¹; for a
+  // reflection (det -1) that maps a unit quaternion (v, w) to (-M·v, w) — the axis maps by M and the
+  // turn sense flips, which is the mirror a handedness change makes (verified == FromRotationMatrix(M·R·M)
+  // over 5000 random quaternions). M is its own inverse, so wireToBabylon and babylonToWire are the same
+  // change of basis each way. Convert ONLY here; the predictor/reconcile math stays in the canonical frame.
+  const M = BABYLON.Matrix.FromValues(1, 0, 0, 0,  0, 1, 0, 0,  0, 0, -1, 0,  0, 0, 0, 1);
+  const basisVec = (x, y, z) => BABYLON.Vector3.TransformCoordinates(new BABYLON.Vector3(x, y, z), M); // M·v
+  const basisQuat = (q) => { // R' = M·R·M⁻¹  ==  (-M·v, w) for the reflection M
+    const mv = BABYLON.Vector3.TransformNormal(new BABYLON.Vector3(q.x, q.y, q.z), M);
+    return new BABYLON.Quaternion(-mv.x, -mv.y, -mv.z, q.w);
+  };
+  const wireToBabylon = (posM, quat) => ({ pos: basisVec(posM[0], posM[1], posM[2]), quat: basisQuat(quat) });
+  const babylonToWire = (vec, quat) => { const p = basisVec(vec.x, vec.y, vec.z); return { posAxes: [p.x, p.y, p.z], quat: basisQuat(quat) }; };
+
   const css = getComputedStyle(document.documentElement);
   const tok = (n, d) => (css.getPropertyValue(n).trim() || d);
   const hex6 = (s) => (/^#[0-9a-f]{6}$/i.test(s) ? s : null);
@@ -313,9 +332,12 @@
     for (const gid of mine.keys()) {
       const box = cubes[CONFIG.cubeOfGid(gid)]; if (!box) continue;
       const v = box.metadata.vel || BABYLON.Vector3.Zero();
-      const posUm = [box.position.x, box.position.y, box.position.z].map((c) => BigInt(Math.round(c * UM)));
-      client.sendState(gid, PLAYER, posUm, [velCode(v.x), velCode(v.y), velCode(v.z)],
-        quatToCodes(box.rotationQuaternion ?? BABYLON.Quaternion.Identity()));
+      // Babylon mesh pose/vel -> canonical wire frame before encoding.
+      const wire = babylonToWire(box.position, box.rotationQuaternion ?? BABYLON.Quaternion.Identity());
+      const wireVel = babylonToWire(v, BABYLON.Quaternion.Identity()).posAxes;
+      const posUm = wire.posAxes.map((c) => BigInt(Math.round(c * UM)));
+      client.sendState(gid, PLAYER, posUm, [velCode(wireVel[0]), velCode(wireVel[1]), velCode(wireVel[2])],
+        quatToCodes(wire.quat));
     }
   }
 
@@ -330,8 +352,8 @@
       const t = feed.tracks.get(gid); if (!t || !t.seen) continue;
       const lag = Math.min(20, Math.max(0, Math.round((performance.now() - (sampleMs.get(gid) ?? 0)) / (DT * 1000))));
       const { posM, quat, atRest } = t.predict(lag);
-      const target = new BABYLON.Vector3(posM[0], posM[1], posM[2]);
-      const targetQ = new BABYLON.Quaternion(quat.x, quat.y, quat.z, quat.w);
+      const b = wireToBabylon(posM, quat); // canonical wire pose -> Babylon render frame
+      const target = b.pos, targetQ = b.quat;
       if (!box.isVisible) { // first authoritative frame: reveal at the exact pose, no smear
         box.isVisible = true; box.position.copyFrom(target); box.rotationQuaternion = targetQ;
       } else if (atRest || BABYLON.Vector3.DistanceSquared(box.position, target) > SNAP_DIST2) {
