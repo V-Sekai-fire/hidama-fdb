@@ -13,6 +13,7 @@ Witness-DAG nodes, each with gold, invariant, planted-false controls and seeded 
   controls must split the brain; Plausible shrinks each counterexample, the executable replays it,
   checks it is 1-minimal, and the breadth-first search gives the shortest split in a small scope
   that it also searches exhaustively, and finds clean, under the correct rules.
+* `pinned-counterexamples` — both shrunk counterexamples, pinned as regression schedules.
 
 The release-reset counterexample is printed as a block for the fork's `lease_differential.cpp`.
 -/
@@ -263,6 +264,58 @@ where
     | .commit .. => "o == netphys::LEASE_COMMITTED"
     | _ => "w"
 
+/-! ## pinned-counterexamples -/
+
+/-- The shrunk counterexamples of the two controls at seed 0x5EED, pinned as regression schedules. -/
+def pinnedFenceless : String :=
+  "[tick(B) crash(A) tick(A) deliver(0) tick(A) deliver(0) recover(A) tick(A) deliver(0) tick(B) deliver(0) deliver(0) tick(A) tick(A) deliver(1)]"
+def pinnedResetting : String :=
+  "[tick(B) deliver(0) deliver(0) tick(B) deliver(0) deliver(0) release(B) deliver(0) tick(A) deliver(0) deliver(0) deliver(0) tick(A) unknown(0,applied)]"
+
+def pinnedSchedules : List (String × SimConfig × String) :=
+  [("fence removed", fencelessConfig, pinnedFenceless), ("release resets the epoch", resettingConfig, pinnedResetting)]
+
+def parsePinned (text : String) : IO Sched :=
+  match Sched.parse text with
+  | some s => pure s
+  | none => throw <| IO.userError s!"a pinned schedule does not parse: {text}"
+
+/-- Seeded neighbours of a schedule: one step deleted, or one seeded step inserted. -/
+def neighbours (steps : List Step) (seed : UInt64) : List (List Step) :=
+  (lcgDraws 64 seed).flatMap fun draw =>
+    let position := draw % (steps.length + 1)
+    let inserted := pickStep (draw / 64 % stepWeightTotal) (draw / 16 % 4) stepKinds
+    [steps.eraseIdx position, steps.take position ++ [inserted] ++ steps.drop position]
+
+def pinnedNode : SysNode :=
+  { name := "pinned-counterexamples", deps := ["at-most-one-writer"],
+    gold := { label := "gold: under the correct rules each pinned history folds to the store", run := do
+      let epochs ← pinnedSchedules.mapM fun (name, _, text) => do
+        let s ← parsePinned text
+        let run := correctConfig.run s.steps
+        require (correctConfig.historyGold run) s!"the {name} pin's history does not fold to the store"
+        pure s!"{name}: tick epochs {run.log.map (·.epoch)}"
+      pure (", ".intercalate epochs) },
+    invariant := { label := "invariant: each pinned schedule is safe under the correct rules", run := do
+      for (name, _, text) in pinnedSchedules do
+        let s ← parsePinned text
+        require (safeUnder correctConfig s) s!"the {name} pin is unsafe under the correct rules"
+      pure s!"{pinnedSchedules.length} pins safe" },
+    controls := pinnedSchedules.map fun (name, cfg, text) =>
+      { label := s!"control: the {name} pin splits the brain", run := do
+          let s ← parsePinned text
+          validateSplit cfg s text
+          let writers := ((cfg.run s.steps).log.map fun e => (e.writer, e.epoch))
+          pure s!"split, 1-minimal, (writer, epoch) log {writers}" },
+    fuzz := { label := "fuzz: seeded neighbours of each pin stay safe under the correct rules", run := do
+      let counts ← pinnedSchedules.mapM fun (name, _, text) => do
+        let s ← parsePinned text
+        let near := neighbours s.steps plausibleSeed.toUInt64
+        let unsafeNear := countWhere near fun steps => !(correctConfig.run steps).safe
+        require (unsafeNear == 0) s!"{unsafeNear} neighbours of the {name} pin are unsafe under the correct rules"
+        pure near.length
+      pure s!"{counts.foldl (· + ·) 0} neighbours, all safe" } }
+
 end Hidama.System
 
 open Hidama.System in
@@ -270,7 +323,7 @@ def main : IO Unit := do
   IO.println s!"system witnesses (Plausible seed {plausibleSeed})"
   let fencelessVerdict ← checkSeeded scheduleInstances scheduleSize (safeUnder fencelessConfig)
   let resettingVerdict ← checkSeeded scheduleInstances scheduleSize (safeUnder resettingConfig)
-  let green ← runDag [guardedCommitNode, leaseGoldNode, atMostOneWriterNode fencelessVerdict resettingVerdict]
+  let green ← runDag [guardedCommitNode, leaseGoldNode, atMostOneWriterNode fencelessVerdict resettingVerdict, pinnedNode]
   match resettingVerdict with
   | .counterexample shown _ =>
     match Sched.parse shown with
