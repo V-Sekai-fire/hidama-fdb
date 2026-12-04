@@ -20,29 +20,35 @@ history, with no adapter plumbing. The gate shows it runs; the proof shows it al
 
 ## The one primitive
 A lease `("island_lease", island) → (owner, epoch, expiry)` in FDB. `claim` / `renew` /
-`transfer` / `commit` are single **serializable** FDB transactions (FDB's commit *is* the
-agreement — no Paxos/Raft of our own). The committed txns therefore form one total order; each
+`transfer` / `commit` / `release` are single **serializable** FDB transactions (FDB's commit *is*
+the agreement — no Paxos/Raft of our own). The committed txns therefore form one total order; each
 reads the lease as of its own serialization point. We model that order as a `List Op` folded by
 `apply`, and the per-txn fence check as the guard inside `apply`. Serializability is thus not an
 axiom we add — it is the single-threaded fold itself.
 
 ## Islanding
-Island membership is abstracted over **MuJoCo's constraint islands** (the `mjData` island fields
-behind the `mjENBL_ISLAND` enable-bit, read directly by the resident guest `mjc_world_guest.c`) —
-the production source; there is no separate island-builder, and the Python's union-find is only a
-stand-in. An island is a set of bodies; the merge is the union of two such sets.
+Island membership comes from the resident guest `mjc_world_guest.c`: its `sleepIslandPass` runs a
+deterministic union-find over AABB overlap (ascending body index; the representative is the
+minimum body index of the component) and publishes the representative in `CubePose.flags >> 8`,
+which the host reads to group cubes. There is no separate island-builder. An island is a set of
+bodies; the merge is the union of two such sets.
 
 ## The epoch-fence (split-brain guard, spike 5027)
 The owner carries a monotonic **epoch**. A standby that decides the owner is dead issues a `claim`
-that **bumps the epoch in one conditional txn**; every owner write (`commit`, `renew`) checks
-`owner == me ∧ epoch == myEpoch` in the *same* serializable txn. A superseded owner's writes are
-therefore CAS-rejected. `expiry` governs failover *latency* (TTL-dominated — the Python finding),
-never correctness; the fence is the `epoch`, not the `expiry`.
+that **bumps the epoch in one conditional txn**; every owner write (`commit`, `renew`, `transfer`,
+`release`) checks `owner == me ∧ epoch == myEpoch` in the *same* serializable txn. A superseded
+owner's writes are therefore CAS-rejected. A claim is refused while another owner's lease is live
+(`now < expiry`, the fork's `leaseClaim` policy), so `expiry` governs failover *latency*
+(TTL-dominated — the Python finding), never correctness; the fence is the `epoch`, not the `expiry`.
+A release hands the island to nobody (owner 0) and bumps the epoch like a transfer, so the epoch
+never restarts and the next claim bumps from the released epoch.
 
 ## Theorems (all proved, no `sorry`)
 1. `at_most_one_writer` — split-brain freedom: no two owners commit at the same epoch, including
    under (a) a false-positive claim against an alive-but-slow owner (`slow_owner_fenced`) and
    (b) a returning SIGKILLed owner (`returning_owner_fenced`). The correctness crux.
+   `claim_writes_iff` states the claim policy; `claim_after_release` states that a claim after a
+   release bumps past the released epoch.
 2. `merge_step_det` / `step_deterministic` — the merged step is a function of the merged state;
    `merge_bit_identical` is that bit-identity as a concrete Lean equality.
 3. `failover_resume` — resuming from durable state yields the same trajectory as the un-killed
@@ -69,27 +75,33 @@ structure Record where
   tick  : Nat
   deriving Repr, DecidableEq
 
-/-- The four control-plane transactions. Each is one serializable FDB txn.
-    * `claim` — a standby takeover: it **bumps the epoch unconditionally** (the watcher has already
-      decided the owner is dead). Modelling it unconditionally is what makes the split-brain proof
-      cover the adversarial case: a *false-positive* claim against a still-alive owner.
+/-- The five control-plane transactions. Each is one serializable FDB txn.
+    * `claim` — a standby takeover, refused while another owner's lease is live
+      (`owner ≠ me ∧ now < expiry`, the fork's `leaseClaim` policy); otherwise it **bumps the
+      epoch**. An owner that is alive but slow misses its renewal, so the split-brain proof still
+      covers the adversarial case: a *false-positive* claim against a still-alive owner.
     * `renew` — the owner extends its `expiry`; epoch unchanged; fenced.
     * `transfer` — the merge handoff `frm → to` (one node takes both islands); it also bumps the
       epoch, so `frm` is fenced out.
-    * `commit` — the gated per-tick write: hold the lease (owner + epoch) AND CAS the tick. -/
+    * `commit` — the gated per-tick write: hold the lease (owner + epoch) AND CAS the tick.
+    * `release` — the owner hands the island to nobody (owner 0, expiry 0); fenced; it bumps the
+      epoch like a transfer, so the epoch stays monotone across a release. -/
 inductive Op where
   | claim    (me : Nat) (now ttl : Nat)
   | renew    (me epoch now ttl : Nat)
   | transfer (frm to epoch now ttl : Nat)
   | commit   (me epoch prevTick now ttl : Nat)
+  | release  (me epoch : Nat)
   deriving Repr, DecidableEq
 
 /-- The serialized effect of one txn on the durable record. The `Bool` is whether the txn *wrote*
     (a writer); a fenced/stale txn leaves the record untouched and returns `false`. -/
 def apply (r : Record) : Op → Record × Bool
   | .claim me now ttl =>
-      ({ lease := { r.lease with owner := me, epoch := r.lease.epoch + 1, expiry := now + ttl },
-         tick := r.tick }, true)
+      if r.lease.owner ≠ me ∧ now < r.lease.expiry then (r, false)
+      else
+        ({ lease := { r.lease with owner := me, epoch := r.lease.epoch + 1, expiry := now + ttl },
+           tick := r.tick }, true)
   | .renew me e now ttl =>
       if r.lease.owner = me ∧ r.lease.epoch = e then
         ({ r with lease := { r.lease with expiry := now + ttl } }, true)
@@ -101,6 +113,10 @@ def apply (r : Record) : Op → Record × Bool
   | .commit me e prevTick now ttl =>
       if r.lease.owner = me ∧ r.lease.epoch = e ∧ r.tick = prevTick then
         ({ lease := { r.lease with expiry := now + ttl }, tick := r.tick + 1 }, true)
+      else (r, false)
+  | .release me e =>
+      if r.lease.owner = me ∧ r.lease.epoch = e then
+        ({ r with lease := { r.lease with owner := 0, epoch := r.lease.epoch + 1, expiry := 0 } }, true)
       else (r, false)
 
 /-- The record after a txn. -/
@@ -122,10 +138,11 @@ def run (r : Record) (ops : List Op) : Record := ops.foldl applyOp r
 theorem epoch_mono_step (r : Record) (op : Op) :
     r.lease.epoch ≤ (applyOp r op).lease.epoch := by
   cases op <;> simp only [applyOp, apply]
-  · omega                                 -- claim: epoch + 1
+  · split <;> simp_all                    -- claim: refused (unchanged) or epoch + 1
   · split <;> simp_all                    -- renew: epoch unchanged
   · split <;> simp_all                    -- transfer: epoch + 1 (success) or unchanged
   · split <;> simp_all                    -- commit: epoch unchanged
+  · split <;> simp_all                    -- release: epoch + 1 (success) or unchanged
 
 /-- A serialized sequence never lowers the epoch. -/
 theorem epoch_mono (r : Record) (ops : List Op) :
@@ -136,16 +153,17 @@ theorem epoch_mono (r : Record) (ops : List Op) :
     rw [run_cons]
     exact Nat.le_trans (epoch_mono_step r op) (ih (applyOp r op))
 
-/-- If one txn leaves the epoch fixed, it leaves the owner fixed too. A `claim`/`transfer` would
-    strictly raise the epoch, so an unchanged epoch means no ownership change happened. -/
+/-- If one txn leaves the epoch fixed, it leaves the owner fixed too. A `claim`/`transfer`/`release`
+    would strictly raise the epoch, so an unchanged epoch means no ownership change happened. -/
 theorem step_epoch_fixes_owner (r : Record) (op : Op)
     (h : (applyOp r op).lease.epoch = r.lease.epoch) :
     (applyOp r op).lease.owner = r.lease.owner := by
   cases op <;> simp only [applyOp, apply] at h ⊢
-  · omega                        -- claim: h says epoch+1 = epoch, contradiction
+  · split <;> simp_all <;> omega -- claim: a refusal keeps the owner; an admit bumps (contra h)
   · split <;> simp_all           -- renew: owner unchanged
   · split <;> simp_all <;> omega -- transfer: success bumps epoch (contra h); failure keeps owner
   · split <;> simp_all           -- commit: owner unchanged
+  · split <;> simp_all <;> omega -- release: success bumps epoch (contra h); failure keeps owner
 
 /-- If a whole sequence leaves the epoch fixed, it leaves the owner fixed too. -/
 theorem run_epoch_fixes_owner (r : Record) (ops : List Op)
@@ -221,14 +239,37 @@ theorem at_most_one_writer
   rw [hc2.1, ho1] at howner
   exact howner.symm
 
-/-- **(a) false-positive claim against an alive-but-slow owner.** A standby `s` claims (bumping the
-    epoch) while owner `o` is merely slow. When `o`'s commit — still naming the old epoch — is
-    serialized after the claim, it is fenced: it writes nothing. -/
-theorem slow_owner_fenced (r : Record) (o s p now ttl now2 ttl2 : Nat) :
+/-- **The claim policy.** A claim writes iff no other owner holds a live lease. -/
+theorem claim_writes_iff (r : Record) (me now ttl : Nat) :
+    writes r (.claim me now ttl) = true ↔ ¬ (r.lease.owner ≠ me ∧ now < r.lease.expiry) := by
+  simp only [writes, apply]
+  split <;> simp_all
+
+/-- **A release never restarts the epoch.** After a successful release any claim is admitted, and
+    it lands two epochs above the released owner's, past every epoch that owner wrote under. -/
+theorem claim_after_release (r : Record) (me e s now ttl : Nat)
+    (h : writes r (.release me e) = true) :
+    writes (applyOp r (.release me e)) (.claim s now ttl) = true ∧
+    (applyOp (applyOp r (.release me e)) (.claim s now ttl)).lease.epoch = r.lease.epoch + 2 := by
+  simp only [writes, apply] at h
+  simp only [writes, applyOp, apply]
+  split at h <;> simp_all
+
+/-- **(a) false-positive claim against an alive-but-slow owner.** Owner `o` is merely slow and
+    missed its renewal, so its lease has expired; a standby `s` claims (bumping the epoch). When
+    `o`'s commit — still naming the old epoch — is serialized after the claim, it is fenced: it
+    writes nothing. -/
+theorem slow_owner_fenced (r : Record) (o s p now ttl now2 ttl2 : Nat)
+    (hadmit : r.lease.owner = s ∨ r.lease.expiry ≤ now) :
     writes (applyOp r (.claim s now ttl)) (.commit o r.lease.epoch p now2 ttl2) = false := by
   apply stale_epoch_rejected
   simp only [applyOp, apply]
-  omega
+  split
+  · rename_i hlive
+    rcases hadmit with howner | hexpired
+    · exact absurd howner hlive.1
+    · exact absurd hlive.2 (Nat.not_lt.mpr hexpired)
+  · simp
 
 /-- **(b) a returning SIGKILLed owner.** After the owner was killed, any sequence that raised the
     epoch above the owner's last-held `oEpoch` fences the owner's late commit when it returns. -/
@@ -242,9 +283,12 @@ theorem returning_owner_fenced (r : Record) (ops : List Op) (o oEpoch p now ttl 
 
 private def r0 : Record := { lease := { island := 0, owner := 7, epoch := 1, expiry := 1000 }, tick := 0 }
 
--- claim bumps the epoch and installs the new owner
-#guard (applyOp r0 (.claim 9 500 1000)).lease.epoch == 2
-#guard (applyOp r0 (.claim 9 500 1000)).lease.owner == 9
+-- a claim against a live owner is refused; the owner's own re-claim is admitted
+#guard writes r0 (.claim 9 500 1000) == false
+#guard writes r0 (.claim 7 500 1000) == true
+-- once the lease has expired, a claim bumps the epoch and installs the new owner
+#guard (applyOp r0 (.claim 9 1000 1000)).lease.epoch == 2
+#guard (applyOp r0 (.claim 9 1000 1000)).lease.owner == 9
 -- renew by a non-owner is rejected; by the owner it is accepted
 #guard writes r0 (.renew 8 1 0 1000) == false
 #guard writes r0 (.renew 7 1 0 1000) == true
@@ -254,11 +298,16 @@ private def r0 : Record := { lease := { island := 0, owner := 7, epoch := 1, exp
 -- transfer hands the island to a new owner and fences the old one out (epoch bumped)
 #guard (applyOp r0 (.transfer 7 9 1 0 1000)).lease.owner == 9
 #guard (applyOp r0 (.transfer 7 9 1 0 1000)).lease.epoch == 2
--- split-brain scenario end to end: owner 7 commits, standby 9 claims (false positive), owner 7's
--- stale-epoch commit is rejected, new owner 9 commits at the new epoch.
+-- release is fenced, hands the island to nobody, and the next claim bumps past the released epoch
+#guard writes r0 (.release 8 1) == false
+#guard (applyOp r0 (.release 7 1)).lease.owner == 0
+#guard (applyOp (applyOp r0 (.release 7 1)) (.claim 9 0 1000)).lease.epoch == 3
+-- split-brain scenario end to end: owner 7 commits, standby 9 claims after 7's lease expired
+-- (false positive: 7 is slow, not dead), owner 7's stale-epoch commit is rejected, new owner 9
+-- commits at the new epoch.
 #guard
   let s1 := applyOp r0 (.commit 7 1 0 0 1000)          -- 7 commits tick 0→1 at epoch 1
-  let s2 := applyOp s1 (.claim 9 0 1000)               -- 9 claims → epoch 2
+  let s2 := applyOp s1 (.claim 9 1000 1000)            -- 9 claims → epoch 2
   (writes s2 (.commit 7 1 1 0 1000) == false) &&       -- 7 is fenced (still thinks epoch 1)
   (writes s2 (.commit 9 2 1 0 1000) == true)           -- 9 commits at epoch 2
 
@@ -266,7 +315,8 @@ private def r0 : Record := { lease := { island := 0, owner := 7, epoch := 1, exp
 
 Fixed-point integers (no `Float`), so "bit-identical" is exact Lean equality. Each body is
 `(pos, vel)`; a world is an id-keyed list of bodies; island membership is a set of ids (the
-`mjENBL_ISLAND` partition). The merge of two islands is the union; the owner of the merged island
+guest's union-find over AABB overlap, `sleepIslandPass`, the minimum body index in
+`CubePose.flags >> 8`). The merge of two islands is the union; the owner of the merged island
 steps the union in a canonical (id-sorted) order — exactly why replay and merge are deterministic.
 -/
 
@@ -394,8 +444,8 @@ private def worldB : KWorld := [(2, (0, 0)), (3, (0, 0))]
   let target := 10
   let k := 6
   -- lease side: O claims, S later claims (epoch bump), O's stale-epoch commit is fenced
-  let lo := applyOp r0 (.claim 1 0 1000)            -- O = owner 1, epoch 2
-  let ls := applyOp lo (.claim 2 0 1000)            -- S = owner 2, epoch 3
+  let lo := applyOp r0 (.claim 1 1000 1000)         -- O = owner 1, epoch 2
+  let ls := applyOp lo (.claim 2 2000 1000)         -- S = owner 2, epoch 3 (O's lease expired)
   let oFenced := writes ls (.commit 1 2 0 0 1000) == false   -- returning O fenced
   -- sim side: durable state at kill = stepN k w0; survivor resumes to target
   let resumed := stepN (target - k) (stepN k w0)
