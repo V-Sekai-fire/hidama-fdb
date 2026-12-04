@@ -20,6 +20,10 @@ jobs:
         run: nix develop --command bash -lc 'cd domain/spec && lake exe etnf-golden ../../spike/5013-entity-etnf/fixtures/packet_golden_full.csv'
       - name: Check the store format against FDB tuple-layer vectors
         run: nix develop --command bash -lc 'cd domain/spec && lake exe store-vectors'
+      # The C++ codec reads the committed corpus, so it must be exactly what the spec generates.
+      - name: Check the committed codec corpus is what the spec generates
+        if: ${{ !cancelled() }}
+        run: nix develop --command bash -lc 'cd domain/spec && lake exe store-corpus .lake/store-tuple-v1.txt && diff -u corpus/store-tuple-v1.txt .lake/store-tuple-v1.txt'
 
   # The witness-DAG executables (four-check gates for FlowRV, SMP, RVWMO, RelEngine and the system
   # slice). Each runs as its own step so a red gate names itself; the system witnesses build in a
