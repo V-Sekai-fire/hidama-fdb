@@ -2,7 +2,7 @@ import Hidama.FlowRV
 /-!
 # hidama — runnable FlowRV frontier witness DAG
 
-Drives the FlowRV witness DAG through the real `plausible`-backed `resolve` ladder: the RV64I core
+Runs the FlowRV witness DAG through `Node.run` (the deterministic ladder plus the candidate check): the RV64I core
 (guest runs + ECALL ABI), the frontier layers M / A / Zicsr and the structure-only groups C / F-D /
 V, each a three-check (gold + invariant + control) node, plus the frontier-coverage node. The
 deterministic `#guard`s in `Hidama.FlowRV` prove the same outcomes at build time.

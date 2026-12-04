@@ -2,11 +2,11 @@ import Hidama.FlowRVRvwmo
 /-!
 # hidama — runnable FlowRV weak-memory (RVWMO) litmus witnesses
 
-Drives the RVWMO four-check litmus witnesses through the real `plausible`-backed `resolve` ladder:
+Runs the RVWMO four-check litmus witnesses through `Node.run` (the deterministic ladder plus the candidate check):
 MP and SB (where FENCE earns its keep — the weak outcome is reachable without the fence, forbidden
 with it), WRC and LB (forbidden regardless, by multi-copy atomicity / no load→store speculation),
 atomicity, and determinism. The `#guard`s in `Hidama.FlowRVRvwmo` prove the same outcomes at build
-time by exhaustive search over the schedule space; this executable exercises the deepening ladder.
+time by exhaustive search over the schedule space; this executable also checks each candidate.
 -/
 open Hidama.WitnessDag PlausibleWitnessDag Hidama.FlowRVRvwmo
 

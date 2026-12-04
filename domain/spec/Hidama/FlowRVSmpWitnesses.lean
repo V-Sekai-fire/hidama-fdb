@@ -2,11 +2,11 @@ import Hidama.FlowRVSmp
 /-!
 # hidama — runnable FlowRV multi-hart (SMP) witness DAG
 
-Drives the parametric N-hart FlowRV witnesses through the real `plausible`-backed `resolve` ladder:
+Runs the parametric N-hart FlowRV witnesses through `Node.run` (the deterministic ladder plus the candidate check):
 the laddered cross-hart counters (`AMOADD`, `LR`/`SC`, the racy + broken-`SC` controls, whose retry
 needs the deeper budget), and the four-check gold/invariant/control nodes (atomics, FENCE handshake,
 `mhartid`, parametric-in-N, N=1 continuity, determinism). The `#guard`s in `Hidama.FlowRVSmp` prove
-the same outcomes at build time; this executable exercises the deepening ladder for real.
+the same outcomes at build time; this executable also checks each candidate.
 -/
 open Hidama.WitnessDag PlausibleWitnessDag Hidama.FlowRVSmp
 
