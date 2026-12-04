@@ -153,7 +153,8 @@ def opOfDraws (r : Record) (draws : List Nat) : Op :=
     | 0 | 1 => .claim other now ttl
     | 2 => .renew me epoch now ttl
     | 3 => .transfer me other epoch now ttl
-    | _ => .commit me epoch prevTick now ttl
+    | 4 | 5 | 6 | 7 => .commit me epoch prevTick now ttl
+    | _ => .release me epoch
   | _ => .claim 0 0 0
 
 def opSchedOfDraws (startDraws : List Nat) (opDraws : List (List Nat)) : OpSched :=
@@ -168,6 +169,7 @@ def renderOp : Op → String
   | .renew me e now ttl => s!"renew({me},{e},{now},{ttl})"
   | .transfer frm dst e now ttl => s!"transfer({frm},{dst},{e},{now},{ttl})"
   | .commit me e prevTick now ttl => s!"commit({me},{e},{prevTick},{now},{ttl})"
+  | .release me e => s!"release({me},{e})"
 
 def parseOp (token : String) : Option Op := do
   let (name, args) ← parseCall token
@@ -176,6 +178,7 @@ def parseOp (token : String) : Option Op := do
   | "renew", [me, e, now, ttl] => some (.renew me e now ttl)
   | "transfer", [frm, dst, e, now, ttl] => some (.transfer frm dst e now ttl)
   | "commit", [me, e, prevTick, now, ttl] => some (.commit me e prevTick now ttl)
+  | "release", [me, e] => some (.release me e)
   | _, _ => none
 
 def OpSched.render (s : OpSched) : String :=

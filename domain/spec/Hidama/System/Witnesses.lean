@@ -126,6 +126,7 @@ def opKind : Op → String
   | .renew .. => "renew"
   | .transfer .. => "transfer"
   | .commit .. => "commit"
+  | .release .. => "release"
 
 def leaseGoldNode : SysNode :=
   { name := "lease-gold", deps := ["guarded-commit"],
@@ -142,7 +143,7 @@ def leaseGoldNode : SysNode :=
     fuzz := { label := "fuzz: seeded op corpus, clean, every op kind both written and refused, controls diverge", run := do
       require (opCorpus.all fun s => opGold leaseProgram s.start s.ops) "a seeded op schedule diverged"
       let outcomes := opCorpus.flatMap foldOutcomes
-      let tally := ["claim", "renew", "transfer", "commit"].map fun kind =>
+      let tally := ["claim", "renew", "transfer", "commit", "release"].map fun kind =>
         let ofKind := outcomes.filter (opKind ·.1 == kind)
         (kind, countWhere ofKind (·.2), countWhere ofKind (!·.2))
       let oneSided := tally.filter fun (_, writes, refusals) => writes == 0 || refusals == 0
@@ -256,6 +257,7 @@ where
     | .transfer frm dst e now ttl => s!"bool w = netphys::leaseTransfer(tx, ZONE, {frm}, {e}, {dst}, {now}, {ttl}).get();"
     | .commit me e prevTick now ttl =>
       s!"int o = netphys::leaseCommitTick(tx, ZONE, {me}, {e}, {prevTick}, {now}, {ttl}, \{}).get();"
+    | .release me e => s!"bool w = netphys::leaseRelease(tx, ZONE, {me}, {e}).get();"
   result : Op → String
     | .claim .. => "c.claimed"
     | .commit .. => "o == netphys::LEASE_COMMITTED"
