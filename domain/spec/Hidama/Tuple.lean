@@ -134,4 +134,37 @@ example : lexLt (encode [[0x41]]) (encode [[0x41, 0x00]]) = true := by decide
 example : tupleLt [[0x41]] [[0x42]] = true := by decide
 example : lexLt (encode [[0x41]]) (encode [[0x42]]) = true := by decide
 
+/-! ## Typed elements
+
+The store's elements carry FDB tuple-layer types. This codec has no type codes, so `pack` reduces
+each element to the bytes its callers write today and encodes those. -/
+
+inductive Element where
+  | bytes (value : List UInt8)
+  | string (value : String)
+  | nested (elements : List Element)
+  | integer (value : Int)
+  | double (bits : UInt64)
+  | boolean (value : Bool)
+  deriving Repr, BEq, Inhabited
+
+mutual
+def Element.payload : Element → List UInt8
+  | .bytes value => value
+  | .string value => value.toUTF8.toList
+  | .nested elements => Element.payloads elements
+  | .integer value =>
+      (List.range 8).reverse.map fun index => UInt8.ofNat ((value % 2 ^ 64).toNat >>> (8 * index))
+  | .double bits => (List.range 8).reverse.map fun index => UInt8.ofNat (bits.toNat >>> (8 * index))
+  | .boolean value => [if value then 1 else 0]
+
+def Element.payloads : List Element → List UInt8
+  | [] => []
+  | element :: rest => encElem (Element.payload element) ++ Element.payloads rest
+end
+
+def pack (elements : List Element) : Key := encode (elements.map Element.payload)
+
+def unpack (key : Key) : Option (List Element) := (decode key).map (·.map Element.bytes)
+
 end Hidama.TupleCodec
