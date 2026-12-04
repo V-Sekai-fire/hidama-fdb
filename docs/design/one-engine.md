@@ -170,4 +170,5 @@ Today nothing runs. Stopped, the cluster costs about $3 a month (3 volumes and a
 - The native artifact kind, built by the seed tool, never at load.
 - The later shared guests: navmesh paths, move-and-slide, noise.
 - The asset guests (`usd.elf`, Basis Universal), rebuilt against the guest C ABI and converted. Their threading (oneTBB) is settled then. The asset bridge that runs them comes with them.
-- A full load test of one space at the 156,716-player target (#120).
+- A full load test of one space at the 156,716-player target.
+- Fork CI reuses a cached `libfdb_c` in netphys-only PRs (#120).
