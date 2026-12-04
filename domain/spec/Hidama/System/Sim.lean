@@ -47,13 +47,22 @@ structure NodeState where
   sequence : Nat := 0
   believed : List LogEntry := []
 
+/-- How a node's transaction driver treats a `commitUnknown` reply. `reread` believes nothing and
+    reads the island again before it acts. `countAsSuccess` is a planted-false control: it takes its
+    own transaction as applied, as spike 5027's `transactV` does (`.commitUnknown => t.destroy; pure a`). -/
+inductive UnknownHandling where
+  | reread
+  | countAsSuccess
+  deriving Repr, DecidableEq
+
 structure SimConfig where
-  program       : Program
-  decisionRules : List Rule := nodeRules
-  nodeCount     : Nat := 2
-  island        : Nat := 0
-  ttl           : Nat := 2
-  timeoutTicks  : Nat := 2
+  program         : Program
+  decisionRules   : List Rule := nodeRules
+  nodeCount       : Nat := 2
+  island          : Nat := 0
+  ttl             : Nat := 2
+  timeoutTicks    : Nat := 2
+  unknownHandling : UnknownHandling := .reread
 
 /-- Clocks stop where the seed's tick order ends, so `plus(now, ttl)` always has an answer. -/
 def SimConfig.clockLimit (cfg : SimConfig) : Nat := leaseHorizon - cfg.ttl
@@ -261,6 +270,9 @@ def SimState.safe (s : SimState) : Bool :=
 
 /-- The planted-false controls must break the writer property itself, with no evaluation error. -/
 def SimState.splitBrain (s : SimState) : Bool := s.errors.isEmpty && !atMostOneWriter s.log
+
+/-- A node believes a commit that is not in the log, with no evaluation error. -/
+def SimState.falseBelief (s : SimState) : Bool := s.errors.isEmpty && !noUnknownCountedAsSuccess s
 
 def SimConfig.historyGold (cfg : SimConfig) (s : SimState) : Bool :=
   s.errors.isEmpty && historyAgrees cfg.freeRecord s.history s.store
