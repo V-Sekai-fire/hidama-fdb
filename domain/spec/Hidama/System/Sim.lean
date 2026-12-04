@@ -49,10 +49,16 @@ structure NodeState where
 
 /-- How a node's transaction driver treats a `commitUnknown` reply. `reread` believes nothing and
     reads the island again before it acts. `countAsSuccess` is a planted-false control: it takes its
-    own transaction as applied, as spike 5027's `transactV` does (`.commitUnknown => t.destroy; pure a`). -/
+    own transaction as applied, as spike 5027's `transactV` does (`.commitUnknown => t.destroy; pure a`).
+    `replay` is fork `main`'s `leaseCommitTick`, which begins the same request again through `onError`;
+    a refused tick commit is a fence verdict, so a commit that landed reads as fenced (a planted-false
+    control). `replayRecognizingOwnCommit` is the proposed fix: a refused replay is its own commit when
+    the lease is still the node's under that epoch and the tick is one past the commit's. -/
 inductive UnknownHandling where
   | reread
   | countAsSuccess
+  | replay
+  | replayRecognizingOwnCommit
   deriving Repr, DecidableEq
 
 structure SimConfig where
@@ -67,13 +73,25 @@ structure SimConfig where
 /-- Clocks stop where the seed's tick order ends, so `plus(now, ttl)` always has an answer. -/
 def SimConfig.clockLimit (cfg : SimConfig) : Nat := leaseHorizon - cfg.ttl
 
+/-- What a replaying driver concluded about a tick commit that came back unknown: fenced out, or its
+    own commit landed. `leaseHeld` is whether the stored lease was still the node's under the commit's
+    epoch at that moment. -/
+structure ReplayVerdict where
+  node      : Nat
+  island    : Nat
+  epoch     : Nat
+  fenced    : Bool
+  leaseHeld : Bool
+  deriving Repr, DecidableEq
+
 structure SimState where
-  store   : Store
-  nodes   : List NodeState
-  pending : List Event := []
-  log     : List LogEntry := []
-  history : List (List Fact × Bool) := []
-  errors  : List String := []
+  store    : Store
+  nodes    : List NodeState
+  pending  : List Event := []
+  log      : List LogEntry := []
+  history  : List (List Fact × Bool) := []
+  errors   : List String := []
+  verdicts : List ReplayVerdict := []
 
 inductive Step where
   | tick (node : Nat)
@@ -233,7 +251,7 @@ def receive (cfg : SimConfig) (s : SimState) (destination sequence : Nat) (reque
     match outcome, cfg.unknownHandling with
     | .committed, _ => believe view
     | .unknown, .countAsSuccess => believe (expectedView cfg node.view request)
-    | .unknown, .reread => s.setNode index { settled with view := [] }
+    | .unknown, _ => s.setNode index { settled with view := [] }
     | .conflict, _ => s.setNode index { settled with view := [] }
 
 def deliver (cfg : SimConfig) (s : SimState) (index : Nat) (injected : Option Bool) : SimState :=
@@ -275,14 +293,21 @@ def atMostOneWriter (log : List LogEntry) : Bool :=
 def noUnknownCountedAsSuccess (s : SimState) : Bool :=
   s.nodes.all fun node => node.believed.all s.log.contains
 
+/-- A fence verdict needs the lease to have moved: no node is told it is fenced out of an island it
+    still holds. -/
+def noFalseFence (s : SimState) : Bool := s.verdicts.all fun v => !v.fenced || !v.leaseHeld
+
 def SimState.safe (s : SimState) : Bool :=
-  s.errors.isEmpty && atMostOneWriter s.log && noUnknownCountedAsSuccess s
+  s.errors.isEmpty && atMostOneWriter s.log && noUnknownCountedAsSuccess s && noFalseFence s
 
 /-- The planted-false controls must break the writer property itself, with no evaluation error. -/
 def SimState.splitBrain (s : SimState) : Bool := s.errors.isEmpty && !atMostOneWriter s.log
 
 /-- A node believes a commit that is not in the log, with no evaluation error. -/
 def SimState.falseBelief (s : SimState) : Bool := s.errors.isEmpty && !noUnknownCountedAsSuccess s
+
+/-- A node is told it is fenced out of an island it still holds, with no evaluation error. -/
+def SimState.falseFence (s : SimState) : Bool := s.errors.isEmpty && !noFalseFence s
 
 def SimConfig.historyGold (cfg : SimConfig) (s : SimState) : Bool :=
   s.errors.isEmpty && historyAgrees cfg.freeRecord s.history s.store
@@ -320,9 +345,15 @@ def digestEvent (acc : UInt64) : Event → UInt64
       | .unknown => 2
     digestFacts (fnvB a code) view
 
+def digestVerdicts (acc : UInt64) (verdicts : List ReplayVerdict) : UInt64 :=
+  verdicts.foldl (fun a v =>
+    digestBool (digestBool (digestNat (digestNat (digestNat a v.node) v.island) v.epoch) v.fenced) v.leaseHeld)
+    (digestNat acc verdicts.length)
+
 def SimState.digest (s : SimState) : UInt64 :=
   let a := s.nodes.foldl digestNode (digestStore fnvOff s.store)
-  digestNat (digestLog (s.pending.foldl digestEvent (digestNat a s.pending.length)) s.log) s.errors.length
+  let a := digestNat (digestLog (s.pending.foldl digestEvent (digestNat a s.pending.length)) s.log) s.errors.length
+  digestVerdicts a s.verdicts
 
 /-- A configuration and the schedule it runs under (the `FlowRVSmp.Harness` pattern). -/
 structure Harness where

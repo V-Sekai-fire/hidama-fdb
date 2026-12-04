@@ -15,6 +15,10 @@ Witness-DAG nodes, each with gold, invariant, planted-false controls and seeded 
   counterexample, the executable replays it and checks it is 1-minimal, and the breadth-first search
   gives the shortest one in a small scope that it also searches exhaustively, and finds clean, under
   the correct rules.
+* `no-false-fence` — a driver that replays a request after `commitUnknown`, as fork
+  `leaseCommitTick` does through `onError`, is never told it is fenced out of an island it still
+  holds when it recognizes its own landed commit, and a lease that moved still fences it. The
+  control is fork `main`'s replay, which reads that commit as fenced.
 * `pinned-counterexamples` — the shrunk counterexamples, pinned as regression schedules.
 
 The release-reset counterexample is printed as a block for the fork's `lease_differential.cpp`.
@@ -29,6 +33,8 @@ def correctConfig : SimConfig := { program := leaseProgram }
 def fencelessConfig : SimConfig := { program := leaseProgram .removed .monotone }
 def resettingConfig : SimConfig := { program := leaseProgram .ownerAndEpoch .resetsToOne }
 def countingConfig : SimConfig := { program := leaseProgram, unknownHandling := .countAsSuccess }
+def replayConfig : SimConfig := { program := leaseProgram, unknownHandling := .replay }
+def recognizingConfig : SimConfig := { program := leaseProgram, unknownHandling := .replayRecognizingOwnCommit }
 
 /-- Plausible budgets: instances per property and the largest generated size. Counts, never time. -/
 def scheduleInstances : Nat := 10000
@@ -46,6 +52,8 @@ def opCorpus : List OpSched := corpusSeeds.map seededOpSched
     `faultScope` spends one of every boundary fault (drop, crash, cut, `commitUnknown`) and a release. -/
 def controlScope : Budget := { ticks := 7, drops := 0, crashes := 0, cuts := 0, unknowns := 0, releases := 1 }
 def faultScope : Budget := { ticks := 4, drops := 1, crashes := 1, cuts := 1, unknowns := 1, releases := 1 }
+/-- Enough ticks for a lease to expire and move while a `commitUnknown` reply waits. -/
+def tickScope : Budget := { ticks := 7, drops := 0, crashes := 0, cuts := 0, unknowns := 1, releases := 0 }
 def searchLimit : Nat := 4000000
 
 def countWhere {α : Type} (items : List α) (predicate : α → Bool) : Nat := (items.filter predicate).length
@@ -161,33 +169,34 @@ def leaseGoldNode : SysNode :=
 
 def safeUnder (cfg : SimConfig) (s : Sched) : Bool := (cfg.run s.steps).safe
 
-/-- Exhaustive and clean under the correct rules, and not toothless: a control splits the brain
-    inside the same scope. -/
-def searchClean (name : String) (scope : Budget) (controlName : String) (control : SimConfig) : IO String := do
-  let search := breadthFirst correctConfig (fun s => !s.safe) scope searchLimit
+/-- Exhaustive and clean under `cfg`, and not toothless: a control breaks the property inside the
+    same scope. -/
+def searchClean (cfg : SimConfig) (name : String) (scope : Budget) (controlName : String) (control : SimConfig)
+    (violated : SimState → Bool) : IO String := do
+  let search := breadthFirst cfg (fun s => !s.safe) scope searchLimit
   match search.found with
   | some path => throw <| IO.userError s!"the {name} search found a violation: {Sched.render { steps := path }}"
   | none => require search.exhaustive s!"the {name} search stopped at {search.explored} states"
-  match (breadthFirst control (·.splitBrain) scope searchLimit).found with
-  | some path => pure s!"{name} exhaustive and clean ({search.explored} states), where {controlName} splits in {path.length} steps"
-  | none => throw <| IO.userError s!"{controlName} never splits the brain inside the {name}: the search has no teeth"
+  match (breadthFirst control violated scope searchLimit).found with
+  | some path => pure s!"{name} exhaustive and clean ({search.explored} states), where {controlName} breaks it in {path.length} steps"
+  | none => throw <| IO.userError s!"{controlName} never breaks the property inside the {name}: the search has no teeth"
 
 /-- A control's counterexample, replayed: it breaks the property under the control, is safe under the
-    correct rules, and no single step can be removed. -/
-def validateViolation (cfg : SimConfig) (violated : SimState → Bool) (found : Sched) (shown : String) :
-    IO Unit := do
+    correct configuration, and no single step can be removed. -/
+def validateViolation (cfg : SimConfig) (violated : SimState → Bool) (found : Sched) (shown : String)
+    (correct : SimConfig := correctConfig) : IO Unit := do
   require (violated (cfg.run found.steps)) s!"the counterexample does not break the property on replay: {shown}"
-  require (safeUnder correctConfig found) s!"the counterexample is also unsafe under the correct rules: {shown}"
+  require (safeUnder correct found) s!"the counterexample is also unsafe under the correct configuration: {shown}"
   let reducible := (List.range found.steps.length).filter fun i => !safeUnder cfg { steps := found.steps.eraseIdx i }
   require reducible.isEmpty s!"the counterexample is not 1-minimal (removable steps {reducible}): {shown}"
 
 /-- A planted-false control at the fixed seed: Plausible finds and shrinks a counterexample, the replay
     confirms it, and the breadth-first search gives the shortest one inside the scope. -/
 def violationControl (label : String) (cfg : SimConfig) (violated : SimState → Bool) (scopeName : String)
-    (scope : Budget) (verdict : Verdict) : Check :=
+    (scope : Budget) (verdict : Verdict) (correct : SimConfig := correctConfig) : Check :=
   { label, run := do
       let (found, shown, shrinks) ← expectCounterexample verdict Sched.parse
-      validateViolation cfg violated found shown
+      validateViolation cfg violated found shown correct
       let again ← checkSeeded scheduleInstances scheduleSize (safeUnder cfg)
       match again with
       | .counterexample shownAgain _ => require (shownAgain == shown) "Plausible is not deterministic at the fixed seed"
@@ -209,8 +218,9 @@ def atMostOneWriterNode (fencelessVerdict resettingVerdict countingVerdict : Ver
       let verdict ← checkSeeded scheduleInstances scheduleSize (safeUnder correctConfig)
       let summary ← expectHolds verdict (countWhere scheduleCorpus fun steps => !(correctConfig.run steps).safe)
         scheduleCorpus.length
-      let control ← searchClean "control scope" controlScope "fence removed" fencelessConfig
-      let faults ← searchClean "fault scope" faultScope "release resets the epoch" resettingConfig
+      let control ← searchClean correctConfig "control scope" controlScope "fence removed" fencelessConfig (·.splitBrain)
+      let faults ← searchClean correctConfig "fault scope" faultScope "release resets the epoch" resettingConfig
+        (·.splitBrain)
       pure s!"{summary}; {control}; {faults}" },
     controls := [
       violationControl "control: fence removed splits the brain" fencelessConfig (·.splitBrain)
@@ -235,6 +245,39 @@ def atMostOneWriterNode (fencelessVerdict resettingVerdict countingVerdict : Ver
       require (fenceless > 0 && resetting > 0) s!"a control never split the brain on the corpus ({fenceless}, {resetting})"
       require (counting > 0) "the counting driver never believed a lost commit on the corpus"
       pure s!"{scheduleCorpus.length} schedules, {digests} distinct end states, {ticks} committed ticks, {failovers} with failover; controls split {fenceless} and {resetting}; the counting driver believes a lost commit on {counting}" } }
+
+/-! ## no-false-fence -/
+
+def noFalseFenceNode (replayVerdict : Verdict) : SysNode :=
+  { name := "no-false-fence", deps := ["at-most-one-writer"],
+    gold := { label := "gold: under the recognizing replay, the serialized history folds to the store", run := do
+      let verdict ← checkSeeded scheduleInstances scheduleSize fun (s : Sched) =>
+        recognizingConfig.historyGold (recognizingConfig.run s.steps)
+      expectHolds verdict (countWhere scheduleCorpus fun steps =>
+        !recognizingConfig.historyGold (recognizingConfig.run steps)) scheduleCorpus.length },
+    invariant := { label := "invariant: the recognizing replay is never fenced out of an island it holds", run := do
+      let verdict ← checkSeeded scheduleInstances scheduleSize (safeUnder recognizingConfig)
+      let summary ← expectHolds verdict (countWhere scheduleCorpus fun steps => !(recognizingConfig.run steps).safe)
+        scheduleCorpus.length
+      let faults ← searchClean recognizingConfig "fault scope" faultScope "fork main's replay" replayConfig
+        (·.falseFence)
+      pure s!"{summary}; {faults}" },
+    controls := [violationControl "control: fork main's replay reads its own landed commit as fenced" replayConfig
+      (·.falseFence) "fault scope" faultScope replayVerdict recognizingConfig],
+    fuzz := { label := "fuzz: the recognizing replay finds its own landed commit and is still fenced when the lease moved; fork main's replay is caught", run := do
+      let runs := scheduleCorpus.map recognizingConfig.run
+      let recognized := countWhere (runs.flatMap (·.verdicts)) (!·.fenced)
+      let falseFences := countWhere scheduleCorpus fun steps => (replayConfig.run steps).falseFence
+      require (runs.all (·.safe)) "a seeded schedule is unsafe under the recognizing replay"
+      require (recognized > 0) "the recognizing replay never found its own commit landed on the corpus"
+      require (falseFences > 0) "fork main's replay was never falsely fenced on the corpus"
+      let trueFence (s : SimState) : Bool := s.verdicts.any fun v => v.fenced && !v.leaseHeld
+      match (breadthFirst recognizingConfig trueFence tickScope searchLimit).found with
+      | none => throw <| IO.userError "a lease that moved never fences the recognizing replay inside the tick scope"
+      | some path =>
+        let run := recognizingConfig.run path
+        require (trueFence run && run.safe) s!"the moved-lease fence does not replay safely: {Sched.render { steps := path }}"
+        pure s!"{scheduleCorpus.length} schedules; the recognizing replay found its own landed commit {recognized} times; fork main's replay is falsely fenced on {falseFences}; a lease that moved fences the recognizing replay in {path.length} steps {Sched.render { steps := path }}" } }
 
 /-! ## The fork replay -/
 
@@ -353,8 +396,9 @@ def main : IO Unit := do
   let fencelessVerdict ← checkSeeded scheduleInstances scheduleSize (safeUnder fencelessConfig)
   let resettingVerdict ← checkSeeded scheduleInstances scheduleSize (safeUnder resettingConfig)
   let countingVerdict ← checkSeeded scheduleInstances scheduleSize (safeUnder countingConfig)
+  let replayVerdict ← checkSeeded scheduleInstances scheduleSize (safeUnder replayConfig)
   let green ← runDag [guardedCommitNode, leaseGoldNode,
-    atMostOneWriterNode fencelessVerdict resettingVerdict countingVerdict, pinnedNode]
+    atMostOneWriterNode fencelessVerdict resettingVerdict countingVerdict, noFalseFenceNode replayVerdict, pinnedNode]
   match resettingVerdict with
   | .counterexample shown _ =>
     match Sched.parse shown with
