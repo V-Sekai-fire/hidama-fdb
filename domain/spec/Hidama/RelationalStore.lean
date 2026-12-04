@@ -2,52 +2,37 @@ import Hidama.Tuple
 /-!
 # hidama — the relational store v1: rows, catalog and meta-schema (spec)
 
-Every piece of state is a row of a catalogued relation, stored as one FDB key and value, both tuples
-of `Hidama/Tuple.lean`:
+A row is one FDB key and value, both tuples of `Hidama/Tuple.lean`: key `(space, relation, key
+columns…)`, value `(version, value columns…)`. The format fixes only this shape, the codec, and one
+hardcoded layout, `metaSchema`: relation 0 (`schema`) at version 0. Every other layout is a `schema`
+row, so a new or changed relation is a data commit.
 
-    key   = (space, relation, key columns…)
-    value = (version, value columns…)
+- **Space**: a u64; space 0 holds the platform's own relations.
+- **Relation**: an integer, so a rename rewrites one `schema` row; a string id would put the name in
+  every key. 0 is `schema`. A positive id belongs to its space, with its `schema` row there. A
+  negative id is pinned by the platform, the same in every space (what netphysd's native code reads
+  until step 9), with its `schema` row in space 0. The sign split caps neither side.
+- **Version**: per relation, so a change to one relation leaves every other's rows as they are. A
+  value carries the version that wrote it, so old rows decode and re-encode on their next write.
+- **Key columns** never change across a relation's versions, because the key carries no version.
 
-The format fixes only this shape, the codec, and one hardcoded layout: the meta-schema, the layout of
-the `schema` relation (relation 0) at version 0. Every other layout is a row of `schema`, so a new or
-changed relation is a data commit. Which relations exist, their ids and their headings are catalog
-data, not format.
-
-- **Space**: an integer in `[0, 2^64)`; one hosted place, one key range. Space 0 holds the platform's
-  own relations.
-- **Relation**: an integer id, so a rename rewrites one `schema` row and no other row; a string id
-  would put the name in every key and pin it there. 0 is `schema`. A positive id belongs to its space
-  and its layout is a `schema` row in that space. A negative id is pinned by the platform, the same in
-  every space (the relations netphysd's native code reads until step 9); its layout is a `schema` row
-  in space 0, once. The sign splits the two, so neither side caps the other.
-- **Version**: per relation, from 0. A row's value carries the version of the layout that wrote it,
-  so readers keep every version and a row re-encodes on its next write. A version is per relation so
-  that a change to one relation leaves the rows of all others as they are.
-- **Key columns** stay the same across a relation's versions, because the key carries no version:
-  `Catalog.valid` states it, and `Catalog.add` keeps it.
-
-An absent attribute is a missing satellite row, never a null or a sentinel value. A released lease
-is the example; the slice's model writes owner 0 and expiry 0, sentinels that step 3b replaces. The
-lease row holds the island's epoch and is always present, because the epoch must outlive a release:
-the next claim bumps past it. The holder (owner and expiry) is a satellite row that exists only while
-someone holds the lease, so release deletes it in the same transaction that bumps the epoch. Claim,
-transfer and release each bump the epoch, so each writes the lease row, which stays the one key on
-which two authority decisions conflict. Step 3b assigns the ids and headings.
+An absent attribute is a missing satellite row, never a null or a sentinel. A released lease: the
+lease row holds the island's epoch and is always present, because the next claim must bump past it.
+The holder (owner, expiry) is a satellite row that exists only while the lease is held; release
+deletes it in the transaction that bumps the epoch. Claim, transfer and release all write the lease
+row, so it stays the one key on which two authority decisions conflict. The slice's owner 0 and
+expiry 0 are sentinels that step 3b replaces; step 3b also assigns the ids and headings.
 -/
 namespace Hidama.RelationalStore
 
 open Hidama.TupleCodec
 open Hidama.Storage (keyLe keyLt)
 
-/-! ## Layouts -/
-
-/-- One column of a heading. -/
 structure Column where
   name : String
   family : TypeFamily
   deriving DecidableEq, Repr
 
-/-- A relation's layout at one version. -/
 structure Layout where
   name : String
   keyColumns : List Column
@@ -56,8 +41,8 @@ structure Layout where
 
 def schemaRelation : Int := 0
 
-/-- The catalog root, the one hardcoded layout: `schema` at version 0. Later versions of `schema`
-    may only append value columns, so every version's rows start with these three. -/
+/-- Later versions of `schema` only append value columns, so every version's rows start with these
+    three. -/
 def metaSchema : Layout :=
   { name := "schema",
     keyColumns := [⟨"relation", .integer⟩, ⟨"version", .integer⟩],
@@ -68,7 +53,6 @@ def allFamilies : List TypeFamily := [.bytes, .string, .nested, .integer, .doubl
 def familyOfNumber (code : Int) : Option TypeFamily :=
   allFamilies.find? fun family => (family.code : Int) == code
 
-/-- A column in a `schema` row: the tuple `(name, type code)`. -/
 def Column.element (column : Column) : Element :=
   .nested [.string column.name, .integer column.family.code]
 
@@ -76,7 +60,6 @@ def Column.ofElement : Element → Option Column
   | .nested [.string name, .integer code] => (familyOfNumber code).map fun family => { name, family }
   | _ => none
 
-/-- A layout as the value columns of its `schema` row. -/
 def Layout.values (layout : Layout) : List Element :=
   [.string layout.name, .nested (layout.keyColumns.map Column.element),
     .nested (layout.valueColumns.map Column.element)]
@@ -89,8 +72,6 @@ def Layout.ofValues : List Element → Option Layout
       | _, _ => none
   | _ => none
 
-/-! ## Rows -/
-
 structure Row where
   space : Nat
   relation : Int
@@ -98,7 +79,6 @@ structure Row where
   key : List Element
   value : List Element
 
-/-- Spaces and versions are u64, relation ids lie within ±(2^64 − 1), and every element is valid. -/
 def Row.valid (row : Row) : Prop :=
   row.space < 2 ^ 64 ∧ row.relation.natAbs < 2 ^ 64 ∧ row.version < 2 ^ 64 ∧
     validElements row.key = true ∧ validElements row.value = true
@@ -107,15 +87,11 @@ def Row.keyBytes (row : Row) : Key := pack (.integer row.space :: .integer row.r
 
 def Row.valueBytes (row : Row) : Val := pack (.integer row.version :: row.value)
 
-/-- A column list accepts a tuple whose elements have the columns' families, one for one. -/
 def conforms : List Column → List Element → Bool
   | [], [] => true
   | column :: columns, element :: elements => column.family == element.family && conforms columns elements
   | _, _ => false
 
-/-! ## The catalog -/
-
-/-- The `schema` row for `relation` at `version`, kept in the catalog of `space`. -/
 structure Entry where
   space : Nat
   relation : Int
@@ -124,7 +100,6 @@ structure Entry where
 
 abbrev Catalog := List Entry
 
-/-- The space whose catalog holds a relation's layout: space 0 for `schema` and pinned relations. -/
 def catalogSpace (space : Nat) (relation : Int) : Nat := if relation ≤ 0 then 0 else space
 
 def Catalog.find (catalog : Catalog) (space : Nat) (relation : Int) (version : Nat) : Option Layout :=
@@ -150,16 +125,12 @@ def decodeRow (catalog : Catalog) (key : Key) (value : Val) : Option Row :=
       else none
   | _, _ => none
 
-/-- A catalog is valid when its versions of each relation share their key columns. -/
 def Catalog.valid (catalog : Catalog) : Prop :=
   ∀ space relation version other layout otherLayout,
     catalog.lookup space relation version = some layout →
     catalog.lookup space relation other = some otherLayout →
     layout.keyColumns = otherLayout.keyColumns
 
-/-- A new version is a new `schema` row. It lives in the catalog its id names, takes a version not
-    yet used, and keeps the relation's key columns; a version of `schema` keeps the root's columns
-    and only appends value columns. -/
 def Catalog.add (catalog : Catalog) (entry : Entry) : Option Catalog :=
   if entry.space = catalogSpace entry.space entry.relation ∧
       (catalog.lookup entry.space entry.relation entry.version).isNone ∧
@@ -169,7 +140,6 @@ def Catalog.add (catalog : Catalog) (entry : Entry) : Option Catalog :=
         other.layout.keyColumns == entry.layout.keyColumns)
   then some (catalog ++ [entry]) else none
 
-/-- An entry as its `schema` row. -/
 def Entry.row (entry : Entry) : Row :=
   { space := entry.space, relation := schemaRelation, version := 0,
     key := [.integer entry.relation, .integer entry.version], value := entry.layout.values }
@@ -183,11 +153,10 @@ def Entry.ofRow (row : Row) : Option Entry :=
       else none
   | _, _ => none
 
-/-- The catalog root as an entry: the row that describes `schema` itself. -/
 def metaSchemaEntry : Entry :=
   { space := 0, relation := schemaRelation, version := 0, layout := metaSchema }
 
-/-! ## Proofs: layouts as `schema` rows -/
+/-! ## Proofs -/
 
 theorem familyOfNumber_code (family : TypeFamily) : familyOfNumber family.code = some family := by
   cases family <;> rfl
@@ -205,8 +174,6 @@ theorem mapM_ofElement (columns : List Column) :
 theorem Layout.ofValues_values (layout : Layout) : Layout.ofValues layout.values = some layout := by
   simp only [Layout.values, Layout.ofValues, mapM_ofElement]
 
-/-! ## Proofs: rows -/
-
 theorem valid_row_key {row : Row} (hrow : row.valid) :
     validElements (.integer row.space :: .integer row.relation :: row.key) = true := by
   obtain ⟨hspace, hrelation, -, hkey, -⟩ := hrow
@@ -219,7 +186,6 @@ theorem valid_row_value {row : Row} (hrow : row.valid) :
   simp [validElements, Element.valid, hvalue]
   omega
 
-/-- A valid row that conforms to its layout reads back as itself. -/
 theorem decodeRow_row {catalog : Catalog} {row : Row} {layout : Layout} (hrow : row.valid)
     (hlayout : catalog.lookup row.space row.relation row.version = some layout)
     (hkey : conforms layout.keyColumns row.key = true)
@@ -229,7 +195,6 @@ theorem decodeRow_row {catalog : Catalog} {row : Row} {layout : Layout} (hrow : 
   rw [unpack_pack _ (valid_row_key hrow), unpack_pack _ (valid_row_value hrow)]
   simp [hlayout, hkey, hvalue]
 
-/-- A row decodes only from its own bytes, and only when it conforms to its layout. -/
 theorem decodeRow_some {catalog : Catalog} {key : Key} {value : Val} {row : Row}
     (h : decodeRow catalog key value = some row) :
     key = row.keyBytes ∧ value = row.valueBytes ∧ row.valid ∧
@@ -265,10 +230,6 @@ theorem decodeRow_some {catalog : Catalog} {key : Key} {value : Val} {row : Row}
     · simp at h
   · simp at h
 
-/-! ## Proofs: a relation is one range -/
-
-/-- A relation's rows in a space are one range, `[pack (space, relation), pack (space, relation) ++
-    [0xFF])`, read with `keyLe` and `keyLt` as `Txn.getRange` reads. -/
 theorem relation_range {space : Nat} {relation : Int} {row : Row} (hrow : row.valid)
     (hspace : space < 2 ^ 64) (hrelation : relation.natAbs < 2 ^ 64) :
     (keyLe (pack [.integer space, .integer relation]) row.keyBytes = true ∧
@@ -284,7 +245,6 @@ theorem relation_range {space : Nat} {relation : Int} {row : Row} (hrow : row.va
   · rintro ⟨rfl, rfl⟩
     exact ⟨row.key, rfl⟩
 
-/-- A space is one range, `[pack (space), pack (space) ++ [0xFF])`. -/
 theorem space_range {space : Nat} {row : Row} (hrow : row.valid) (hspace : space < 2 ^ 64) :
     (keyLe (pack [.integer space]) row.keyBytes = true ∧
         keyLt row.keyBytes (pack [.integer space] ++ [0xFF]) = true) ↔ row.space = space := by
@@ -297,8 +257,6 @@ theorem space_range {space : Nat} {row : Row} (hrow : row.valid) (hspace : space
     omega
   · intro h
     exact ⟨.integer row.relation :: row.key, by rw [h]; rfl⟩
-
-/-! ## Proofs: the catalog only grows -/
 
 theorem Catalog.lookup_append {catalog : Catalog} {entry : Entry} {space : Nat} {relation : Int}
     {version : Nat} {layout : Layout} (h : catalog.lookup space relation version = some layout) :
@@ -313,7 +271,6 @@ theorem Catalog.lookup_append {catalog : Catalog} {entry : Entry} {space : Nat} 
     obtain ⟨found, hfound, rfl⟩ := Option.map_eq_some_iff.mp h
     simp [hfound]
 
-/-- What a lookup sees after `add`: the old answer, or else the new entry where it applies. -/
 theorem Catalog.lookup_append_none {catalog : Catalog} {entry : Entry} {space : Nat}
     {relation : Int} {version : Nat} {layout : Layout}
     (hnone : catalog.lookup space relation version = none)
@@ -357,7 +314,6 @@ theorem Catalog.add_eq {catalog catalog' : Catalog} {entry : Entry}
     exact this
   · simp at hadd
 
-/-- Adding a version never changes an existing one. -/
 theorem Catalog.lookup_add {catalog catalog' : Catalog} {entry : Entry}
     (hadd : catalog.add entry = some catalog') {space : Nat} {relation : Int} {version : Nat}
     {layout : Layout} (h : catalog.lookup space relation version = some layout) :
@@ -365,7 +321,6 @@ theorem Catalog.lookup_add {catalog catalog' : Catalog} {entry : Entry}
   rw [(Catalog.add_eq hadd).1]
   exact Catalog.lookup_append h
 
-/-- A lookup that `find` answers names an entry of the catalog. -/
 theorem Catalog.mem_of_lookup {catalog : Catalog} {space : Nat} {relation : Int} {version : Nat}
     {layout : Layout} (h : catalog.lookup space relation version = some layout)
     (hroot : ¬ (relation = schemaRelation ∧ version = 0)) :
@@ -390,11 +345,9 @@ theorem Catalog.valid_nil : Catalog.valid [] := by
   intro space relation version otherVersion layout otherLayout h1 h2
   rw [root h1, root h2]
 
-/-- `add` keeps every relation's key columns fixed across its versions. -/
 theorem Catalog.add_valid {catalog catalog' : Catalog} {entry : Entry} (hvalid : catalog.valid)
     (hadd : catalog.add entry = some catalog') : catalog'.valid := by
   obtain ⟨rfl, hspace, hnone, hschema, hall⟩ := Catalog.add_eq hadd
-  -- Every old layout of the new entry's relation has its key columns.
   have hold : ∀ {space version layout}, catalog.lookup space entry.relation version = some layout →
       entry.space = catalogSpace space entry.relation →
       layout.keyColumns = entry.layout.keyColumns := by
@@ -441,15 +394,12 @@ theorem decodeRow_add {catalog catalog' : Catalog} {entry : Entry}
   obtain ⟨rfl, rfl, hrow, layout, hlayout, hkey, hvalue⟩ := decodeRow_some h
   exact decodeRow_row hrow (Catalog.lookup_add hadd hlayout) hkey hvalue
 
-/-! ## Proofs: the catalog is rows -/
-
 theorem conforms_schema_key (relation : Int) (version : Nat) :
     conforms metaSchema.keyColumns [.integer relation, .integer version] = true := rfl
 
 theorem conforms_schema_values (layout : Layout) :
     conforms metaSchema.valueColumns layout.values = true := rfl
 
-/-- A relation is added by its `schema` row alone: the row read back is the entry that wrote it. -/
 theorem decodeRow_entry (catalog : Catalog) {entry : Entry} (hentry : entry.row.valid) :
     (decodeRow catalog entry.row.keyBytes entry.row.valueBytes).bind Entry.ofRow = some entry := by
   have hroot : catalog.lookup entry.row.space entry.row.relation entry.row.version

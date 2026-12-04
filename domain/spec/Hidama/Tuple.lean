@@ -22,18 +22,12 @@ holds every binary32 exactly), the arbitrary-precision integers `0x0B`/`0x1D`, U
 versionstamps `0x33`, and the user codes `0x40`–`0x4F`. The decoder rejects them, and it accepts only
 canonical bytes: minimal integers, valid UTF-8, terminated payloads. So equal tuples are equal bytes.
 
-Proved here, for valid tuples (integers below 2^64 in magnitude): `unpack_pack` (round trip),
-`pack_unpack` (the decoder accepts exactly the encoder's image), `compare_pack` (byte order is FDB's
-tuple order), and `subspace_range` (the range `[pack p, pack p ++ [0xFF])` holds exactly the tuples
-that extend `p`). Integers, doubles, booleans and nested tuples are byte-prefix-free
-(`encodeElement_prefix_free`); byte strings and strings are not (`01 61 00` begins `01 61 00 FF 00`,
-`bytes_and_strings_not_prefix_free`). Decoding stays unambiguous because no type code is `0xFF`,
-which is also why a subspace ends at `0xFF`.
+Byte strings and strings are not byte-prefix-free (`01 61 00` begins `01 61 00 FF 00`); the other
+four families are. Decoding stays unambiguous, and a subspace `[pack p, pack p ++ [0xFF])` holds
+exactly the tuples that extend `p`, because no type code is `0xFF`.
 
 Python's `fdb.tuple` packs 2^64−1 and −(2^64−1) with its arbitrary-precision codes `0x1D`/`0x0B`,
 where `design/tuple.md` and the Java and Go bindings use `0x1C`/`0x0C`; it decodes the store's form.
-
-The byte-string API (`Tuple`, `encode`, `decode`, `lexLt`, `tupleLt`) is the tuple of byte strings.
 -/
 namespace Hidama.TupleCodec
 
@@ -41,7 +35,6 @@ open Hidama.Storage (keyCompare byteCmp keyLe keyLt)
 
 /-! ## Elements -/
 
-/-- The store's type families, each named by its FDB type code. -/
 inductive TypeFamily where
   | bytes | string | nested | integer | double | boolean
   deriving DecidableEq, Repr, Inhabited
@@ -54,13 +47,11 @@ def TypeFamily.code : TypeFamily → Nat
   | .double => 0x21
   | .boolean => 0x26
 
-/-- The codes each family uses, lowest and highest. -/
 def TypeFamily.codeRange : TypeFamily → Nat × Nat
   | .integer => (0x0C, 0x1C)
   | .boolean => (0x26, 0x27)
   | family => (family.code, family.code)
 
-/-- The family of a leading type code; `none` outside the store's set. -/
 def familyOfCode (code : UInt8) : Option TypeFamily :=
   match code with
   | 0x01 => some .bytes
@@ -90,7 +81,6 @@ def Element.family : Element → TypeFamily
   | .boolean _ => .boolean
 
 mutual
-/-- The store's domain: integers below 2^64 in magnitude, recursively through nested tuples. -/
 def Element.valid : Element → Bool
   | .integer value => decide (value.natAbs < 2 ^ 64)
   | .nested elements => validElements elements
@@ -101,14 +91,11 @@ def validElements : List Element → Bool
   | element :: rest => element.valid && validElements rest
 end
 
-/-! ## Byte strings and strings -/
-
 /-- Stuff each `0x00` to `0x00 0xFF`, so a `0x00` that `0xFF` does not follow ends the payload. -/
 def escape : List UInt8 → List UInt8
   | [] => []
   | b :: rest => if b = 0 then 0 :: 0xFF :: escape rest else b :: escape rest
 
-/-- Parse an escaped payload and its terminator, returning the payload and the bytes after it. -/
 def parseElem : List UInt8 → Option (List UInt8 × List UInt8)
   | [] => none
   | b :: rest =>
@@ -124,9 +111,6 @@ def utf8Bytes (text : String) : List UInt8 := text.toUTF8.data.toList
 
 def stringOfUtf8 (bytes : List UInt8) : Option String := String.fromUTF8? ⟨bytes.toArray⟩
 
-/-! ## Integers and doubles -/
-
-/-- `value` as `width` big-endian bytes. -/
 def bigEndian : Nat → Nat → List UInt8
   | 0, _ => []
   | width + 1, value => UInt8.ofNat (value / 256 ^ width) :: bigEndian width (value % 256 ^ width)
@@ -137,7 +121,6 @@ def readBigEndian : Nat → List UInt8 → Option (Nat × List UInt8)
   | width + 1, byte :: rest =>
       (readBigEndian width rest).map fun (low, after) => (byte.toNat * 256 ^ width + low, after)
 
-/-- The fewest bytes that hold `magnitude`. -/
 def byteLength (magnitude : Nat) : Nat :=
   if magnitude = 0 then 0 else byteLength (magnitude / 256) + 1
 termination_by magnitude
@@ -145,7 +128,6 @@ decreasing_by omega
 
 def integerWidth (value : Int) : Nat := byteLength value.natAbs
 
-/-- `0x14` for zero; `0x14 + n` for a positive `n`-byte magnitude, `0x14 - n` for a negative one. -/
 def integerCode (value : Int) : Nat :=
   if value < 0 then 0x14 - integerWidth value else 0x14 + integerWidth value
 
@@ -156,7 +138,7 @@ def integerPayload (value : Int) : Nat :=
 def encodeInteger (value : Int) : List UInt8 :=
   UInt8.ofNat (integerCode value) :: bigEndian (integerWidth value) (integerPayload value)
 
-/-- Read the payload of integer code `code`; a magnitude with a spare leading byte is not canonical. -/
+/-- A magnitude with a spare leading byte is not canonical, so it is rejected. -/
 def parseInteger (code : Nat) (input : List UInt8) : Option (Int × List UInt8) :=
   match compare code 0x14 with
   | .eq => some (0, input)
@@ -189,14 +171,13 @@ def encodeElement : Element → List UInt8
   | .boolean false => [0x26]
   | .boolean true => [0x27]
 
-/-- A tuple is its elements' encodings, concatenated. -/
 def pack : List Element → Key
   | [] => []
   | element :: rest => encodeElement element ++ pack rest
 end
 
 mutual
-/-- Parse one element. `fuel` bounds the nesting so the recursion is structural. -/
+/-- `fuel` bounds the nesting so the recursion is structural. -/
 def parseElement : Nat → List UInt8 → Option (Element × List UInt8)
   | 0, _ => none
   | _ + 1, [] => none
@@ -213,7 +194,7 @@ def parseElement : Nat → List UInt8 → Option (Element × List UInt8)
       | some .boolean => some (.boolean (code == 0x27), rest)
       | none => none
 
-/-- Parse a nested tuple's elements and its terminator. `0x00 0xFF` there is a null: rejected. -/
+/-- `0x00 0xFF` inside a nested tuple is a null, which the store never writes. -/
 def parseNested : Nat → List UInt8 → Option (List Element × List UInt8)
   | 0, _ => none
   | _ + 1, [] => none
@@ -253,7 +234,6 @@ def compareBoolean : Bool → Bool → Ordering
   | _, _ => .eq
 
 mutual
-/-- FDB's element order: by family, then by value within it (strings by UTF-8 bytes). -/
 def compareElement : Element → Element → Ordering
   | .bytes a, .bytes b => keyCompare a b
   | .string a, .string b => keyCompare (utf8Bytes a) (utf8Bytes b)
@@ -263,7 +243,6 @@ def compareElement : Element → Element → Ordering
   | .boolean a, .boolean b => compareBoolean a b
   | a, b => compare a.family.code b.family.code
 
-/-- Elementwise; a tuple sorts below every longer tuple it begins. -/
 def compareElements : List Element → List Element → Ordering
   | [], [] => .eq
   | [], _ :: _ => .lt
@@ -273,7 +252,6 @@ end
 
 /-! ## The tuple of byte strings -/
 
-/-- A tuple whose elements are all byte strings. -/
 abbrev Tuple := List (List UInt8)
 
 def encElem (e : List UInt8) : Key := encodeElement (.bytes e)
@@ -286,14 +264,12 @@ def Element.asBytes : Element → Option (List UInt8)
   | .bytes value => some value
   | _ => none
 
-/-- `fuel` bounds the element count, as `parseTuple`'s does. -/
 def decodeFuel (fuel : Nat) (input : List UInt8) : Option Tuple :=
   (parseTuple fuel input).bind (·.mapM Element.asBytes)
 
 def decode (k : Key) : Option Tuple :=
   decodeFuel (k.length + 1) k
 
-/-- Byte-lexicographic order on keys (unsigned). -/
 def lexLt : List UInt8 → List UInt8 → Bool
   | [], [] => false
   | [], _ :: _ => true
@@ -303,7 +279,6 @@ def lexLt : List UInt8 → List UInt8 → Bool
       else if y.toNat < x.toNat then false
       else lexLt xs ys
 
-/-- Tuple order: elementwise `lexLt`, a prefix tuple below a longer one. -/
 def tupleLt : Tuple → Tuple → Bool
   | [], [] => false
   | [], _ :: _ => true
@@ -313,7 +288,7 @@ def tupleLt : Tuple → Tuple → Bool
       else if lexLt y x then false
       else tupleLt xs ys
 
-/-! ## Proofs: byte order -/
+/-! ## Proofs: payloads -/
 
 theorem byteCmp_eq_compare (a b : UInt8) : byteCmp a b = compare a.toNat b.toNat := by
   rw [Nat.compare_eq_ite_lt]; rfl
@@ -381,9 +356,6 @@ theorem keyCompare_lt_of_head (r rest : List UInt8) (h : r.head? ≠ some 0xFF) 
         (Nat.compare_eq_lt).mpr hc]
       rfl
 
-/-! ## Proofs: escaped payloads -/
-
-/-- A content byte (`≠ 0`) is consumed verbatim and prepended to the parse of the tail. -/
 theorem parseElem_cons_ne (a : UInt8) (t : List UInt8) (ha : a ≠ 0) :
     parseElem (a :: t) = (parseElem t).map (fun p => (a :: p.1, p.2)) := by
   rw [parseElem.eq_def]; simp [ha]
@@ -414,7 +386,6 @@ theorem parseElem_escape_proviso_needed :
     parseElem (escape [] ++ 0 :: [0xFF]) ≠ some ([], [0xFF]) ∧
       parseElem (escape [] ++ 0 :: 1 :: []) ≠ some ([], []) := by decide
 
-/-- The parser accepts only escaped payloads with their terminator. -/
 theorem parseElem_some (input : List UInt8) :
     ∀ e rest, parseElem input = some (e, rest) →
       input = escape e ++ 0 :: rest ∧ rest.head? ≠ some 0xFF := by
@@ -441,7 +412,6 @@ theorem parseElem_some (input : List UInt8) :
       obtain ⟨h1, h2⟩ := ih e' r' hp
       exact ⟨by simp [escape, hb, h1], h2⟩
 
-/-- Escaping preserves order: the payloads compare as their raw bytes, then what follows. -/
 theorem keyCompare_escape (x y ra rb : List UInt8)
     (hra : ra.head? ≠ some 0xFF) (hrb : rb.head? ≠ some 0xFF) :
     keyCompare (escape x ++ 0 :: ra) (escape y ++ 0 :: rb)
@@ -481,8 +451,6 @@ theorem keyCompare_escape (x y ra rb : List UInt8)
             simp [escape, ha, keyCompare_cons, byteCmp_eq_compare, Nat.compare_eq_ite_lt, this]
           · simp [escape, ha, hb, keyCompare_cons]
 
-/-! ## Proofs: strings -/
-
 theorem stringOfUtf8_utf8Bytes (text : String) : stringOfUtf8 (utf8Bytes text) = some text := by
   have h : (⟨(utf8Bytes text).toArray⟩ : ByteArray) = text.toByteArray := by
     simp [utf8Bytes]
@@ -495,8 +463,6 @@ theorem utf8Bytes_of_stringOfUtf8 {bytes : List UInt8} {text : String}
   split at h
   · simp only [Option.some.injEq] at h; subst h; simp [utf8Bytes, String.fromUTF8]
   · simp at h
-
-/-! ## Proofs: big-endian payloads -/
 
 theorem pow256_pos (width : Nat) : 0 < 256 ^ width := Nat.pow_pos (by decide)
 
@@ -552,7 +518,6 @@ theorem readBigEndian_some (width : Nat) :
             generalize 256 ^ w = M at *
             omega
 
-/-- Comparing quotients, then remainders, is comparing the numbers. -/
 theorem compare_div_mod (a b M : Nat) (hM : 0 < M) :
     (compare (a / M) (b / M)).then (compare (a % M) (b % M)) = compare a b := by
   have ha := Nat.div_add_mod a M
@@ -599,8 +564,6 @@ theorem keyCompare_bigEndian (width : Nat) :
         toNat_ofNat_of_lt (div_lt256 ha), toNat_ofNat_of_lt (div_lt256 hb), ← Ordering.then_assoc,
         compare_div_mod a b _ hpos]
 
-/-! ## Proofs: byte lengths -/
-
 theorem byteLength_le_iff (m n : Nat) : byteLength m ≤ n ↔ m < 256 ^ n := by
   induction n generalizing m with
   | zero =>
@@ -642,8 +605,6 @@ theorem then_of_ne_eq {o : Ordering} (h : o ≠ .eq) (p : Ordering) : o.then p =
 theorem compare_congr {a b c d : Nat} (h1 : a < b ↔ c < d) (h2 : b < a ↔ d < c) :
     compare a b = compare c d := by
   rw [Nat.compare_eq_ite_lt, Nat.compare_eq_ite_lt]; simp only [h1, h2]
-
-/-! ## Proofs: integers -/
 
 theorem pow256_eight : (256 : Nat) ^ 8 = 2 ^ 64 := rfl
 
@@ -785,7 +746,6 @@ theorem parseInteger_some {code : Nat} (hcode : 0x0C ≤ code ∧ code ≤ 0x1C)
       · rw [hnat]; rw [pow256_eight] at hpow; omega
     · simp at hif
 
-/-- A nonnegative integer's code is at least `0x14`; a negative one's is below. -/
 theorem integerWidth_eq_of_code {a b : Int} (ha : a.natAbs < 2 ^ 64) (hb : b.natAbs < 2 ^ 64)
     (h : integerCode a = integerCode b) : integerWidth a = integerWidth b := by
   have := integerWidth_le_eight ha
@@ -858,8 +818,6 @@ theorem keyCompare_encodeInteger {a b : Int} (ha : a.natAbs < 2 ^ 64) (hb : b.na
       fun e => hc (Nat.compare_eq_eq.mp e)
     rw [then_of_ne_eq hne, then_of_ne_eq hne, then_of_ne_eq hne]
 
-/-! ## Proofs: doubles -/
-
 theorem orderedDouble_lt (bits : UInt64) : orderedDouble bits < 256 ^ 8 := by
   have := bits.toNat_lt
   unfold orderedDouble; rw [pow256_eight]; split <;> omega
@@ -900,8 +858,6 @@ theorem compareDouble_eq (a b : UInt64) :
   · exact (Nat.compare_eq_lt.mpr (by omega)).symm
   · exact compare_congr (by omega) (by omega)
 
-/-! ## Proofs: type codes -/
-
 theorem familyOfCode_bytes {code : UInt8} (h : familyOfCode code = some .bytes) : code = 0x01 := by
   unfold familyOfCode at h; split at h <;> (try split at h) <;> simp_all
 
@@ -939,7 +895,6 @@ theorem valid_cons {element : Element} {rest : List Element} :
     validElements (element :: rest) = true ↔ element.valid = true ∧ validElements rest = true := by
   simp [validElements]
 
-/-- A valid element begins with its type code, which is neither `0x00` nor `0xFF`. -/
 theorem encodeElement_head {element : Element} (h : element.valid) :
     ∃ code rest, encodeElement element = code :: rest ∧ code ≠ 0 ∧ code ≠ 0xFF := by
   cases element with
@@ -960,7 +915,6 @@ theorem length_encodeElement_pos {element : Element} (h : element.valid) :
   obtain ⟨code, rest, henc, -, -⟩ := encodeElement_head h
   simp [henc]
 
-/-- After a valid tuple comes a type code, a terminator or the end: never `0xFF`. -/
 theorem head_pack_append {elements : List Element} (h : validElements elements)
     {rest : List UInt8} (hrest : rest.head? ≠ some 0xFF) :
     (pack elements ++ rest).head? ≠ some 0xFF := by
@@ -1066,7 +1020,6 @@ theorem parseTuple_pack (elements : List Element) (h : validElements elements) :
         Option.bind_some]
       simp only [ih helements f (by omega), Option.map_some]
 
-/-- Round trip: a valid tuple unpacks to itself. -/
 theorem unpack_pack (elements : List Element) (h : validElements elements) :
     unpack (pack elements) = some elements :=
   parseTuple_pack elements h _ (Nat.lt_succ_self _)
@@ -1192,7 +1145,6 @@ theorem familyOfCode_mem {code : UInt8} {family : TypeFamily} (h : familyOfCode 
 theorem TypeFamily.code_injective {f g : TypeFamily} (h : f.code = g.code) : f = g := by
   cases f <;> cases g <;> simp_all [TypeFamily.code]
 
-/-- Families occupy disjoint code ranges, ordered as their family codes. -/
 theorem compare_code_of_family_ne {c d : UInt8} {f g : TypeFamily} (hc : familyOfCode c = some f)
     (hd : familyOfCode d = some g) (hfg : f ≠ g) :
     compare c.toNat d.toNat = compare f.code g.code := by
@@ -1312,7 +1264,6 @@ theorem keyCompare_packNested : ∀ (left right : List Element) (leftRest rightR
       rfl
 end
 
-/-- Byte order is FDB's tuple order: comparing packed valid tuples compares their elements. -/
 theorem compare_pack : ∀ (left right : List Element), validElements left → validElements right →
     keyCompare (pack left) (pack right) = compareElements left right
   | [], [], _, _ => rfl
@@ -1357,7 +1308,6 @@ theorem pack_append (a b : List Element) : pack (a ++ b) = pack a ++ pack b := b
   | nil => rfl
   | cons element a ih => rw [List.cons_append, pack_cons, pack_cons, ih, List.append_assoc]
 
-/-- Element encodings parse uniquely when no `0xFF` follows them. -/
 theorem encodeElement_unique {left right : Element} {leftRest rightRest : List UInt8}
     (hleft : left.valid) (hright : right.valid) (hleftRest : leftRest.head? ≠ some 0xFF)
     (hrightRest : rightRest.head? ≠ some 0xFF)
@@ -1373,7 +1323,6 @@ theorem encodeElement_unique {left right : Element} {leftRest rightRest : List U
   simp only [Option.some.injEq, Prod.mk.injEq] at this
   exact this
 
-/-- Bytes in `[pre, pre ++ [0xFF])` extend `pre` by bytes that do not begin with `0xFF`. -/
 theorem between_prefix : ∀ (pre key : List UInt8), keyCompare pre key ≠ .gt →
     keyCompare key (pre ++ [0xFF]) = .lt → ∃ suffix, key = pre ++ suffix ∧ suffix.head? ≠ some 0xFF
   | [], key, _, hlt => by
@@ -1463,8 +1412,6 @@ theorem encodeElement_injective {left right : Element} (hleft : left.valid) (hri
   (encodeElement_unique (leftRest := []) (rightRest := []) hleft hright (by simp) (by simp)
     (by simpa using h)).1
 
-/-- Integers, doubles, booleans and nested tuples are byte-prefix-free: one valid element's encoding
-    begins another's only when the two are equal. -/
 theorem encodeElement_prefix_free {left right : Element} (hleft : left.valid) (hright : right.valid)
     (hfamily : left.family ≠ .bytes ∧ left.family ≠ .string)
     (hprefix : encodeElement left <+: encodeElement right) : left = right := by
@@ -1542,7 +1489,6 @@ theorem length_le_encode (t : Tuple) : t.length ≤ (encode t).length := by
   | nil => simp [encode]
   | cons e t ih => simp [encode, encElem, encodeElement]; omega
 
-/-- A byte string parses with any fuel, since it nests nothing. -/
 theorem parseElement_bytes (fuel : Nat) (value rest : List UInt8) (hrest : rest.head? ≠ some 0xFF) :
     parseElement (fuel + 1) (encElem value ++ rest) = some (.bytes value, rest) := by
   have hcode : familyOfCode 0x01 = some .bytes := rfl
@@ -1604,7 +1550,6 @@ theorem tupleLt_eq (a b : Tuple) :
           rw [keyCompare_swap x y]
           cases keyCompare x y <;> simp [Ordering.swap]
 
-/-- The byte-string API keeps the order theorem: encoded tuples sort as `tupleLt`. -/
 theorem lexLt_encode (a b : Tuple) : lexLt (encode a) (encode b) = tupleLt a b := by
   rw [lexLt_eq, tupleLt_eq, encode_eq_pack, encode_eq_pack,
     compare_pack _ _ (valid_bytes a) (valid_bytes b)]

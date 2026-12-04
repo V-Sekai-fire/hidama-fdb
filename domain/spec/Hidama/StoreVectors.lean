@@ -4,18 +4,15 @@ import Hidama.EntityPacket
 /-!
 # hidama — known vectors of the relational store v1 format (`lake exe store-vectors`)
 
-The gate the C++ codec and every FDB client meet: tuples and the bytes FDB's standard tuple layer
-gives them.
+The gate the C++ codec and every FDB client meet. Expected bytes come from FDB's `design/tuple.md`
+and from FDB's Python binding (`fdb.tuple`, Apache-2.0, run without `libfdb_c`); at ±(2^64 − 1) they
+follow `design/tuple.md`, as `Hidama/Tuple.lean` explains.
 
-* **Encodings.** Each tuple packs to its listed bytes, and those bytes unpack to the tuple. The
-  vectors are the test cases of FDB's `design/tuple.md` and encodings computed with FDB's Python
-  binding (`fdb.tuple`, Apache-2.0, which imports and packs without `libfdb_c`). At ±(2^64 − 1) the
-  Python encoder writes the arbitrary-precision codes `0x1D`/`0x0B`; the vectors follow
-  `design/tuple.md`, Java and Go (`0x1C`/`0x0C`), which the Python decoder also reads.
-* **Order.** The tuples of `fdbOrder` are listed in FDB's tuple order (`fdb.tuple.compare`); their
-  packed bytes must ascend.
-* **Rejected.** Bytes no store key or value may hold must not unpack. Raw bytes typed `0x02`
-  (Unicode string) are the planted control: the gate passes only while they are caught.
+* **Encodings** pack to their bytes and unpack back.
+* **Order**: `fdbOrder` lists tuples in `fdb.tuple.compare` order, so their bytes must ascend.
+* **Rejected**: bytes no key or value may hold. Raw bytes typed `0x02` are the planted control.
+* **Rows**: catalog and row bytes, decoded through the catalog. A string in a bytes column is the
+  planted control.
 -/
 
 namespace Hidama.StoreVectors
@@ -83,7 +80,6 @@ def encodings : List Encoding := [
     [0x14, 0x15, 0x07, 0x15, 0x2A, 0x01, 0x00, 0xFF, 0x01, 0x00]⟩
 ]
 
-/-- Tuples in FDB's tuple order: each sorts strictly below the next. -/
 def fdbOrder : List (List Element) := [
   [.bytes []], [.bytes [], .integer 0], [.bytes [0x00]], [.bytes [0x00, 0x00]], [.bytes [0x00, 0xFF]],
   [.bytes [0x01]], [.bytes [0xFF]],
@@ -135,10 +131,7 @@ def rejected : List Rejected := [
 
 def hexOf (bytes : List UInt8) : String := EntityPacket.hex bytes.toArray
 
-/-! ## Rows and the catalog
-
-Bytes from Python's `fdb.tuple` (the fork's `bindings/python`), so the catalog root and the row layout
-are pinned by a second implementation. -/
+/-! ## Rows and the catalog -/
 
 open Hidama.RelationalStore
 open Hidama.Storage (keyLe keyLt)
@@ -177,7 +170,6 @@ def sameEntry (decoded : Option Entry) (expected : Entry) : Bool :=
       entry.version == expected.version && entry.layout == expected.layout
   | none => false
 
-/-- Each check is a name and whether it holds. -/
 def rowChecks : List (String × Bool) :=
   let root := metaSchemaEntry.row
   let catalog0 := Catalog.add [] greetingVersion0
