@@ -7,7 +7,8 @@ columns…)`, value `(version, value columns…)`. The format fixes only this sh
 hardcoded layout, `metaSchema`: relation 0 (`schema`) at version 0. Every other layout is a `schema`
 row, so a new or changed relation is a data commit.
 
-- **Space**: a u64; space 0 holds the platform's own relations.
+- **Space**: a natural below 2^64 − 1, the integer domain of `Hidama/Tuple.lean`; space 0 holds the
+  platform's own relations.
 - **Relation**: an integer, so a rename rewrites one `schema` row; a string id would put the name in
   every key. 0 is `schema`. A positive id belongs to its space, with its `schema` row there. A
   negative id is pinned by the platform, the same in every space (what netphysd's native code reads
@@ -80,7 +81,7 @@ structure Row where
   value : List Element
 
 def Row.valid (row : Row) : Prop :=
-  row.space < 2 ^ 64 ∧ row.relation.natAbs < 2 ^ 64 ∧ row.version < 2 ^ 64 ∧
+  row.space < integerLimit ∧ row.relation.natAbs < integerLimit ∧ row.version < integerLimit ∧
     validElements row.key = true ∧ validElements row.value = true
 
 def Row.keyBytes (row : Row) : Key := pack (.integer row.space :: .integer row.relation :: row.key)
@@ -215,23 +216,23 @@ theorem decodeRow_some {catalog : Catalog} {key : Key} {value : Val} {row : Row}
           simp only [Option.some.injEq] at h
           subst h
           simp only [Bool.and_eq_true] at hconforms
-          have hk : space.natAbs < 2 ^ 64 ∧ relation.natAbs < 2 ^ 64 ∧
+          have hk : space.natAbs < integerLimit ∧ relation.natAbs < integerLimit ∧
               validElements keyColumns = true := by
             simpa [validElements, Element.valid] using hkeyValid
-          have hv : version.natAbs < 2 ^ 64 ∧ validElements valueColumns = true := by
+          have hv : version.natAbs < integerLimit ∧ validElements valueColumns = true := by
             simpa [validElements, Element.valid] using hvalueValid
           refine ⟨?_, ?_, ?_, layout, hlayout, hconforms.1, hconforms.2⟩
           · rw [← hkeyBytes, Row.keyBytes, Int.toNat_of_nonneg hsigns.1]
           · rw [← hvalueBytes, Row.valueBytes, Int.toNat_of_nonneg hsigns.2]
-          · exact ⟨show space.toNat < 2 ^ 64 by omega, hk.2.1,
-              show version.toNat < 2 ^ 64 by omega, hk.2.2, hv.2⟩
+          · exact ⟨show space.toNat < integerLimit by omega, hk.2.1,
+              show version.toNat < integerLimit by omega, hk.2.2, hv.2⟩
         · simp at h
       · simp at h
     · simp at h
   · simp at h
 
 theorem relation_range {space : Nat} {relation : Int} {row : Row} (hrow : row.valid)
-    (hspace : space < 2 ^ 64) (hrelation : relation.natAbs < 2 ^ 64) :
+    (hspace : space < integerLimit) (hrelation : relation.natAbs < integerLimit) :
     (keyLe (pack [.integer space, .integer relation]) row.keyBytes = true ∧
         keyLt row.keyBytes (pack [.integer space, .integer relation] ++ [0xFF]) = true) ↔
       row.space = space ∧ row.relation = relation := by
@@ -245,7 +246,7 @@ theorem relation_range {space : Nat} {relation : Int} {row : Row} (hrow : row.va
   · rintro ⟨rfl, rfl⟩
     exact ⟨row.key, rfl⟩
 
-theorem space_range {space : Nat} {row : Row} (hrow : row.valid) (hspace : space < 2 ^ 64) :
+theorem space_range {space : Nat} {row : Row} (hrow : row.valid) (hspace : space < integerLimit) :
     (keyLe (pack [.integer space]) row.keyBytes = true ∧
         keyLt row.keyBytes (pack [.integer space] ++ [0xFF]) = true) ↔ row.space = space := by
   have hprefix : validElements [.integer space] = true := by

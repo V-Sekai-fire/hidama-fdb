@@ -13,7 +13,7 @@ each named by the type code FDB's Java binding (`TupleUtil.getCodeFor`) gives it
 | bytes   | `0x01`        | content addresses (SHA-256), opaque payloads; raw bytes are never `0x02` |
 | string  | `0x02`        | names: relations, rule text, accounts                                   |
 | nested  | `0x05`        | tuple-valued columns, such as a schema row's column types                |
-| integer | `0x0C`–`0x1C` | ids, spaces, versions, ticks; any magnitude below 2^64, so every u64 and i64 |
+| integer | `0x0C`–`0x1C` | ids, spaces, versions, ticks; every i64, and every u64 but 2^64 − 1     |
 | double  | `0x21`        | IEEE binary64 by bit pattern, ordered as IEEE `totalOrder`              |
 | boolean | `0x26` `0x27` | flags                                                                   |
 
@@ -26,8 +26,12 @@ Byte strings and strings are not byte-prefix-free (`01 61 00` begins `01 61 00 F
 four families are. Decoding stays unambiguous, and a subspace `[pack p, pack p ++ [0xFF])` holds
 exactly the tuples that extend `p`, because no type code is `0xFF`.
 
-Python's `fdb.tuple` packs 2^64−1 and −(2^64−1) with its arbitrary-precision codes `0x1D`/`0x0B`,
-where `design/tuple.md` and the Java and Go bindings use `0x1C`/`0x0C`; it decodes the store's form.
+Integers stop at ±(2^64 − 2), because the bindings disagree at ±(2^64 − 1). Python's `fdb.tuple` writes
+those two with its arbitrary-precision codes, `1D 08 FF…` and `0B F7 00…` (fork `bindings/`:
+`python/fdb/tuple.py:392,402`), while Java (`TupleUtil.java:330,343`), Go (`tuple.go:261,291,306`)
+and Ruby (`fdbtuple.rb:205,217`) write `0x1C`/`0x0C`. A decoder that took both spellings would give
+one tuple two keys, and key uniqueness rests on equal tuples being equal bytes. Below the edge every
+binding writes the same bytes, and the decoder rejects both spellings of the edge (`integer_edge`).
 -/
 namespace Hidama.TupleCodec
 
@@ -80,9 +84,11 @@ def Element.family : Element → TypeFamily
   | .double _ => .double
   | .boolean _ => .boolean
 
+def integerLimit : Nat := 2 ^ 64 - 1
+
 mutual
 def Element.valid : Element → Bool
-  | .integer value => decide (value.natAbs < 2 ^ 64)
+  | .integer value => decide (value.natAbs < integerLimit)
   | .nested elements => validElements elements
   | .bytes _ | .string _ | .double _ | .boolean _ => true
 
@@ -138,16 +144,20 @@ def integerPayload (value : Int) : Nat :=
 def encodeInteger (value : Int) : List UInt8 :=
   UInt8.ofNat (integerCode value) :: bigEndian (integerWidth value) (integerPayload value)
 
-/-- A magnitude with a spare leading byte is not canonical, so it is rejected. -/
+/-- A magnitude with a spare leading byte is not canonical, and one of 2^64 − 1 is outside the store,
+    so both are rejected. -/
 def parseInteger (code : Nat) (input : List UInt8) : Option (Int × List UInt8) :=
   match compare code 0x14 with
   | .eq => some (0, input)
   | .gt =>
       (readBigEndian (code - 0x14) input).bind fun (magnitude, after) =>
-        if 256 ^ (code - 0x14 - 1) ≤ magnitude then some (Int.ofNat magnitude, after) else none
+        if 256 ^ (code - 0x14 - 1) ≤ magnitude ∧ magnitude < integerLimit then
+          some (Int.ofNat magnitude, after)
+        else none
   | .lt =>
       (readBigEndian (0x14 - code) input).bind fun (complement, after) =>
-        if complement + 256 ^ (0x14 - code - 1) < 256 ^ (0x14 - code) then
+        if complement + 256 ^ (0x14 - code - 1) < 256 ^ (0x14 - code) ∧
+            256 ^ (0x14 - code) - 1 - complement < integerLimit then
           some (-Int.ofNat (256 ^ (0x14 - code) - 1 - complement), after)
         else none
 
@@ -608,6 +618,9 @@ theorem compare_congr {a b c d : Nat} (h1 : a < b ↔ c < d) (h2 : b < a ↔ d <
 
 theorem pow256_eight : (256 : Nat) ^ 8 = 2 ^ 64 := rfl
 
+theorem lt_of_lt_integerLimit {magnitude : Nat} (h : magnitude < integerLimit) : magnitude < 2 ^ 64 := by
+  unfold integerLimit at h; omega
+
 theorem integerWidth_le_eight {value : Int} (h : value.natAbs < 2 ^ 64) : integerWidth value ≤ 8 :=
   (byteLength_le_iff _ 8).mpr (by rw [pow256_eight]; exact h)
 
@@ -643,11 +656,11 @@ theorem integerCode_range {value : Int} (h : value.natAbs < 2 ^ 64) :
   have := integerWidth_le_eight h
   unfold integerCode; split <;> omega
 
-theorem parseInteger_encodeInteger {value : Int} (hvalid : value.natAbs < 2 ^ 64)
+theorem parseInteger_encodeInteger {value : Int} (hvalid : value.natAbs < integerLimit)
     (rest : List UInt8) :
     parseInteger (integerCode value) (bigEndian (integerWidth value) (integerPayload value) ++ rest)
       = some (value, rest) := by
-  have hwidth := integerWidth_le_eight hvalid
+  have hwidth := integerWidth_le_eight (lt_of_lt_integerLimit hvalid)
   have hpayload := integerPayload_lt value
   have hhigh := natAbs_lt_pow_integerWidth value
   rcases Int.lt_trichotomy value 0 with hneg | hzero | hpos
@@ -688,7 +701,7 @@ theorem parseInteger_some {code : Nat} (hcode : 0x0C ≤ code ∧ code ≤ 0x1C)
     {input after : List UInt8} {value : Int} (h : parseInteger code input = some (value, after)) :
     integerCode value = code ∧
       input = bigEndian (integerWidth value) (integerPayload value) ++ after ∧
-      value.natAbs < 2 ^ 64 := by
+      value.natAbs < integerLimit := by
   unfold parseInteger at h
   rcases Nat.lt_trichotomy code 0x14 with hlt | heq | hgt
   · rw [Nat.compare_eq_lt.mpr hlt] at h
@@ -697,6 +710,7 @@ theorem parseInteger_some {code : Nat} (hcode : 0x0C ≤ code ∧ code ≤ 0x1C)
     obtain ⟨hinput, hc⟩ := readBigEndian_some _ _ _ _ hread
     split at hif
     · rename_i hcanon
+      obtain ⟨hcanon, hlimit⟩ := hcanon
       simp only [Option.some.injEq, Prod.mk.injEq] at hif
       obtain ⟨rfl, rfl⟩ := hif
       generalize hn : 0x14 - code = n at *
@@ -716,19 +730,20 @@ theorem parseInteger_some {code : Nat} (hcode : 0x0C ≤ code ∧ code ≤ 0x1C)
       · rw [integerCode_of_neg hneg, hw]; omega
       · rw [integerPayload_of_neg hneg, hw, hnat, hinput]
         congr 2; omega
-      · rw [hnat]; rw [pow256_eight] at hpow; omega
+      · rw [hnat]; exact hlimit
     · simp at hif
   · subst heq
     simp only [(Nat.compare_eq_eq).mpr rfl, Option.some.injEq, Prod.mk.injEq] at h
     obtain ⟨rfl, rfl⟩ := h
     have h0 : integerWidth 0 = 0 := byteLength_zero
-    refine ⟨by simp [integerCode, h0], by simp [h0, bigEndian], by decide⟩
+    refine ⟨by simp [integerCode, h0], by simp [h0, bigEndian], by unfold integerLimit; decide⟩
   · rw [Nat.compare_eq_gt.mpr hgt] at h
     simp only [Option.bind_eq_some_iff] at h
     obtain ⟨⟨magnitude, rest⟩, hread, hif⟩ := h
     obtain ⟨hinput, hm⟩ := readBigEndian_some _ _ _ _ hread
     split at hif
     · rename_i hcanon
+      obtain ⟨hcanon, hlimit⟩ := hcanon
       simp only [Option.some.injEq, Prod.mk.injEq] at hif
       obtain ⟨rfl, rfl⟩ := hif
       generalize hn : code - 0x14 = n at *
@@ -743,7 +758,7 @@ theorem parseInteger_some {code : Nat} (hcode : 0x0C ≤ code ∧ code ≤ 0x1C)
       refine ⟨?_, ?_, ?_⟩
       · rw [integerCode_of_nonneg hnonneg, hw]; omega
       · rw [integerPayload_of_nonneg hnonneg, hw, hnat, hinput]
-      · rw [hnat]; rw [pow256_eight] at hpow; omega
+      · rw [hnat]; exact hlimit
     · simp at hif
 
 theorem integerWidth_eq_of_code {a b : Int} (ha : a.natAbs < 2 ^ 64) (hb : b.natAbs < 2 ^ 64)
@@ -902,7 +917,7 @@ theorem encodeElement_head {element : Element} (h : element.valid) :
   | string value => exact ⟨0x02, _, rfl, by decide, by decide⟩
   | nested elements => exact ⟨0x05, _, rfl, by decide, by decide⟩
   | integer value =>
-      have hvalid : value.natAbs < 2 ^ 64 := by simpa [Element.valid] using h
+      have hvalid : value.natAbs < 2 ^ 64 := lt_of_lt_integerLimit (by simpa [Element.valid] using h)
       have hrange := integerCode_range hvalid
       have htoNat := toNat_integerCode hvalid
       refine ⟨UInt8.ofNat (integerCode value), _, rfl, ?_, ?_⟩ <;> intro heq <;>
@@ -953,10 +968,11 @@ theorem parseElement_encodeElement : ∀ (element : Element) (fuel : Nat) (rest 
       rfl
   | .integer value, fuel, rest, hvalid, hfuel, _ => by
       obtain ⟨f, rfl⟩ : ∃ f, fuel = f + 1 := ⟨fuel - 1, by simp [encodeElement, encodeInteger] at hfuel; omega⟩
-      have hrange : value.natAbs < 2 ^ 64 := by simpa [Element.valid] using hvalid
+      have hlimit : value.natAbs < integerLimit := by simpa [Element.valid] using hvalid
+      have hrange := lt_of_lt_integerLimit hlimit
       simp only [encodeElement, encodeInteger, List.cons_append, parseElement,
         familyOfCode_integerCode hrange, toNat_integerCode hrange,
-        parseInteger_encodeInteger hrange rest, Option.map_some]
+        parseInteger_encodeInteger hlimit rest, Option.map_some]
   | .double bits, fuel, rest, _, hfuel, _ => by
       obtain ⟨f, rfl⟩ : ∃ f, fuel = f + 1 := ⟨fuel - 1, by simp [encodeElement] at hfuel; omega⟩
       have hcode : familyOfCode 0x21 = some .double := rfl
@@ -1130,6 +1146,17 @@ theorem pack_injective {left right : List Element} (hleft : validElements left)
   rw [h, unpack_pack right hright] at this
   exact (Option.some.inj this).symm
 
+/-- Neither binding's spelling of ±(2^64 − 1) decodes, and the domain stops one short of them, so a
+    value the store holds has the same bytes in every binding. -/
+theorem integer_edge :
+    (unpack (0x1C :: List.replicate 8 0xFF)).isNone ∧ (unpack (0x0C :: List.replicate 8 0x00)).isNone ∧
+      (unpack (0x1D :: 0x08 :: List.replicate 8 0xFF)).isNone ∧
+      (unpack (0x0B :: 0xF7 :: List.replicate 8 0x00)).isNone ∧
+      (Element.integer integerLimit).valid = false ∧ (Element.integer (-integerLimit)).valid = false ∧
+      (Element.integer (integerLimit - 1 : Nat)).valid ∧
+      (Element.integer (-(integerLimit - 1 : Nat))).valid := by
+  decide
+
 /-! ## Proofs: byte order is FDB's tuple order -/
 
 theorem familyOfCode_mem {code : UInt8} {family : TypeFamily} (h : familyOfCode code = some family) :
@@ -1158,7 +1185,7 @@ theorem encodeElement_family {element : Element} (h : element.valid) :
     ∃ code rest, encodeElement element = code :: rest ∧ familyOfCode code = some element.family := by
   cases element
   case integer value =>
-    exact ⟨_, _, rfl, familyOfCode_integerCode (by simpa [Element.valid] using h)⟩
+    exact ⟨_, _, rfl, familyOfCode_integerCode (lt_of_lt_integerLimit (by simpa [Element.valid] using h))⟩
   case boolean value => cases value <;> exact ⟨_, _, rfl, rfl⟩
   all_goals exact ⟨_, _, rfl, rfl⟩
 
@@ -1210,8 +1237,8 @@ theorem keyCompare_encodeElement : ∀ (left right : Element) (leftRest rightRes
   | .integer x, b, ra, rb, ha, hb, _, _ => by
       cases b
       case integer y =>
-        have hx : x.natAbs < 2 ^ 64 := by simpa [Element.valid] using ha
-        have hy : y.natAbs < 2 ^ 64 := by simpa [Element.valid] using hb
+        have hx : x.natAbs < 2 ^ 64 := lt_of_lt_integerLimit (by simpa [Element.valid] using ha)
+        have hy : y.natAbs < 2 ^ 64 := lt_of_lt_integerLimit (by simpa [Element.valid] using hb)
         exact keyCompare_encodeInteger hx hy ra rb
       all_goals exact keyCompare_encodeElement_mixed ha hb (by simp [Element.family]) ra rb
   | .double x, b, ra, rb, ha, hb, _, _ => by
@@ -1429,8 +1456,8 @@ theorem encodeElement_prefix_free {left right : Element} (hleft : left.valid) (h
       (List.IsPrefix.eq_of_length ⟨rest, hrest⟩ (h1.trans h2.symm))
   cases left <;> cases right <;> simp [Element.family] at hfamily hsame
   case integer.integer value other =>
-    have hvalue : value.natAbs < 2 ^ 64 := by simpa [Element.valid] using hleft
-    have hother : other.natAbs < 2 ^ 64 := by simpa [Element.valid] using hright
+    have hvalue : value.natAbs < 2 ^ 64 := lt_of_lt_integerLimit (by simpa [Element.valid] using hleft)
+    have hother : other.natAbs < 2 ^ 64 := lt_of_lt_integerLimit (by simpa [Element.valid] using hright)
     have hcodes : integerCode value = integerCode other := by
       have := congrArg UInt8.toNat (show UInt8.ofNat (integerCode value) = UInt8.ofNat (integerCode other) by
         simp only [encodeElement, encodeInteger, List.cons.injEq] at hencLeft hencRight
