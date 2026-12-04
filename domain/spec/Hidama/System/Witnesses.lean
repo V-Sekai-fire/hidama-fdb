@@ -1,0 +1,281 @@
+import Hidama.System.Driver
+/-!
+# hidama — the system witnesses (the model slice, #80)
+
+Witness-DAG nodes, each with gold, invariant, planted-false controls and seeded fuzz:
+
+* `guarded-commit` — the write form over `Storage`: a claim commits, two writers begun on one
+  snapshot cannot both commit, and an untracked read (the control) loses an update.
+* `lease-gold` — the rule-evaluated lease matches the `IslandLease` fold op by op; the epoch stays
+  monotone across release. Controls: the fence removed, and a release that restarts the epoch.
+* `at-most-one-writer` — under crash, partition, drop and `commitUnknown` schedules, no two nodes
+  commit a tick under one island epoch, and the serialized history folds to the store. The same two
+  controls must split the brain; Plausible shrinks each counterexample, the executable replays it,
+  checks it is 1-minimal, and the breadth-first search gives the shortest split in a small scope
+  that it also searches exhaustively, and finds clean, under the correct rules.
+
+The release-reset counterexample is printed as a block for the fork's `lease_differential.cpp`.
+-/
+namespace Hidama.System
+
+open Hidama.Storage (Store)
+open Hidama.RelEngine (Fact)
+open Hidama.IslandLease (Record Op)
+
+def correctConfig : SimConfig := { program := leaseProgram }
+def fencelessConfig : SimConfig := { program := leaseProgram .removed .monotone }
+def resettingConfig : SimConfig := { program := leaseProgram .ownerAndEpoch .resetsToOne }
+
+/-- Plausible budgets: instances per property and the largest generated size. Counts, never time. -/
+def scheduleInstances : Nat := 10000
+def scheduleSize : Nat := 60
+def opInstances : Nat := 2000
+def opSize : Nat := 12
+
+/-- The seeded corpus: 256 seeds from the Plausible seed on, fault schedules of 120 steps. -/
+def corpusSeeds : List UInt64 := (List.range 256).map fun i => UInt64.ofNat (plausibleSeed + i)
+def corpusLength : Nat := 120
+def scheduleCorpus : List (List Step) := corpusSeeds.map (seededSchedule corpusLength)
+def opCorpus : List OpSched := corpusSeeds.map seededOpSched
+
+/-- Small scopes for the breadth-first search. Both controls split the brain inside `controlScope`;
+    `faultScope` spends one of every boundary fault (drop, crash, cut, `commitUnknown`) and a release. -/
+def controlScope : Budget := { ticks := 7, drops := 0, crashes := 0, cuts := 0, unknowns := 0, releases := 1 }
+def faultScope : Budget := { ticks := 4, drops := 1, crashes := 1, cuts := 1, unknowns := 1, releases := 1 }
+def searchLimit : Nat := 4000000
+
+def countWhere {α : Type} (items : List α) (predicate : α → Bool) : Nat := (items.filter predicate).length
+
+def require (condition : Bool) (message : String) : IO Unit :=
+  unless condition do throw <| IO.userError message
+
+/-! ## guarded-commit -/
+
+def freeStore : Store := correctConfig.initial.store
+
+def claimRequest (me now ttl : Nat) : List Fact := requestOfOp 0 (.claim me now ttl)
+
+/-- Begin two claims on one snapshot and commit them in order: how many commit. -/
+def commitsOfPair (beginWith : Program → List Fact → Store → Begin) (pair : Nat × Nat × Nat × Nat) : Nat :=
+  let (first, second, firstNow, secondNow) := pair
+  match beginWith leaseProgram (claimRequest first firstNow 2) freeStore,
+        beginWith leaseProgram (claimRequest second secondNow 2) freeStore with
+  | .ready firstTxn _, .ready secondTxn _ =>
+    let (firstResult, live) := firstTxn.commit freeStore
+    let (secondResult, _) := secondTxn.commit live
+    countWhere [firstResult, secondResult] (· == .ok)
+  | _, _ => 0
+
+def claimPairs : List (Nat × Nat × Nat × Nat) :=
+  [1, 2, 3].flatMap fun first => ([1, 2, 3].filter (· != first)).flatMap fun second =>
+    (List.range 6).flatMap fun firstNow => (List.range 6).map fun secondNow => (first, second, firstNow, secondNow)
+
+def seededPairs : List (Nat × Nat × Nat × Nat) := corpusSeeds.map fun seed =>
+  match lcgDraws 4 seed with
+  | [first, second, firstNow, secondNow] =>
+    let firstNode := first % 3 + 1
+    (firstNode, (firstNode + second % 2) % 3 + 1, firstNow % 11, secondNow % 11)
+  | _ => (1, 2, 0, 0)
+
+def guardedCommitNode : SysNode :=
+  { name := "guarded-commit", deps := [],
+    gold := { label := "gold: a claim on a free island commits (me, epoch 1, now + ttl)", run := do
+      let cases := [1, 2, 3].flatMap fun me => (List.range 11).flatMap fun now => (List.range 4).map (me, now, ·)
+      let wrong := cases.filter fun (me, now, ttl) =>
+        match begin leaseProgram (claimRequest me now ttl) freeStore with
+        | .ready txn _ =>
+          match txn.commit freeStore with
+          | (.ok, after) => recordOfStore after 0 !=
+              some { lease := { island := 0, owner := me, epoch := 1, expiry := now + ttl }, tick := 0 }
+          | _ => true
+        | _ => true
+      require wrong.isEmpty s!"claims that did not commit as expected: {wrong.take 3}"
+      pure s!"{cases.length} claims, all committed" },
+    invariant := { label := "invariant: two claims begun on one snapshot, exactly one commits", run := do
+      let wrong := claimPairs.filter fun pair => commitsOfPair begin pair != 1
+      require wrong.isEmpty s!"pairs where not exactly one committed: {wrong.take 3}"
+      pure s!"{claimPairs.length} pairs, read set validated each time" },
+    controls := [{ label := "control: an untracked read admits the stale second claim (lost update)", run := do
+      match claimPairs.find? fun pair => commitsOfPair beginUntracked pair == 2 with
+      | some pair => pure s!"caught: both claims committed for {pair}"
+      | none => throw <| IO.userError "the untracked control never lost an update" }],
+    fuzz := { label := "fuzz: seeded claim pairs, exactly one commits; untracked, both do", run := do
+      let outcomes := seededPairs.map (commitsOfPair begin)
+      let lost := countWhere seededPairs fun pair => commitsOfPair beginUntracked pair == 2
+      require (outcomes.all (· == 1)) s!"a seeded pair did not commit exactly once: {outcomes.take 16}"
+      require (lost > 0) "the untracked control lost no update on the seeded pairs"
+      pure s!"{seededPairs.length} seeded pairs; the untracked control loses an update on {lost}" } }
+
+/-! ## lease-gold -/
+
+def opGoldControl (label : String) (program : Program) : Check :=
+  { label, run := do
+      let verdict ← checkSeeded opInstances opSize fun (s : OpSched) => opGold program s.start s.ops
+      let (found, shown, shrinks) ← expectCounterexample verdict OpSched.parse
+      require (!opGold program found.start found.ops) s!"the printed counterexample does not diverge: {shown}"
+      require (opGold leaseProgram found.start found.ops) s!"the counterexample also fails the correct rules: {shown}"
+      pure s!"caught after {shrinks} shrinks: {shown}" }
+
+/-- Each op of a schedule with whether the fold writes it. -/
+def foldOutcomes (s : OpSched) : List (Op × Bool) :=
+  (s.ops.foldl (fun (state : Record × List (Op × Bool)) op =>
+    (IslandLease.applyOp state.1 op, state.2 ++ [(op, IslandLease.writes state.1 op)])) (s.start, [])).2
+
+def opKind : Op → String
+  | .claim .. => "claim"
+  | .renew .. => "renew"
+  | .transfer .. => "transfer"
+  | .commit .. => "commit"
+
+def leaseGoldNode : SysNode :=
+  { name := "lease-gold", deps := ["guarded-commit"],
+    gold := { label := "gold: the rules match the IslandLease fold op by op", run := do
+      let verdict ← checkSeeded opInstances opSize fun (s : OpSched) => opGold leaseProgram s.start s.ops
+      expectHolds verdict (countWhere opCorpus fun s => !opGold leaseProgram s.start s.ops) opCorpus.length },
+    invariant := { label := "invariant: the stored epoch never decreases, release included", run := do
+      let verdict ← checkSeeded opInstances opSize fun (s : OpSched) => ruleEpochMonotone leaseProgram s.start s.ops
+      expectHolds verdict (countWhere opCorpus fun s => !ruleEpochMonotone leaseProgram s.start s.ops)
+        opCorpus.length },
+    controls := [opGoldControl "control: fence removed diverges from the fold" (leaseProgram .removed .monotone),
+                 opGoldControl "control: release resets the epoch to 1 diverges from the fold"
+                   (leaseProgram .ownerAndEpoch .resetsToOne)],
+    fuzz := { label := "fuzz: seeded op corpus, clean, every op kind both written and refused, controls diverge", run := do
+      require (opCorpus.all fun s => opGold leaseProgram s.start s.ops) "a seeded op schedule diverged"
+      let outcomes := opCorpus.flatMap foldOutcomes
+      let tally := ["claim", "renew", "transfer", "commit"].map fun kind =>
+        let ofKind := outcomes.filter (opKind ·.1 == kind)
+        (kind, countWhere ofKind (·.2), countWhere ofKind (!·.2))
+      let oneSided := tally.filter fun (_, writes, refusals) => writes == 0 || refusals == 0
+      let fenceless := countWhere opCorpus fun s => !opGold (leaseProgram .removed .monotone) s.start s.ops
+      let resetting := countWhere opCorpus fun s => !opGold (leaseProgram .ownerAndEpoch .resetsToOne) s.start s.ops
+      require oneSided.isEmpty s!"op kinds the corpus never both writes and refuses (kind, writes, refusals): {oneSided}"
+      require (fenceless > 0 && resetting > 0) s!"a control never diverged on the corpus ({fenceless}, {resetting})"
+      pure s!"{opCorpus.length} op schedules, (kind, writes, refusals) {tally}; controls diverge on {fenceless} and {resetting}" } }
+
+/-! ## at-most-one-writer -/
+
+def safeUnder (cfg : SimConfig) (s : Sched) : Bool := (cfg.run s.steps).safe
+
+/-- Exhaustive and clean under the correct rules, and not toothless: a control splits the brain
+    inside the same scope. -/
+def searchClean (name : String) (scope : Budget) (controlName : String) (control : SimConfig) : IO String := do
+  let search := breadthFirst correctConfig (fun s => !s.safe) scope searchLimit
+  match search.found with
+  | some path => throw <| IO.userError s!"the {name} search found a violation: {Sched.render { steps := path }}"
+  | none => require search.exhaustive s!"the {name} search stopped at {search.explored} states"
+  match (breadthFirst control (·.splitBrain) scope searchLimit).found with
+  | some path => pure s!"{name} exhaustive and clean ({search.explored} states), where {controlName} splits in {path.length} steps"
+  | none => throw <| IO.userError s!"{controlName} never splits the brain inside the {name}: the search has no teeth"
+
+/-- The control's counterexample, replayed: it splits the brain under the control, is safe under the
+    correct rules, and no single step can be removed. -/
+def validateSplit (cfg : SimConfig) (found : Sched) (shown : String) : IO Unit := do
+  require (cfg.run found.steps).splitBrain s!"the counterexample does not split the brain on replay: {shown}"
+  require (safeUnder correctConfig found) s!"the counterexample is also unsafe under the correct rules: {shown}"
+  let reducible := (List.range found.steps.length).filter fun i => !safeUnder cfg { steps := found.steps.eraseIdx i }
+  require reducible.isEmpty s!"the counterexample is not 1-minimal (removable steps {reducible}): {shown}"
+
+def splitControl (label : String) (cfg : SimConfig) (verdict : Verdict) : Check :=
+  { label, run := do
+      let (found, shown, shrinks) ← expectCounterexample verdict Sched.parse
+      validateSplit cfg found shown
+      let again ← checkSeeded scheduleInstances scheduleSize (safeUnder cfg)
+      match again with
+      | .counterexample shownAgain _ => require (shownAgain == shown) "Plausible is not deterministic at the fixed seed"
+      | _ => throw <| IO.userError "the second Plausible run did not find the counterexample"
+      let search := breadthFirst cfg (·.splitBrain) controlScope searchLimit
+      match search.found with
+      | some path =>
+        pure s!"caught, {found.steps.length} steps after {shrinks} shrinks, 1-minimal: {shown}; shortest split in the control scope: {path.length} steps {Sched.render { steps := path }}"
+      | none => throw <| IO.userError s!"no split in the control scope ({search.explored} states)" }
+
+def atMostOneWriterNode (fencelessVerdict resettingVerdict : Verdict) : SysNode :=
+  { name := "at-most-one-writer", deps := ["lease-gold"],
+    gold := { label := "gold: the serialized history folds to the store (IslandLease fold)", run := do
+      let verdict ← checkSeeded scheduleInstances scheduleSize fun (s : Sched) =>
+        correctConfig.historyGold (correctConfig.run s.steps)
+      expectHolds verdict (countWhere scheduleCorpus fun steps =>
+        !correctConfig.historyGold (correctConfig.run steps)) scheduleCorpus.length },
+    invariant := { label := "invariant: at most one writer per island epoch, no unknown counted as success", run := do
+      let verdict ← checkSeeded scheduleInstances scheduleSize (safeUnder correctConfig)
+      let summary ← expectHolds verdict (countWhere scheduleCorpus fun steps => !(correctConfig.run steps).safe)
+        scheduleCorpus.length
+      let control ← searchClean "control scope" controlScope "fence removed" fencelessConfig
+      let faults ← searchClean "fault scope" faultScope "release resets the epoch" resettingConfig
+      pure s!"{summary}; {control}; {faults}" },
+    controls := [splitControl "control: fence removed splits the brain" fencelessConfig fencelessVerdict,
+                 splitControl "control: release resets the epoch to 1 splits the brain" resettingConfig resettingVerdict],
+    fuzz := { label := "fuzz: seeded fault schedules, deterministic, clean, non-vacuous, controls split", run := do
+      let runs := scheduleCorpus.map correctConfig.run
+      require (scheduleCorpus.all fun steps => ({ config := correctConfig, schedule := steps } : Harness).deterministic)
+        "a seeded schedule is not deterministic"
+      require (runs.all (·.safe)) "a seeded schedule violated the invariant"
+      let digests := (runs.map (·.digest)).eraseDups.length
+      let failovers := countWhere runs fun s => s.writers.length ≥ 2
+      let ticks := runs.foldl (fun total s => total + s.log.length) 0
+      let fenceless := countWhere scheduleCorpus fun steps => (fencelessConfig.run steps).splitBrain
+      let resetting := countWhere scheduleCorpus fun steps => (resettingConfig.run steps).splitBrain
+      require (digests > 1) "every seeded schedule reached one state: the schedule is no freedom"
+      require (failovers > 0) "no seeded schedule had two writers (no failover happened)"
+      require (fenceless > 0 && resetting > 0) s!"a control never split the brain on the corpus ({fenceless}, {resetting})"
+      pure s!"{scheduleCorpus.length} schedules, {digests} distinct end states, {ticks} committed ticks, {failovers} with failover; controls split {fenceless} and {resetting}" } }
+
+/-! ## The fork replay -/
+
+/-- The committed lease calls of the release-reset counterexample, in store order, as a block for
+    `main` of the fork's `lease_differential.cpp`. Each call expects the monotone release (owner 0,
+    epoch + 1); fork `main` clears the key instead, so the reclaim restarts at epoch 1. -/
+def forkReplay (steps : List Step) : String := Id.run do
+  let committed := ((resettingConfig.run steps).history.filter (·.2)).filterMap fun entry => opOfRequest entry.1
+  let mut store := storeOfRecord correctConfig.freeRecord
+  let mut lines : Array String := #[
+    "\t// hidama system-witnesses (#80), Plausible seed 0x5EED: the release-reset counterexample, shrunk.",
+    "\t// Expected: the monotone release (owner 0, epoch + 1). Fork main clears the key on release, so the",
+    "\t// reclaim restarts at epoch 1 and a second owner commits under epoch 1.",
+    "\t{",
+    "\t\tseed(store, RefRecord{ 0, 0, 0, 0 });" ]
+  for op in committed do
+    let (wrote, after) := serialStep store op
+    store := after
+    let r := (recordOfStore after 0).getD correctConfig.freeRecord
+    lines := lines.push
+      s!"\t\t\{ MemTxn tx\{ &store, \{} }; {call op} expectRec(\"release-reset: {renderOp op}\", readRec(store), RefRecord\{ {r.lease.owner}, {r.lease.epoch}, {r.lease.expiry}, {r.tick} }, {result op}, {wrote}); }"
+  lines := lines.push "\t}"
+  return "\n".intercalate lines.toList
+where
+  serialStep (store : Store) (op : Op) : Bool × Store :=
+    match begin leaseProgram (requestOfOp 0 op) store with
+    | .ready txn _ =>
+      match txn.commit store with
+      | (.ok, after) => (true, after)
+      | _ => (false, store)
+    | _ => (false, store)
+  call : Op → String
+    | .claim me now ttl => s!"netphys::ClaimResult c = netphys::leaseClaim(tx, ZONE, {me}, {now}, {ttl}).get();"
+    | .renew me e now ttl => s!"bool w = netphys::leaseRenew(tx, ZONE, {me}, {e}, {now}, {ttl}).get();"
+    | .transfer frm dst e now ttl => s!"bool w = netphys::leaseTransfer(tx, ZONE, {frm}, {e}, {dst}, {now}, {ttl}).get();"
+    | .commit me e prevTick now ttl =>
+      s!"int o = netphys::leaseCommitTick(tx, ZONE, {me}, {e}, {prevTick}, {now}, {ttl}, \{}).get();"
+  result : Op → String
+    | .claim .. => "c.claimed"
+    | .commit .. => "o == netphys::LEASE_COMMITTED"
+    | _ => "w"
+
+end Hidama.System
+
+open Hidama.System in
+def main : IO Unit := do
+  IO.println s!"system witnesses (Plausible seed {plausibleSeed})"
+  let fencelessVerdict ← checkSeeded scheduleInstances scheduleSize (safeUnder fencelessConfig)
+  let resettingVerdict ← checkSeeded scheduleInstances scheduleSize (safeUnder resettingConfig)
+  let green ← runDag [guardedCommitNode, leaseGoldNode, atMostOneWriterNode fencelessVerdict resettingVerdict]
+  match resettingVerdict with
+  | .counterexample shown _ =>
+    match Sched.parse shown with
+    | some found =>
+      IO.println "release-reset counterexample as a lease_differential.cpp block:"
+      IO.println (forkReplay found.steps)
+    | none => pure ()
+  | _ => pure ()
+  unless green do throw <| IO.userError "system witnesses are red"
+  IO.println "all system witnesses resolved as asserted"

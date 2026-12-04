@@ -19,8 +19,9 @@ jobs:
       - name: Replay the ETNF golden trace (spike 5013)
         run: nix develop --command bash -lc 'cd domain/spec && lake exe etnf-golden ../../spike/5013-entity-etnf/fixtures/packet_golden_full.csv'
 
-  # The witness-DAG executables (four-check gates for FlowRV, SMP, RVWMO and RelEngine). Each runs as
-  # its own step so a red gate names itself.
+  # The witness-DAG executables (four-check gates for FlowRV, SMP, RVWMO, RelEngine and the system
+  # slice). Each runs as its own step so a red gate names itself; the system witnesses build in a
+  # separate step after the baseline gates have run.
   witnesses:
     runs-on: ubuntu-latest
     steps:
@@ -37,6 +38,10 @@ jobs:
         run: nix develop --command bash -lc 'cd domain/spec && lake exe flowrv-rvwmo-witnesses'
       - name: RelEngine witnesses
         run: nix develop --command bash -lc 'cd domain/spec && lake exe relengine-witnesses'
+      - name: Build the system witnesses
+        run: nix develop --command bash -lc 'cd domain/spec && lake build system-witnesses'
+      - name: System witnesses
+        run: nix develop --command bash -lc 'cd domain/spec && lake exe system-witnesses'
 
   # Integration gates (smoke / strong-consistency / ETNF / 400K) run against a real FDB from the
   # flake on a plain Linux runner; added as the milestones land.

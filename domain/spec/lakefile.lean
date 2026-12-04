@@ -29,3 +29,8 @@ lean_exe «flowrv-rvwmo-witnesses» where
 -- Runs the RelEngine frontier witnesses through plausible's deepening ladder.
 lean_exe «relengine-witnesses» where
   root := `Hidama.RelEngineWitnesses
+
+-- Runs the system witnesses of the model slice (guarded commit, lease gold, at-most-one-writer)
+-- through the Hidama-side Plausible driver.
+lean_exe «system-witnesses» where
+  root := `Hidama.System.Witnesses
