@@ -285,6 +285,7 @@ def pinnedFenceless : String :=
   "[tick(B) crash(A) tick(A) deliver(0) tick(A) deliver(0) recover(A) tick(A) deliver(0) tick(B) deliver(0) deliver(0) tick(A) tick(A) deliver(1)]"
 def pinnedResetting : String :=
   "[tick(B) deliver(0) deliver(0) tick(B) deliver(0) deliver(0) release(B) deliver(0) tick(A) deliver(0) deliver(0) deliver(0) tick(A) unknown(0,applied)]"
+def pinnedCounting : String := "[tick(A) deliver(0) deliver(0) tick(A) unknown(0,lost) deliver(0)]"
 
 /-- A pinned schedule, the control it breaks, and how it breaks it. -/
 structure Pin where
@@ -296,7 +297,9 @@ structure Pin where
 def pins : List Pin := [
   { name := "fence removed", config := fencelessConfig, violated := (·.splitBrain), schedule := pinnedFenceless },
   { name := "release resets the epoch", config := resettingConfig, violated := (·.splitBrain),
-    schedule := pinnedResetting }]
+    schedule := pinnedResetting },
+  { name := "commitUnknown counted as success", config := countingConfig, violated := (·.falseBelief),
+    schedule := pinnedCounting }]
 
 def parsePinned (text : String) : IO Sched :=
   match Sched.parse text with
