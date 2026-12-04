@@ -294,7 +294,7 @@
       }
     },
     onState: (p) => {
-      try { feed.ingest(p); sampleClock.record(p.subIndex, p.gid, performance.now()); }
+      try { if (feed.ingest(p)) sampleClock.record(p.subIndex, p.gid, performance.now()); } // a stale packet is not a fresh sample
       catch (e) { console.error("dropping malformed STATE packet:", e.message); } // one bad packet ≠ a dead link
     },
     onReply: (r) => {
