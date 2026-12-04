@@ -68,7 +68,7 @@ function broadcastState(store, gid, sinks) {
 	const bytes = encode({
 		gid, posUm: m.posUm, vel: m.vel, accel: [0, 0, 0],
 		hlc: BigInt(snap.get(key(5, gid)) ?? 0), classOwner: (Class.prop << 24) | (owner & 0xffffff),
-		subIndex: 0, rot: m.rot, payload: new Uint8Array(0),
+		subIndex: ZONE, rot: m.rot, payload: new Uint8Array(0),
 	});
 	for (const sink of sinks) routeDatagram(bytes, sink);
 }
@@ -100,8 +100,8 @@ const sinks = [A.handlers, B.handlers];
 	const out = request(store, A, Op.GRAB, 5, null, sinks);
 	ok(out === Outcome.COMMITTED, "A GRAB cube 5 -> COMMITTED");
 	ok(decodeReply(new Uint8Array([out, 0, 0, 0, 5])).outcome === Outcome.COMMITTED, "A reply decodes COMMITTED");
-	ok(B.net.heldByOther(5, B.player), "B sees cube 5 held by another via the feed");
-	ok(!A.net.heldByOther(5, A.player), "A sees cube 5 as its own, not held-by-other");
+	ok(B.net.heldByOther(ZONE, 5, B.player), "B sees cube 5 held by another via the feed");
+	ok(!A.net.heldByOther(ZONE, 5, A.player), "A sees cube 5 as its own, not held-by-other");
 }
 
 // 2. A throws: a STATE update with a real velocity; B reconciles and predicts the cube forward.
@@ -110,9 +110,9 @@ const sinks = [A.handlers, B.handlers];
 	const motion = { posUm: [300000n, 600000n, 0n], vel: [12000, 0, 0], rot: [0, 0, 0] };
 	const out = request(store, A, Op.STATE, 5, motion, sinks);
 	ok(out === Outcome.COMMITTED, "A STATE (throw) cube 5 -> COMMITTED");
-	const atAck = B.net.track(5).predict(0).posM;
+	const atAck = B.net.track(ZONE, 5).predict(0).posM;
 	ok(Math.abs(atAck[0] - 0.30) < 1e-9 && Math.abs(atAck[1] - 0.60) < 1e-9, "B reconciles the acked position (0.30, 0.60)");
-	const ahead = B.net.track(5).predict(4).posM; // 4 ticks of dead reckoning
+	const ahead = B.net.track(ZONE, 5).predict(4).posM; // 4 ticks of dead reckoning
 	ok(ahead[0] > atAck[0], "B's predictor dead-reckons cube 5 forward along +x between feed samples");
 }
 
@@ -127,7 +127,7 @@ const sinks = [A.handlers, B.handlers];
 	broadcastState(store, 9, sinks); // winner's state goes out
 	const winner = store.begin().get(key(4, 9));
 	const loser = outA === Outcome.COMMITTED ? B : A;
-	ok(loser.net.heldByOther(9, loser.player), "the loser resolves: sees cube 9 held by the winner");
+	ok(loser.net.heldByOther(ZONE, 9, loser.player), "the loser resolves: sees cube 9 held by the winner");
 	// the loser retries and is cleanly denied (no second owner) — contention stays fork-free
 	const retry = request(store, loser, Op.GRAB, 9, null, sinks);
 	ok(retry === Outcome.DENIED, "the loser's retry on cube 9 -> DENIED (single owner holds)");

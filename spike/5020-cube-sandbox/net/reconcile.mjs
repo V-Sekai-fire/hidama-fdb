@@ -17,6 +17,10 @@ const UM_PER_M = 1000000;
 // rest: no extrapolation, snap to the authoritative pose, hold still. 24 codes ≈ 0.024 m/s, well under
 // any real grab/throw (~0.1 m/s ≈ 100 codes), so moving cubes still dead-reckon normally.
 const REST_VEL_CODE = 24;
+// Datagrams reorder, so a packet whose hlc is behind the newest accepted one is stale and dropped. A run
+// this long of them in a row is not reordering but the authority's clock restarting (a world reset);
+// the newest of the run is taken as the start of a new epoch so the cube is never frozen out.
+const STALE_RUN_LIMIT = 8;
 const maxAbs3 = (v) => Math.max(Math.abs(v[0]), Math.abs(v[1]), Math.abs(v[2]));
 
 // A rolling view of one cube from the feed: the last acked position plus the code history the
@@ -29,9 +33,13 @@ class CubeTrack {
 		this.ownerId = 0; // controlling player from classOwner; 0 == free
 		this.hlc = 0n;
 		this.seen = false;
+		this.staleRun = 0;
 	}
 
+	// Returns false when the packet was stale and left the track untouched.
 	ingest(packet) {
+		if (this.seen && BigInt(packet.hlc) < this.hlc && ++this.staleRun < STALE_RUN_LIMIT) return false;
+		this.staleRun = 0;
 		this.posUm = [BigInt(packet.posUm[0]), BigInt(packet.posUm[1]), BigInt(packet.posUm[2])];
 		this.velHist = [this.velHist[1], this.velHist[2], packet.vel.slice(0, 3)];
 		this.rotHist = [this.rotHist[1], this.rotHist[2], this.rotHist[3], packet.rot.slice(0, 3)];
@@ -39,6 +47,7 @@ class CubeTrack {
 		this.ownerId = co ? co.owner : this.ownerId;
 		this.hlc = BigInt(packet.hlc);
 		this.seen = true;
+		return true;
 	}
 
 	// True when the latest authoritative velocity is within the rest deadzone (cube is settled).
@@ -74,7 +83,7 @@ export class SandboxState {
 		return t;
 	}
 
-	ingest(packet) { const t = this.track(packet.subIndex, packet.gid); t.ingest(packet); return t; }
+	ingest(packet) { return this.track(packet.subIndex, packet.gid).ingest(packet); }
 
 	// The track for one island's cube, or undefined if unseen.
 	get(zone, gid) { return this.tracks.get(SandboxState.key(zone, gid)); }

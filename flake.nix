@@ -32,6 +32,20 @@
         } // localeEnv);
 
         # `nix flake check` runs the spec build + integration gates (filled in per milestone).
-        checks = { };
+        checks = {
+          # The browser client's offline tests, under the flake's pinned nodejs. Every file runs so a
+          # red run names all of its failures, not just the first.
+          cube-sandbox-client = pkgs.runCommand "cube-sandbox-client-tests"
+            { nativeBuildInputs = [ pkgs.nodejs ]; } ''
+            cd ${./spike/5020-cube-sandbox}
+            status=0
+            for suite in selftest loopback hazards; do
+              echo "== net/$suite.mjs"
+              node net/$suite.mjs || status=1
+            done
+            [ "$status" -eq 0 ] || exit 1
+            touch $out
+          '';
+        };
       });
 }
