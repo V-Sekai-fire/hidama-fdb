@@ -14,6 +14,10 @@ lean_lib Hidama
 lean_exe «etnf-golden» where
   root := `Hidama.GoldenReplay
 
+-- Checks the relational store's format against known FDB tuple-layer vectors and its rejected bytes.
+lean_exe «store-vectors» where
+  root := `Hidama.StoreVectors
+
 -- Runs the FlowRV frontier witnesses through plausible's deepening ladder.
 lean_exe «flowrv-witnesses» where
   root := `Hidama.FlowRVWitnesses

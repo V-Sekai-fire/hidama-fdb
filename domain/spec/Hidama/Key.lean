@@ -5,6 +5,9 @@ import Hidama.Types
 The ETNF→FDB mapping and the native record encoding at the level M0 needs: round-trip, encode
 injectivity, and no-NULL (absence is a missing tuple, never a sentinel). Expanded in later
 milestones; CI's `spec` job builds this.
+
+Superseded by `Hidama/RelationalStore.lean`, the relational store v1, where a value is a tuple that
+starts with its catalog version. No spec builds on this model; step 3b removes it with the old layouts.
 -/
 
 namespace Hidama.Record

@@ -18,6 +18,8 @@ jobs:
         run: nix develop --command bash -lc 'cd domain/spec && lake build'
       - name: Replay the ETNF golden trace (spike 5013)
         run: nix develop --command bash -lc 'cd domain/spec && lake exe etnf-golden ../../spike/5013-entity-etnf/fixtures/packet_golden_full.csv'
+      - name: Check the store format against FDB tuple-layer vectors
+        run: nix develop --command bash -lc 'cd domain/spec && lake exe store-vectors'
 
   # The witness-DAG executables (four-check gates for FlowRV, SMP, RVWMO, RelEngine and the system
   # slice). Each runs as its own step so a red gate names itself; the system witnesses build in a

@@ -1,6 +1,7 @@
 import Hidama.Types
 import Hidama.Key
 import Hidama.Tuple
+import Hidama.RelationalStore
 import Hidama.Value
 import Hidama.Storage
 import Hidama.Mem

@@ -7,6 +7,9 @@ metadata within a catalog version (RFD §"Encoding: the information-theoretic op
 is a list of attribute *domains*; a tuple of attribute values is bit-packed to each domain's
 minimum (bool → 1 bit, domain of N → ⌈log₂N⌉ bits), the catalog version carried once as a prefix,
 and the whole byte-aligned a single time at the end (≤7 slack bits per tuple). Core Lean only.
+
+Parked: the relational store v1 stores values as FDB tuple-layer tuples (`Hidama/RelationalStore.lean`),
+because round trips dominate cost and any FDB client must read them. No spec uses this codec.
 -/
 
 namespace Hidama.ValueCodec
