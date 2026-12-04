@@ -92,13 +92,161 @@ def SimConfig.initial (cfg : SimConfig) : SimState :=
   { store := storeOfFacts leaseSchema (freeIsland (toString cfg.island)),
     nodes := (List.range cfg.nodeCount).map fun index => { id := index + 1 } }
 
+/-! ## Node decisions (rules over the node's view) -/
+
+inductive Decision where
+  | idle
+  | send (request : List Fact)
+  | exhausted (query : String)
+
+def decisionDb (cfg : SimConfig) (node : NodeState) : Db :=
+  { facts := cfg.program.seed ++ node.view ++
+      [fact "me" [toString node.id], fact "now" [toString node.now], fact "island" [toString cfg.island]],
+    rules := cfg.decisionRules }
+
+def chooseRequest (cfg : SimConfig) (node : NodeState) : Decision :=
+  let db := decisionDb cfg node
+  let me := toString node.id
+  let now := toString node.now
+  let ttl := toString cfg.ttl
+  match queryAll db "send_commit" 3 with
+  | none => .exhausted "send_commit"
+  | some ([island, epoch, prevTick] :: _) =>
+    .send [fact "req_island" [island], fact "req_commit" [me, island, epoch, prevTick, now, ttl]]
+  | some _ =>
+    match queryAll db "send_claim" 1 with
+    | none => .exhausted "send_claim"
+    | some ([island] :: _) => .send [fact "req_island" [island], fact "req_claim" [me, island, now, ttl]]
+    | some _ => .idle
+
 /-! ## Steps -/
 
-/-- Not written yet: every step leaves the state unchanged. -/
-def SimState.step (_cfg : SimConfig) (s : SimState) (_step : Step) : SimState := s
+/-- Begin a request on the live store. A denial refreshes the view at once; a ready transaction
+    becomes a completion event and the node waits for its reply. -/
+def issue (cfg : SimConfig) (s : SimState) (index : Nat) (request : List Fact) : SimState :=
+  let node := s.node index
+  match begin cfg.program request s.store with
+  | .denied snapshot =>
+    let s := s.setNode index { node with view := snapshot }
+    { s with history := s.history ++ [(request, false)] }
+  | .ready txn snapshot =>
+    let sequence := node.sequence + 1
+    let s := s.setNode index { node with view := snapshot, waiting := true, waited := 0, sequence }
+    { s with pending := s.pending ++ [.completion node.id sequence request txn] }
+  | .exhausted query => s.addError query
 
-def SimConfig.run (cfg : SimConfig) (steps : List Step) : SimState :=
-  steps.foldl (SimState.step cfg) cfg.initial
+def tickNode (cfg : SimConfig) (s : SimState) (index : Nat) : SimState :=
+  let node := s.node index
+  let clocked := { node with now := min (node.now + 1) cfg.clockLimit }
+  match node.up, node.waiting, node.cut with
+  | false, _, _ => s.setNode index clocked
+  | true, true, _ =>
+    if clocked.waited + 1 ≥ cfg.timeoutTicks then
+      s.setNode index { clocked with waiting := false, waited := 0, view := [] }
+    else s.setNode index { clocked with waited := clocked.waited + 1 }
+  | true, false, true => s.setNode index clocked
+  | true, false, false =>
+    let viewed := if clocked.view.isEmpty
+      then { clocked with view := islandFacts leaseSchema s.store (toString cfg.island) } else clocked
+    let s := s.setNode index viewed
+    match chooseRequest cfg viewed with
+    | .idle => s
+    | .send request => issue cfg s index request
+    | .exhausted query => s.addError query
+
+/-- The scheduler asks a node to give its island back; it does if its view says it holds it. -/
+def releaseNode (cfg : SimConfig) (s : SimState) (index : Nat) : SimState :=
+  let node := s.node index
+  match node.up && !node.cut && !node.waiting with
+  | false => s
+  | true =>
+    match queryAll (decisionDb cfg node) "send_release" 2 with
+    | none => s.addError "send_release"
+    | some ([island, epoch] :: _) =>
+      issue cfg s index [fact "req_island" [island], fact "req_release" [toString node.id, island, epoch]]
+    | some _ => s
+
+def isTickCommit (request : List Fact) : Bool := request.any (·.rel == "req_commit")
+
+/-- Apply a commit to the store: history in store order, and the tick log with the epoch the write
+    landed under (the stored epoch the transaction read, unchanged since by read-set validation). -/
+def applyCommit (cfg : SimConfig) (s : SimState) (source : Nat) (request : List Fact) (after : Store) :
+    SimState :=
+  let history := s.history ++ [(request, true)]
+  match isTickCommit request, recordOfStore s.store cfg.island, recordOfStore after cfg.island with
+  | true, some before, some later =>
+    { s with store := after, history,
+             log := s.log ++ [{ island := cfg.island, writer := source, epoch := before.lease.epoch,
+                                tick := later.tick }] }
+  | true, _, _ => { s.addError "tick log decode" with store := after, history }
+  | false, _, _ => { s with store := after, history }
+
+/-- A completion reaches the store. A partitioned source loses it. `injected` is a `commitUnknown`
+    fault: the commit happens or not as it says, and the node only learns `unknown`. -/
+def complete (cfg : SimConfig) (s : SimState) (source sequence : Nat) (request : List Fact) (txn : Txn)
+    (injected : Option Bool) : SimState :=
+  let answer (state : SimState) (outcome : ReplyOutcome) (view : List Fact) : SimState :=
+    { state with pending := state.pending ++ [.reply source sequence request outcome view] }
+  match (s.node (source - 1)).cut, injected with
+  | true, _ => s
+  | false, some false => answer s .unknown []
+  | false, _ =>
+    match txn.commit s.store with
+    | (.ok, after) =>
+      answer (applyCommit cfg s source request after) (if injected.isSome then .unknown else .committed)
+        (islandFacts leaseSchema after (toString cfg.island))
+    | _ => answer s (if injected.isSome then .unknown else .conflict) []
+
+/-- A reply reaches its node. A down, cut or no-longer-waiting node never sees it. -/
+def receive (s : SimState) (destination sequence : Nat) (request : List Fact) (outcome : ReplyOutcome)
+    (view : List Fact) : SimState :=
+  let index := destination - 1
+  let node := s.node index
+  match node.up && !node.cut && node.waiting && node.sequence == sequence with
+  | false => s
+  | true =>
+    let settled := { node with waiting := false, waited := 0 }
+    match outcome with
+    | .committed =>
+      let believed := match isTickCommit request, recordOfFacts view with
+        | true, some r =>
+          settled.believed ++ [{ island := r.lease.island, writer := node.id, epoch := r.lease.epoch,
+                                 tick := r.tick }]
+        | _, _ => settled.believed
+      s.setNode index { settled with view, believed }
+    | .conflict => s.setNode index { settled with view := [] }
+    | .unknown => s.setNode index { settled with view := [] }
+
+def deliver (cfg : SimConfig) (s : SimState) (index : Nat) (injected : Option Bool) : SimState :=
+  match takeAt s.pending index with
+  | none => s
+  | some (event, rest) =>
+    match event, injected with
+    | .completion source sequence request txn, _ =>
+      complete cfg { s with pending := rest } source sequence request txn injected
+    | .reply destination sequence request outcome view, none =>
+      receive { s with pending := rest } destination sequence request outcome view
+    | .reply .., some _ => s
+
+def updateNode (cfg : SimConfig) (s : SimState) (node : Nat) (change : NodeState → NodeState) : SimState :=
+  let index := node % cfg.nodeCount
+  s.setNode index (change (s.node index))
+
+def SimState.step (cfg : SimConfig) (s : SimState) : Step → SimState
+  | .tick node => tickNode cfg s (node % cfg.nodeCount)
+  | .deliver index => deliver cfg s index none
+  | .drop index =>
+    match takeAt s.pending index with
+    | some (_, rest) => { s with pending := rest }
+    | none => s
+  | .crash node => updateNode cfg s node fun n => { n with up := false, view := [], waiting := false, waited := 0 }
+  | .recover node => updateNode cfg s node fun n => { n with up := true }
+  | .cut node => updateNode cfg s node fun n => { n with cut := true }
+  | .heal node => updateNode cfg s node fun n => { n with cut := false }
+  | .unknown index applied => deliver cfg s index (some applied)
+  | .release node => releaseNode cfg s (node % cfg.nodeCount)
+
+def SimConfig.run (cfg : SimConfig) (steps : List Step) : SimState := steps.foldl (SimState.step cfg) cfg.initial
 
 /-! ## Properties -/
 
