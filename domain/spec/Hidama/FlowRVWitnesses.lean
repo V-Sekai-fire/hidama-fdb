@@ -24,4 +24,6 @@ def main : IO Unit := do
   IO.println "frontier coverage:"
   check nodeFrontier
   IO.println s!"frontier reached {frontierGroups.length} groups of {frontier.length}; maximal = {frontierTotal} mnemonics (riscv-opcodes c950683)"
+  IO.println "candidate check — planted controls:"
+  checkPlantedControls
   IO.println "all FlowRV frontier witnesses resolved as asserted"

@@ -59,4 +59,25 @@ def Node.holds {α} [Inhabited α] (n : Node α) : Bool :=
 def Node.run {α} [Inhabited α] (n : Node α) : IO (α × Nat × TraceEntry) :=
   resolve n.query n.candidate n.readback n.levels
 
+/-- Planted-false controls for the candidate check: in each, the candidate predicate contradicts the
+    readback. A runner that accepts either one checks nothing beyond the readback. -/
+def plantedNoneWithCandidate : Node Nat :=
+  { query := "planted: readback finds none, candidate admits 3",
+    readback := fun _ => { value := 0, found := false, budgetHit := false },
+    candidate := fun _ index => index == 3, expect := .provablyNone }
+
+def plantedWitnessRejected : Node Nat :=
+  { query := "planted: readback finds 5, candidate rejects it",
+    readback := fun _ => { value := 5, found := true, witnessIdx := 5, budgetHit := false },
+    candidate := fun _ _ => false, expect := .found 5 }
+
+def plantedControls : List (Node Nat) := [plantedNoneWithCandidate, plantedWitnessRejected]
+
+/-- Fails unless `Node.run` rejects every planted control. -/
+def checkPlantedControls : IO Unit := do
+  for node in plantedControls do
+    match ← node.run.toBaseIO with
+    | .error _ => IO.println s!"  rejected  <-  {node.query}"
+    | .ok _ => throw <| IO.userError s!"planted control '{node.query}' was accepted"
+
 end Hidama.WitnessDag
