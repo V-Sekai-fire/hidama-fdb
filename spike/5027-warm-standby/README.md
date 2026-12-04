@@ -8,8 +8,8 @@ Follow-on de-risk spike for the one wall spike 5025 hit: TTL-expiry failover fro
 for ~**999 ms** (= the full lease TTL ≈ 64 ticks @ 64 Hz). This spike proves (or bounds) the **warm
 standby** fix: a standby that claims on a **health signal**, with a **monotonic-epoch fence** as the
 split-brain guard. Reuses the 5025 apparatus — scratch fork `fdbserver` (7.3.82) on its own ports
-(never weftspun 4700/8200/8210), the deterministic sim, union-find islanding (MuJoCo-islands
-stand-in, `mjENBL_ISLAND`), the lease. Self-cleaning `run_local.sh` with **PID-scoped kills** (no
+(never weftspun 4700/8200/8210), the deterministic sim, union-find islanding (a stand-in for the
+guest's union-find over AABB overlap, `sleepIslandPass`), the lease. Self-cleaning `run_local.sh` with **PID-scoped kills** (no
 `pkill` — that tripped an exit-144 on this desk).
 
 ## What was added to the primitive
