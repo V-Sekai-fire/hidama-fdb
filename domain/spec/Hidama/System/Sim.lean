@@ -28,14 +28,32 @@ open Hidama.RelEngine (Fact Rule Db)
 open Hidama.IslandLease (Record)
 open Hidama.FlowRVSmp (fnvOff fnvB fnvW)
 
-/-- A committed tick: who wrote it, under which stored epoch, and the tick it produced. -/
-structure LogEntry where
-  island : Nat
-  writer : Nat
-  epoch  : Nat
-  tick   : Nat
+/-- One turn of an owner's world: the ops it stepped and the writes it staged, named by the node and
+    that node's turn count. Each tick commit of an owner loop carries the payload of its turn. -/
+structure Payload where
+  node : Nat := 0
+  turn : Nat := 0
   deriving Repr, DecidableEq
 
+/-- A committed tick: who wrote it, under which stored epoch, the tick it produced, and its payload. -/
+structure LogEntry where
+  island  : Nat
+  writer  : Nat
+  epoch   : Nat
+  tick    : Nat
+  payload : Payload := {}
+  deriving Repr, DecidableEq
+
+/-- A tick commit an owner staged and has not resolved: the epoch and tick it commits from, and the
+    payload its world stepped for it. -/
+structure Attempt where
+  epoch    : Nat
+  prevTick : Nat
+  payload  : Payload
+  deriving Repr, DecidableEq
+
+/-- A node. The last five fields are an owner loop's world: whether it runs, the epoch it holds, the
+    payloads it has stepped through, how many turns it stepped, and its unresolved attempt. -/
 structure NodeState where
   id       : Nat
   up       : Bool := true
@@ -46,6 +64,11 @@ structure NodeState where
   waited   : Nat := 0
   sequence : Nat := 0
   believed : List LogEntry := []
+  worldUp  : Bool := false
+  epoch    : Nat := 0
+  applied  : List Payload := []
+  turns    : Nat := 0
+  attempt  : Option Attempt := none
 
 /-- How a node's transaction driver treats a `commitUnknown` reply. `reread` believes nothing and
     reads the island again before it acts. `countAsSuccess` is a planted-false control: it takes its
@@ -61,6 +84,33 @@ inductive UnknownHandling where
   | replayRecognizingOwnCommit
   deriving Repr, DecidableEq
 
+/-- The loop around the tick commit. `noWorld` is the node of #80: it has no world, and a timeout or
+    a conflict makes it read the island again. The other three run a world that steps once per turn
+    before the commit, as netphysd's owner loop does, and drop it when fenced. Each takes a 1020, or a
+    wait that timed out with its commit still in flight, as `LEASE_CONFLICT`, and replays a
+    `commitUnknown` inside the call.
+    * `netphysdToday` keeps its in-memory tick and steps again with a new payload. It recognizes its
+      own commit only on a replay (#129's recognizer).
+    * `recognizeAnyAttempt` is the same, but it also takes a refused first attempt as its own commit
+      when the tick is one past the commit's under its epoch.
+    * `resendSameAttempt` keeps the staged attempt and sends the same payload on later turns until
+      the attempt resolves, without stepping, and recognizes on any attempt (the remedy on #116). -/
+inductive OwnerLoop where
+  | noWorld
+  | netphysdToday
+  | recognizeAnyAttempt
+  | resendSameAttempt
+  deriving Repr, DecidableEq
+
+def OwnerLoop.runsWorld : OwnerLoop → Bool
+  | .noWorld => false
+  | _ => true
+
+def OwnerLoop.recognizesFirstAttempt : OwnerLoop → Bool
+  | .recognizeAnyAttempt => true
+  | .resendSameAttempt => true
+  | _ => false
+
 structure SimConfig where
   program         : Program
   decisionRules   : List Rule := nodeRules
@@ -69,29 +119,39 @@ structure SimConfig where
   ttl             : Nat := 2
   timeoutTicks    : Nat := 2
   unknownHandling : UnknownHandling := .reread
+  ownerLoop       : OwnerLoop := .noWorld
+
+/-- Whether a refused replay may be read as the node's own landed commit. -/
+def SimConfig.recognizesReplay (cfg : SimConfig) : Bool :=
+  match cfg.ownerLoop, cfg.unknownHandling with
+  | .noWorld, .replayRecognizingOwnCommit => true
+  | .noWorld, _ => false
+  | _, _ => true
 
 /-- Clocks stop where the seed's tick order ends, so `plus(now, ttl)` always has an answer. -/
 def SimConfig.clockLimit (cfg : SimConfig) : Nat := leaseHorizon - cfg.ttl
 
-/-- What a replaying driver concluded about a tick commit that came back unknown: fenced out, or its
-    own commit landed. `leaseHeld` is whether the stored lease was still the node's under the commit's
-    epoch at that moment. -/
-structure ReplayVerdict where
+/-- What a driver concluded about a tick commit the guard refused: fenced out, or its own commit
+    landed. `leaseHeld` is whether the stored lease was still the node's under the commit's epoch at
+    that moment; `replayed` is whether the refusal came on a replay after `commitUnknown`. -/
+structure FenceVerdict where
   node      : Nat
   island    : Nat
   epoch     : Nat
   fenced    : Bool
   leaseHeld : Bool
+  replayed  : Bool
   deriving Repr, DecidableEq
 
 structure SimState where
   store    : Store
   nodes    : List NodeState
+  island   : Nat := 0
   pending  : List Event := []
   log      : List LogEntry := []
   history  : List (List Fact × Bool) := []
   errors   : List String := []
-  verdicts : List ReplayVerdict := []
+  verdicts : List FenceVerdict := []
 
 inductive Step where
   | tick (node : Nat)
@@ -116,7 +176,7 @@ def SimConfig.freeRecord (cfg : SimConfig) : Record :=
   { lease := { island := cfg.island, owner := 0, epoch := 0, expiry := 0 }, tick := 0 }
 
 def SimConfig.initial (cfg : SimConfig) : SimState :=
-  { store := storeOfFacts leaseSchema (freeIsland (toString cfg.island)),
+  { store := storeOfFacts leaseSchema (freeIsland (toString cfg.island)), island := cfg.island,
     nodes := (List.range cfg.nodeCount).map fun index => { id := index + 1 } }
 
 /-! ## Node decisions (rules over the node's view) -/
@@ -164,6 +224,43 @@ def settleBegin (s : SimState) (index : Nat) (request : List Fact) : Begin → S
 def issue (cfg : SimConfig) (s : SimState) (index : Nat) (request : List Fact) : SimState :=
   settleBegin s index request (begin cfg.program request s.store)
 
+def isTickCommit (request : List Fact) : Bool := request.any (·.rel == "req_commit")
+
+/-- The payload a tick commit carries; a node without a world sends none. -/
+def payloadOfRequest (request : List Fact) : Payload :=
+  (request.findSome? fun requested =>
+    match requested.rel, requested.args.map String.toNat? with
+    | "req_payload", [some node, some turn] => some { node, turn }
+    | _, _ => none).getD {}
+
+/-- A tick commit the guard refused. It is the node's own landed commit when the lease is still the
+    node's under the commit's epoch, the tick is one past the commit's, and the driver recognizes on
+    this attempt: the node then believes it, with the payload this attempt carries. Otherwise it is a
+    fence verdict. -/
+def refusedCommit (cfg : SimConfig) (s : SimState) (index : Nat) (request : List Fact) (begun : Begin)
+    (replayed : Bool) : SimState :=
+  match opOfRequest request with
+  | some (.commit _ epoch prevTick _ _) =>
+    let node := s.node index
+    let stored := recordOfStore s.store cfg.island
+    let leaseHeld := stored.any fun r => r.lease.owner == node.id && r.lease.epoch == epoch
+    let landed := leaseHeld && stored.any (·.tick == prevTick + 1)
+    let recognizes := match replayed with
+      | true => cfg.recognizesReplay
+      | false => cfg.ownerLoop.recognizesFirstAttempt
+    let ownCommit := landed && recognizes
+    let s := settleBegin s index request begun
+    let refreshed := s.node index
+    let s := match ownCommit with
+      | true =>
+        s.setNode index { refreshed with attempt := none, believed := refreshed.believed ++
+          [({ island := cfg.island, writer := node.id, epoch, tick := prevTick + 1,
+              payload := payloadOfRequest request } : LogEntry)] }
+      | false => s
+    { s with verdicts := s.verdicts ++
+      [({ node := node.id, island := cfg.island, epoch, fenced := !ownCommit, leaseHeld, replayed } : FenceVerdict)] }
+  | _ => settleBegin s index request begun
+
 def tickNode (cfg : SimConfig) (s : SimState) (index : Nat) : SimState :=
   let node := s.node index
   let clocked := { node with now := min (node.now + 1) cfg.clockLimit }
@@ -195,8 +292,6 @@ def releaseNode (cfg : SimConfig) (s : SimState) (index : Nat) : SimState :=
       issue cfg s index [fact "req_island" [island], fact "req_release" [toString node.id, island, epoch]]
     | some _ => s
 
-def isTickCommit (request : List Fact) : Bool := request.any (·.rel == "req_commit")
-
 /-- Apply a commit to the store: history in store order, and the tick log with the epoch the write
     landed under (the stored epoch the transaction read, unchanged since by read-set validation). -/
 def applyCommit (cfg : SimConfig) (s : SimState) (source : Nat) (request : List Fact) (after : Store) :
@@ -206,7 +301,7 @@ def applyCommit (cfg : SimConfig) (s : SimState) (source : Nat) (request : List 
   | true, some before, some later =>
     { s with store := after, history,
              log := s.log ++ [{ island := cfg.island, writer := source, epoch := before.lease.epoch,
-                                tick := later.tick }] }
+                                tick := later.tick, payload := payloadOfRequest request }] }
   | true, _, _ => { s.addError "tick log decode" with store := after, history }
   | false, _, _ => { s with store := after, history }
 
@@ -233,27 +328,12 @@ def expectedView (cfg : SimConfig) (snapshot request : List Fact) : List Fact :=
   | .ready txn _ => islandFacts leaseSchema txn.view (toString cfg.island)
   | _ => snapshot
 
-/-- The replaying drivers after a `commitUnknown` reply begin the same request again on the live store.
-    A refused tick commit is a fence verdict, unless the recognizing driver finds its own commit
-    landed: the lease still the node's under the commit's epoch, and the tick one past the commit's. -/
+/-- The replaying drivers after a `commitUnknown` reply begin the same request again on the live store,
+    as `leaseCommitTick` does through `onError`. A refused tick commit is judged by `refusedCommit`. -/
 def replayRequest (cfg : SimConfig) (s : SimState) (index : Nat) (request : List Fact) : SimState :=
   let begun := begin cfg.program request s.store
-  match begun, opOfRequest request with
-  | .denied _, some (.commit _ epoch prevTick _ _) =>
-    let node := s.node index
-    let stored := recordOfStore s.store cfg.island
-    let leaseHeld := stored.any fun r => r.lease.owner == node.id && r.lease.epoch == epoch
-    let landed := leaseHeld && stored.any (·.tick == prevTick + 1)
-    let ownCommit := landed && cfg.unknownHandling == .replayRecognizingOwnCommit
-    let s := settleBegin s index request begun
-    let s := match ownCommit with
-      | true =>
-        let refreshed := s.node index
-        s.setNode index { refreshed with believed := refreshed.believed ++
-          [({ island := cfg.island, writer := node.id, epoch, tick := prevTick + 1 } : LogEntry)] }
-      | false => s
-    { s with verdicts := s.verdicts ++
-      [({ node := node.id, island := cfg.island, epoch, fenced := !ownCommit, leaseHeld } : ReplayVerdict)] }
+  match begun, isTickCommit request with
+  | .denied _, true => refusedCommit cfg s index request begun true
   | _, _ => settleBegin s index request begun
 
 /-- A reply reaches its node. A down, cut or no-longer-waiting node never sees it. While it waits, a
@@ -270,15 +350,14 @@ def receive (cfg : SimConfig) (s : SimState) (destination sequence : Nat) (reque
       let believed := match isTickCommit request, recordOfFacts view with
         | true, some r =>
           settled.believed ++ [{ island := r.lease.island, writer := node.id, epoch := r.lease.epoch,
-                                 tick := r.tick }]
+                                 tick := r.tick, payload := payloadOfRequest request }]
         | _, _ => settled.believed
-      s.setNode index { settled with view, believed }
+      s.setNode index { settled with view, believed, attempt := none }
     match outcome, cfg.unknownHandling with
     | .committed, _ => believe view
     | .unknown, .countAsSuccess => believe (expectedView cfg node.view request)
     | .unknown, .reread => s.setNode index { settled with view := [] }
-    | .unknown, .replay => replayRequest cfg (s.setNode index settled) index request
-    | .unknown, .replayRecognizingOwnCommit => replayRequest cfg (s.setNode index settled) index request
+    | .unknown, _ => replayRequest cfg (s.setNode index settled) index request
     | .conflict, _ => s.setNode index { settled with view := [] }
 
 def deliver (cfg : SimConfig) (s : SimState) (index : Nat) (injected : Option Bool) : SimState :=
@@ -317,6 +396,8 @@ def SimConfig.run (cfg : SimConfig) (steps : List Step) : SimState := steps.fold
 def atMostOneWriter (log : List LogEntry) : Bool :=
   log.all fun a => log.all fun b => a.island != b.island || a.epoch != b.epoch || a.writer == b.writer
 
+/-- A node only believes commits that landed, payload included: the payload it believes at a tick is
+    the payload logged at that tick. -/
 def noUnknownCountedAsSuccess (s : SimState) : Bool :=
   s.nodes.all fun node => node.believed.all s.log.contains
 
@@ -324,8 +405,29 @@ def noUnknownCountedAsSuccess (s : SimState) : Bool :=
     still holds. -/
 def noFalseFence (s : SimState) : Bool := s.verdicts.all fun v => !v.fenced || !v.leaseHeld
 
+/-- The owner's world has stepped through the durable log and at most one pending attempt, so a hot
+    ghost that replays the log stays with it. A pending attempt is the owner's staged one, or a tick
+    commit of its still in flight: a commit that timed out may yet land. The owner is the node with a
+    world under the stored lease; a stale owner is fenced on its next commit and drops its world. -/
+def appliedMatchesLog (s : SimState) : Bool :=
+  match s.nodes.any (·.worldUp) with
+  | false => true
+  | true =>
+    let logged := s.log.map (·.payload)
+    let stored := recordOfStore s.store s.island
+    s.nodes.all fun node =>
+      let owner := node.worldUp && stored.any fun r => r.lease.owner == node.id && r.lease.epoch == node.epoch
+      let inFlight := s.pending.filterMap fun event =>
+        match event with
+        | .completion source _ request _ =>
+          if source == node.id && isTickCommit request then some (payloadOfRequest request) else none
+        | .reply .. => none
+      let pendingPayloads := node.attempt.toList.map (·.payload) ++ inFlight
+      !owner || node.applied == logged || pendingPayloads.any fun p => node.applied == logged ++ [p]
+
 def SimState.safe (s : SimState) : Bool :=
-  s.errors.isEmpty && atMostOneWriter s.log && noUnknownCountedAsSuccess s && noFalseFence s
+  s.errors.isEmpty && atMostOneWriter s.log && noUnknownCountedAsSuccess s && noFalseFence s &&
+    appliedMatchesLog s
 
 /-- The planted-false controls must break the writer property itself, with no evaluation error. -/
 def SimState.splitBrain (s : SimState) : Bool := s.errors.isEmpty && !atMostOneWriter s.log
@@ -335,6 +437,18 @@ def SimState.falseBelief (s : SimState) : Bool := s.errors.isEmpty && !noUnknown
 
 /-- A node is told it is fenced out of an island it still holds, with no evaluation error. -/
 def SimState.falseFence (s : SimState) : Bool := s.errors.isEmpty && !noFalseFence s
+
+/-- The owner's world runs ahead of the durable log, with no evaluation error. -/
+def SimState.aheadOfLog (s : SimState) : Bool := s.errors.isEmpty && !appliedMatchesLog s
+
+/-- Some property breaks, with no evaluation error. -/
+def SimState.broken (s : SimState) : Bool := s.errors.isEmpty && !s.safe
+
+/-- The names of the properties a state breaks. -/
+def SimState.brokenProperties (s : SimState) : List String :=
+  [("atMostOneWriter", atMostOneWriter s.log), ("noUnknownCountedAsSuccess", noUnknownCountedAsSuccess s),
+   ("noFalseFence", noFalseFence s), ("appliedMatchesLog", appliedMatchesLog s)].filterMap fun (name, holds) =>
+    if holds then none else some name
 
 def SimConfig.historyGold (cfg : SimConfig) (s : SimState) : Bool :=
   s.errors.isEmpty && historyAgrees cfg.freeRecord s.history s.store
@@ -351,12 +465,19 @@ def digestFacts (acc : UInt64) (facts : List Fact) : UInt64 :=
   facts.foldl (fun a f => f.args.foldl digestText (digestText a f.rel)) (digestNat acc facts.length)
 def digestStore (acc : UInt64) (store : Store) : UInt64 :=
   store.foldl (fun a kv => digestBytes (digestBytes a kv.1) kv.2) (digestNat acc store.length)
+def digestPayload (acc : UInt64) (p : Payload) : UInt64 := digestNat (digestNat acc p.node) p.turn
 def digestLog (acc : UInt64) (entries : List LogEntry) : UInt64 :=
-  entries.foldl (fun a e => digestNat (digestNat (digestNat (digestNat a e.island) e.writer) e.epoch) e.tick)
+  entries.foldl (fun a e =>
+    digestPayload (digestNat (digestNat (digestNat (digestNat a e.island) e.writer) e.epoch) e.tick) e.payload)
     (digestNat acc entries.length)
 def digestNode (acc : UInt64) (n : NodeState) : UInt64 :=
   let a := digestBool (digestBool (digestBool (digestNat (digestNat acc n.id) n.now) n.up) n.cut) n.waiting
-  digestLog (digestFacts (digestNat (digestNat a n.waited) n.sequence) n.view) n.believed
+  let a := digestLog (digestFacts (digestNat (digestNat a n.waited) n.sequence) n.view) n.believed
+  let a := n.applied.foldl digestPayload (digestNat (digestNat (digestBool a n.worldUp) n.epoch) n.applied.length)
+  let a := digestNat a n.turns
+  match n.attempt with
+  | none => fnvB a 0
+  | some attempt => digestPayload (digestNat (digestNat (fnvB a 1) attempt.epoch) attempt.prevTick) attempt.payload
 def digestEvent (acc : UInt64) : Event → UInt64
   | .completion source sequence request txn =>
     let a := digestFacts (digestNat (digestNat (fnvB acc 1) source) sequence) request
@@ -372,9 +493,10 @@ def digestEvent (acc : UInt64) : Event → UInt64
       | .unknown => 2
     digestFacts (fnvB a code) view
 
-def digestVerdicts (acc : UInt64) (verdicts : List ReplayVerdict) : UInt64 :=
+def digestVerdicts (acc : UInt64) (verdicts : List FenceVerdict) : UInt64 :=
   verdicts.foldl (fun a v =>
-    digestBool (digestBool (digestNat (digestNat (digestNat a v.node) v.island) v.epoch) v.fenced) v.leaseHeld)
+    digestBool (digestBool (digestBool (digestNat (digestNat (digestNat a v.node) v.island) v.epoch) v.fenced)
+      v.leaseHeld) v.replayed)
     (digestNat acc verdicts.length)
 
 def SimState.digest (s : SimState) : UInt64 :=

@@ -19,6 +19,12 @@ Witness-DAG nodes, each with gold, invariant, planted-false controls and seeded 
   `leaseCommitTick` does through `onError`, is never told it is fenced out of an island it still
   holds when it recognizes its own landed commit, and a lease that moved still fences it. The
   control is fork `main`'s replay, which reads that commit as fenced.
+* `applied-matches-log` — owner loops that run a world, as netphysd does: each turn steps the world
+  and commits the turn's payload. Under the same-attempt resend (the remedy on #116), the owner's
+  world is always the durable log plus at most one pending attempt, a node believes only payloads
+  that landed, and no fence is false, also when a timed-out commit lands late. The controls are
+  netphysd today, which steps again after `LEASE_CONFLICT`, and a loop that recognizes its own commit
+  on any attempt while it steps again.
 * `pinned-counterexamples` — the shrunk counterexamples, pinned as regression schedules.
 
 The release-reset counterexample is printed as a block for the fork's `lease_differential.cpp`.
@@ -35,6 +41,9 @@ def resettingConfig : SimConfig := { program := leaseProgram .ownerAndEpoch .res
 def countingConfig : SimConfig := { program := leaseProgram, unknownHandling := .countAsSuccess }
 def replayConfig : SimConfig := { program := leaseProgram, unknownHandling := .replay }
 def recognizingConfig : SimConfig := { program := leaseProgram, unknownHandling := .replayRecognizingOwnCommit }
+def netphysdTodayConfig : SimConfig := { program := leaseProgram, ownerLoop := .netphysdToday }
+def anyAttemptConfig : SimConfig := { program := leaseProgram, ownerLoop := .recognizeAnyAttempt }
+def resendConfig : SimConfig := { program := leaseProgram, ownerLoop := .resendSameAttempt }
 
 /-- Plausible budgets: instances per property and the largest generated size. Counts, never time. -/
 def scheduleInstances : Nat := 10000
@@ -54,6 +63,11 @@ def controlScope : Budget := { ticks := 7, drops := 0, crashes := 0, cuts := 0, 
 def faultScope : Budget := { ticks := 4, drops := 1, crashes := 1, cuts := 1, unknowns := 1, releases := 1 }
 /-- Enough ticks for a lease to expire and move while a `commitUnknown` reply waits. -/
 def tickScope : Budget := { ticks := 7, drops := 0, crashes := 0, cuts := 0, unknowns := 1, releases := 0 }
+/-- Owner loops: enough ticks for a commit to time out, land late and be sent again. `turnScope` adds
+    a drop, a crash and a `commitUnknown`; `releaseScope` has one tick less and a release instead of
+    the crash. Neither has a cut: the step's time budget does not allow it. -/
+def turnScope : Budget := { ticks := 6, drops := 1, crashes := 1, cuts := 0, unknowns := 1, releases := 0 }
+def releaseScope : Budget := { ticks := 5, drops := 1, crashes := 0, cuts := 0, unknowns := 1, releases := 1 }
 def searchLimit : Nat := 4000000
 
 def countWhere {α : Type} (items : List α) (predicate : α → Bool) : Nat := (items.filter predicate).length
@@ -187,17 +201,18 @@ def validateViolation (cfg : SimConfig) (violated : SimState → Bool) (found : 
     (correct : SimConfig := correctConfig) : IO Unit := do
   require (violated (cfg.run found.steps)) s!"the counterexample does not break the property on replay: {shown}"
   require (safeUnder correct found) s!"the counterexample is also unsafe under the correct configuration: {shown}"
-  let reducible := (List.range found.steps.length).filter fun i => !safeUnder cfg { steps := found.steps.eraseIdx i }
+  let reducible := (List.range found.steps.length).filter fun i => violated (cfg.run (found.steps.eraseIdx i))
   require reducible.isEmpty s!"the counterexample is not 1-minimal (removable steps {reducible}): {shown}"
 
-/-- A planted-false control at the fixed seed: Plausible finds and shrinks a counterexample, the replay
-    confirms it, and the breadth-first search gives the shortest one inside the scope. -/
+/-- A planted-false control at the fixed seed: Plausible finds and shrinks a counterexample to `holds`,
+    the replay confirms it, and the breadth-first search gives the shortest one inside the scope. -/
 def violationControl (label : String) (cfg : SimConfig) (violated : SimState → Bool) (scopeName : String)
-    (scope : Budget) (verdict : Verdict) (correct : SimConfig := correctConfig) : Check :=
+    (scope : Budget) (verdict : Verdict) (correct : SimConfig := correctConfig)
+    (holds : Sched → Bool := safeUnder cfg) : Check :=
   { label, run := do
       let (found, shown, shrinks) ← expectCounterexample verdict Sched.parse
       validateViolation cfg violated found shown correct
-      let again ← checkSeeded scheduleInstances scheduleSize (safeUnder cfg)
+      let again ← checkSeeded scheduleInstances scheduleSize holds
       match again with
       | .counterexample shownAgain _ => require (shownAgain == shown) "Plausible is not deterministic at the fixed seed"
       | _ => throw <| IO.userError "the second Plausible run did not find the counterexample"
@@ -279,6 +294,58 @@ def noFalseFenceNode (replayVerdict : Verdict) : SysNode :=
         require (trueFence run && run.safe) s!"the moved-lease fence does not replay safely: {Sched.render { steps := path }}"
         pure s!"{scheduleCorpus.length} schedules; the recognizing replay found its own landed commit {recognized} times; fork main's replay is falsely fenced on {falseFences}; a lease that moved fences the recognizing replay in {path.length} steps {Sched.render { steps := path }}" } }
 
+/-! ## applied-matches-log -/
+
+/-- #129's moved-lease schedule: B claims after A's lease expired, so A's replay is truly fenced. -/
+def movedLeaseFence : String :=
+  "[tick(A) deliver(0) tick(B) tick(B) tick(B) deliver(0) tick(A) deliver(0) unknown(0,applied) deliver(1)]"
+
+def appliedMatchesLogNode (todayVerdict anyAttemptVerdict : Verdict) : SysNode :=
+  { name := "applied-matches-log", deps := ["no-false-fence"],
+    gold := { label := "gold: under the same-attempt resend, the serialized history folds to the store", run := do
+      let verdict ← checkSeeded scheduleInstances scheduleSize fun (s : Sched) =>
+        resendConfig.historyGold (resendConfig.run s.steps)
+      expectHolds verdict (countWhere scheduleCorpus fun steps =>
+        !resendConfig.historyGold (resendConfig.run steps)) scheduleCorpus.length },
+    invariant := { label := "invariant: under the same-attempt resend, the owner's world is the log plus at most one pending attempt, each belief has the logged payload, and no fence is false", run := do
+      let verdict ← checkSeeded scheduleInstances scheduleSize (safeUnder resendConfig)
+      let summary ← expectHolds verdict (countWhere scheduleCorpus fun steps => !(resendConfig.run steps).safe)
+        scheduleCorpus.length
+      let turns ← searchClean resendConfig "turn scope" turnScope "netphysd today" netphysdTodayConfig (·.broken)
+      let releases ← searchClean resendConfig "release scope" releaseScope "netphysd today" netphysdTodayConfig
+        (·.broken)
+      pure s!"{summary}; {turns}; {releases}" },
+    controls := [
+      violationControl "control: netphysd today steps its world again after LEASE_CONFLICT" netphysdTodayConfig
+        (·.broken) "turn scope" turnScope todayVerdict resendConfig,
+      violationControl "control: recognizing any attempt believes a payload that did not land" anyAttemptConfig
+        (·.falseBelief) "turn scope" turnScope anyAttemptVerdict resendConfig
+        fun s => !(anyAttemptConfig.run s.steps).falseBelief],
+    fuzz := { label := "fuzz: the resend recognizes its own commit on a later turn, also one that landed after its wait timed out, and a moved lease still fences it; both controls are caught, and netphysd today is falsely fenced across turns", run := do
+      let runs := scheduleCorpus.map resendConfig.run
+      let verdicts := runs.flatMap (·.verdicts)
+      let laterTurn := countWhere verdicts fun v => !v.fenced && !v.replayed
+      let trueFences := countWhere verdicts fun v => v.fenced && !v.leaseHeld
+      let steps := runs.foldl (fun total r => r.nodes.foldl (fun t n => t + n.turns) total) 0
+      let today := countWhere scheduleCorpus fun steps => (netphysdTodayConfig.run steps).broken
+      let anyAttempt := countWhere scheduleCorpus fun steps => (anyAttemptConfig.run steps).falseBelief
+      require (runs.all (·.safe)) "a seeded schedule is unsafe under the same-attempt resend"
+      require (laterTurn > 0) "no resend recognized its own commit on a later turn on the corpus"
+      require (today > 0 && anyAttempt > 0) s!"a control was never caught on the corpus ({today}, {anyAttempt})"
+      let moved ← match Sched.parse movedLeaseFence with
+        | some found => pure found
+        | none => throw <| IO.userError "the moved-lease schedule does not parse"
+      let fenced := resendConfig.run moved.steps
+      require (fenced.verdicts.any (fun v => v.fenced && !v.leaseHeld) && fenced.safe)
+        "a lease that moved no longer fences the resend on #129's schedule"
+      let crossTurn ← match (breadthFirst netphysdTodayConfig (·.falseFence) turnScope searchLimit).found with
+        | some path => pure path
+        | none => throw <| IO.userError "netphysd today is never falsely fenced across turns inside the turn scope"
+      let resent := resendConfig.run crossTurn
+      require (resent.safe && resent.verdicts.any fun v => !v.fenced && !v.replayed)
+        s!"the resend does not recognize its late-landed commit on {Sched.render { steps := crossTurn }}"
+      pure s!"{scheduleCorpus.length} schedules, {steps} world steps; the resend recognized its own commit on a later turn {laterTurn} times and was truly fenced {trueFences} times; netphysd today breaks a property on {today}, and recognizing any attempt believes a payload that did not land on {anyAttempt}; #129's moved-lease schedule still fences the resend; netphysd today is falsely fenced across turns in {crossTurn.length} steps {Sched.render { steps := crossTurn }}, where the commit lands after the wait timed out and the resend recognizes it" } }
+
 /-! ## The fork replay -/
 
 /-- The committed lease calls of the release-reset counterexample, in store order, as a block for
@@ -349,6 +416,12 @@ def pins : List Pin := [
   { name := "fork main's replay", config := replayConfig, violated := (·.falseFence), schedule := pinnedReplay,
     correct := recognizingConfig }]
 
+/-- A payload as the node letter and its turn, as in `A2`; a node without a world sends none (`-`). -/
+def renderPayload (payload : Payload) : String :=
+  match payload.node with
+  | 0 => "-"
+  | node => s!"{nodeLetter (node - 1)}{payload.turn}"
+
 def parsePinned (text : String) : IO Sched :=
   match Sched.parse text with
   | some s => pure s
@@ -362,7 +435,7 @@ def neighbours (steps : List Step) (seed : UInt64) : List (List Step) :=
     [steps.eraseIdx position, steps.take position ++ [inserted] ++ steps.drop position]
 
 def pinnedNode : SysNode :=
-  { name := "pinned-counterexamples", deps := ["at-most-one-writer", "no-false-fence"],
+  { name := "pinned-counterexamples", deps := ["at-most-one-writer", "no-false-fence", "applied-matches-log"],
     gold := { label := "gold: under its correct configuration each pinned history folds to the store", run := do
       let epochs ← pins.mapM fun pin => do
         let s ← parsePinned pin.schedule
@@ -382,9 +455,10 @@ def pinnedNode : SysNode :=
           let run := pin.config.run s.steps
           let writers := run.log.map fun e => (e.writer, e.epoch)
           let unlanded := run.nodes.flatMap fun node =>
-            (node.believed.filter (!run.log.contains ·)).map fun e => (e.writer, e.epoch, e.tick)
+            (node.believed.filter (!run.log.contains ·)).map fun e => (e.writer, e.epoch, e.tick, renderPayload e.payload)
           let fences := (run.verdicts.filter (·.fenced)).map fun v => (v.node, v.epoch, v.leaseHeld)
-          pure s!"broken, 1-minimal, (writer, epoch) log {writers}, believed but not landed (writer, epoch, tick) {unlanded}, fenced (node, epoch, lease held) {fences}" },
+          let worlds := (run.nodes.filter (·.worldUp)).map fun node => (node.id, node.applied.map renderPayload)
+          pure s!"broken ({", ".intercalate run.brokenProperties}), 1-minimal, (writer, epoch) log {writers}, logged payloads {run.log.map (renderPayload ·.payload)}, worlds (node, applied) {worlds}, believed but not landed (writer, epoch, tick, payload) {unlanded}, fenced (node, epoch, lease held) {fences}" },
     fuzz := { label := "fuzz: seeded neighbours of each pin stay safe under its correct configuration", run := do
       let counts ← pins.mapM fun pin => do
         let s ← parsePinned pin.schedule
@@ -397,6 +471,15 @@ def pinnedNode : SysNode :=
 
 end Hidama.System
 
+/-- The peak resident set from `/proc/self/status` (Linux), for the step's memory budget. -/
+def peakMemory : IO String := do
+  try
+    let status ← IO.FS.readFile "/proc/self/status"
+    match (status.splitOn "\n").find? (·.startsWith "VmHWM:") with
+    | some line => pure (line.replace "VmHWM:" "").trimAscii.toString
+    | none => pure "unknown"
+  catch _ => pure "unknown"
+
 open Hidama.System in
 def main : IO Unit := do
   IO.println s!"system witnesses (Plausible seed {plausibleSeed})"
@@ -404,8 +487,12 @@ def main : IO Unit := do
   let resettingVerdict ← checkSeeded scheduleInstances scheduleSize (safeUnder resettingConfig)
   let countingVerdict ← checkSeeded scheduleInstances scheduleSize (safeUnder countingConfig)
   let replayVerdict ← checkSeeded scheduleInstances scheduleSize (safeUnder replayConfig)
+  let todayVerdict ← checkSeeded scheduleInstances scheduleSize (safeUnder netphysdTodayConfig)
+  let anyAttemptVerdict ← checkSeeded scheduleInstances scheduleSize fun (s : Sched) =>
+    !(anyAttemptConfig.run s.steps).falseBelief
   let green ← runDag [guardedCommitNode, leaseGoldNode,
-    atMostOneWriterNode fencelessVerdict resettingVerdict countingVerdict, noFalseFenceNode replayVerdict, pinnedNode]
+    atMostOneWriterNode fencelessVerdict resettingVerdict countingVerdict, noFalseFenceNode replayVerdict,
+    appliedMatchesLogNode todayVerdict anyAttemptVerdict, pinnedNode]
   match resettingVerdict with
   | .counterexample shown _ =>
     match Sched.parse shown with
@@ -414,5 +501,6 @@ def main : IO Unit := do
       IO.println (forkReplay found.steps)
     | none => pure ()
   | _ => pure ()
+  IO.println s!"system witnesses peak memory {← peakMemory}"
   unless green do throw <| IO.userError "system witnesses are red"
   IO.println "all system witnesses resolved as asserted"
