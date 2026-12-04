@@ -329,20 +329,25 @@ def pinnedFenceless : String :=
 def pinnedResetting : String :=
   "[tick(B) deliver(0) deliver(0) tick(B) deliver(0) deliver(0) release(B) deliver(0) tick(A) deliver(0) deliver(0) deliver(0) tick(A) unknown(0,applied)]"
 def pinnedCounting : String := "[tick(A) deliver(0) deliver(0) tick(A) unknown(0,lost) deliver(0)]"
+def pinnedReplay : String := "[tick(A) deliver(0) deliver(0) tick(A) unknown(0,applied) deliver(0)]"
 
-/-- A pinned schedule, the control it breaks, and how it breaks it. -/
+/-- A pinned schedule, the control it breaks, how it breaks it, and the correct configuration it is
+    safe under. -/
 structure Pin where
   name     : String
   config   : SimConfig
   violated : SimState → Bool
   schedule : String
+  correct  : SimConfig := correctConfig
 
 def pins : List Pin := [
   { name := "fence removed", config := fencelessConfig, violated := (·.splitBrain), schedule := pinnedFenceless },
   { name := "release resets the epoch", config := resettingConfig, violated := (·.splitBrain),
     schedule := pinnedResetting },
   { name := "commitUnknown counted as success", config := countingConfig, violated := (·.falseBelief),
-    schedule := pinnedCounting }]
+    schedule := pinnedCounting },
+  { name := "fork main's replay", config := replayConfig, violated := (·.falseFence), schedule := pinnedReplay,
+    correct := recognizingConfig }]
 
 def parsePinned (text : String) : IO Sched :=
   match Sched.parse text with
@@ -357,34 +362,36 @@ def neighbours (steps : List Step) (seed : UInt64) : List (List Step) :=
     [steps.eraseIdx position, steps.take position ++ [inserted] ++ steps.drop position]
 
 def pinnedNode : SysNode :=
-  { name := "pinned-counterexamples", deps := ["at-most-one-writer"],
-    gold := { label := "gold: under the correct rules each pinned history folds to the store", run := do
+  { name := "pinned-counterexamples", deps := ["at-most-one-writer", "no-false-fence"],
+    gold := { label := "gold: under its correct configuration each pinned history folds to the store", run := do
       let epochs ← pins.mapM fun pin => do
         let s ← parsePinned pin.schedule
-        let run := correctConfig.run s.steps
-        require (correctConfig.historyGold run) s!"the {pin.name} pin's history does not fold to the store"
+        let run := pin.correct.run s.steps
+        require (pin.correct.historyGold run) s!"the {pin.name} pin's history does not fold to the store"
         pure s!"{pin.name}: tick epochs {run.log.map (·.epoch)}"
       pure (", ".intercalate epochs) },
-    invariant := { label := "invariant: each pinned schedule is safe under the correct rules", run := do
+    invariant := { label := "invariant: each pinned schedule is safe under its correct configuration", run := do
       for pin in pins do
         let s ← parsePinned pin.schedule
-        require (safeUnder correctConfig s) s!"the {pin.name} pin is unsafe under the correct rules"
+        require (safeUnder pin.correct s) s!"the {pin.name} pin is unsafe under its correct configuration"
       pure s!"{pins.length} pins safe" },
     controls := pins.map fun pin =>
       { label := s!"control: the {pin.name} pin breaks the property", run := do
           let s ← parsePinned pin.schedule
-          validateViolation pin.config pin.violated s pin.schedule
+          validateViolation pin.config pin.violated s pin.schedule pin.correct
           let run := pin.config.run s.steps
           let writers := run.log.map fun e => (e.writer, e.epoch)
           let unlanded := run.nodes.flatMap fun node =>
             (node.believed.filter (!run.log.contains ·)).map fun e => (e.writer, e.epoch, e.tick)
-          pure s!"broken, 1-minimal, (writer, epoch) log {writers}, believed but not landed (writer, epoch, tick) {unlanded}" },
-    fuzz := { label := "fuzz: seeded neighbours of each pin stay safe under the correct rules", run := do
+          let fences := (run.verdicts.filter (·.fenced)).map fun v => (v.node, v.epoch, v.leaseHeld)
+          pure s!"broken, 1-minimal, (writer, epoch) log {writers}, believed but not landed (writer, epoch, tick) {unlanded}, fenced (node, epoch, lease held) {fences}" },
+    fuzz := { label := "fuzz: seeded neighbours of each pin stay safe under its correct configuration", run := do
       let counts ← pins.mapM fun pin => do
         let s ← parsePinned pin.schedule
         let near := neighbours s.steps plausibleSeed.toUInt64
-        let unsafeNear := countWhere near fun steps => !(correctConfig.run steps).safe
-        require (unsafeNear == 0) s!"{unsafeNear} neighbours of the {pin.name} pin are unsafe under the correct rules"
+        let unsafeNear := countWhere near fun steps => !(pin.correct.run steps).safe
+        require (unsafeNear == 0)
+          s!"{unsafeNear} neighbours of the {pin.name} pin are unsafe under its correct configuration"
         pure near.length
       pure s!"{counts.foldl (· + ·) 0} neighbours, all safe" } }
 
