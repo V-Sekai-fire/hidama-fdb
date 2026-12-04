@@ -378,6 +378,18 @@ theorem Catalog.mem_of_lookup {catalog : Catalog} {space : Nat} {relation : Int}
   simp only [Bool.and_eq_true, beq_iff_eq] at hmatch
   exact ⟨found, List.mem_of_find?_eq_some hfound, hmatch.1.1, hmatch.1.2, rfl⟩
 
+/-- The empty catalog answers only the root lookup, so it is valid. -/
+theorem Catalog.valid_nil : Catalog.valid [] := by
+  have root : ∀ {space relation version layout},
+      Catalog.lookup [] space relation version = some layout → layout = metaSchema := by
+    intro space relation version layout h
+    unfold Catalog.lookup Catalog.find at h
+    split at h
+    · exact (Option.some.inj h).symm
+    · simp at h
+  intro space relation version otherVersion layout otherLayout h1 h2
+  rw [root h1, root h2]
+
 /-- `add` keeps every relation's key columns fixed across its versions. -/
 theorem Catalog.add_valid {catalog catalog' : Catalog} {entry : Entry} (hvalid : catalog.valid)
     (hadd : catalog.add entry = some catalog') : catalog'.valid := by

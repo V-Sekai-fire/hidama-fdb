@@ -1332,6 +1332,18 @@ theorem compare_pack : ∀ (left right : List Element), validElements left → v
         compare_pack as bs ha2 hb2]
       rfl
 
+/-- Evaluator terms are packed elements, so term equality and order are byte comparisons. -/
+theorem term_bytes {left right : Element} (hleft : left.valid) (hright : right.valid) :
+    (pack [left] = pack [right] ↔ left = right) ∧
+      keyCompare (pack [left]) (pack [right]) = compareElement left right := by
+  have hl : validElements [left] := by simp [validElements, hleft]
+  have hr : validElements [right] := by simp [validElements, hright]
+  refine ⟨⟨fun h => ?_, fun h => by rw [h]⟩, ?_⟩
+  · simpa using pack_injective hl hr h
+  · rw [compare_pack _ _ hl hr]
+    simp only [compareElements]
+    cases h : compareElement left right <;> rfl
+
 /-! ## Proofs: a subspace is a range -/
 
 theorem valid_append {a b : List Element} :
