@@ -3,10 +3,11 @@
 #
 # Spike 5025 - deterministic cube sim + contact islanding + predictive merge broad-phase.
 #
-# Throwaway stand-in for the guest's MuJoCo constraint-island detection (the production source is
-# MuJoCo's own islands - mjData fields nisland/island_dofadr/... behind the mjENBL_ISLAND enable-bit,
-# read directly by the resident guest mjc_world_guest.c; there is no separate island-builder): the
-# union-find here only mimics that partition. Axis-aligned unit cubes, fixed dt, semi-implicit Euler,
+# Throwaway stand-in for the guest's island pass. The production island source is the MuJoCo guest's
+# own deterministic union-find over AABB overlap (sleepIslandPass in fdbserver/workloads/guests/
+# mjc_world_guest.c of the fork): union over ascending body index, the representative is the minimum
+# body index, published in CubePose.flags >> 8. It is not MuJoCo's native constraint islands. The
+# union-find here follows that rule. Axis-aligned unit cubes, fixed dt, semi-implicit Euler,
 # floor plane, pairwise AABB impulse resolution. Determinism bar = same host + same code + same seed
 # -> bit-identical (all state is IEEE-754 double, hashed raw).
 import struct, hashlib
