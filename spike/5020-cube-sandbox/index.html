@@ -124,7 +124,6 @@
   import { NetphysClient, Status } from "./net/transport.mjs";
   import { SandboxState } from "./net/reconcile.mjs";
   import { SampleClock } from "./net/sample-clock.mjs";
-  import { GrabSession } from "./net/grab-session.mjs";
   import { quatToCodes } from "./net/rot.mjs";
 
   const GRAB_RANGE = 0.28, CUBE = 0.18, GRID = 4;
@@ -242,15 +241,8 @@
   const PLAYER = (Math.random() * 0xffffff) >>> 0; // this tab's 24-bit id, fits classOwner.owner
   const feed = new SandboxState(); // authoritative STATE packets, keyed by (island zone, gid)
   const sampleClock = new SampleClock(); // when each cube last got a feed sample (predictor lag)
-  const session = new GrabSession({
-    send: (op, gid) => client.send(op, gid, PLAYER),
-    onRevert: (gid, reason) => {
-      if (reason === "timeout") console.warn("no reply to GRAB", gid);
-      const box = cubes[CONFIG.cubeOfGid(gid)];
-      if (box) { box.metadata.held = null; box.material.emissiveColor = box.material.diffuseColor.scale(0.14); }
-    },
-    replyTimeoutMs: REPLY_TIMEOUT_MS,
-  });
+  const mine = new Map(); // gid -> "held": cubes this tab holds and streams upstream
+  const replyWatch = new Map(); // gid -> watchdog timer id for a pending grab reply
   let netStatus = Status.down, lastOutcome = "";
   const gidOf = (box) => CONFIG.gidOfCube(cubes.indexOf(box));
   const banner = document.getElementById("banner");
@@ -279,7 +271,9 @@
   // Lost the authority: drop local holds and freeze the scene. The transport keeps retrying with
   // backoff (reconnecting), so this is temporary; a success flips straight back to live.
   function loseAuthority() {
-    session.loseAuthority();
+    mine.clear();
+    for (const t of replyWatch.values()) clearTimeout(t);
+    replyWatch.clear();
     setFrozen(true); showBanner();
   }
 
@@ -299,7 +293,8 @@
     },
     onReply: (r) => {
       lastOutcome = ["COMMITTED", "DENIED", "CONFLICT", "ERR"][r.outcome] ?? "?";
-      session.onReply(r); // DENIED/CONFLICT: let go
+      const w = replyWatch.get(r.gid); if (w) { clearTimeout(w); replyWatch.delete(r.gid); }
+      if (r.outcome !== Outcome.COMMITTED && mine.get(r.gid) === "held") revertGrab(r.gid); // DENIED/CONFLICT: let go
     },
   });
   showBanner(); // connecting/error from the first frame; never a silent local world
@@ -315,13 +310,23 @@
     if (netStatus !== Status.up) { showBanner(); return false; } // no local grab when the authority is gone
     const gid = gidOf(box);
     box.metadata.held = "me"; box.material.emissiveColor = color3("--color-good", "#5fc2b6").scale(0.5);
-    session.grab(gid);
+    mine.set(gid, "held");
+    client.send(Op.GRAB, gid, PLAYER);
+    // No reply in time: datagrams are unreliable, so just let the grab go — a truly dead session drops
+    // via the transport and auto-reconnects; one lost reply must not freeze a live scene.
+    const w = setTimeout(() => { replyWatch.delete(gid); console.warn("no reply to GRAB", gid); revertGrab(gid); }, REPLY_TIMEOUT_MS);
+    replyWatch.set(gid, w);
     return true;
   }
   function release(box) {
     const gid = gidOf(box);
     box.metadata.held = null; box.material.emissiveColor = box.material.diffuseColor.scale(0.14);
-    session.release(gid, netStatus === Status.up); // authority integrates / rests it
+    if (mine.has(gid) && netStatus === Status.up) { client.send(Op.RELEASE, gid, PLAYER); } // authority integrates / rests it
+    mine.delete(gid);
+  }
+  function revertGrab(gid) {
+    mine.delete(gid); const box = cubes[CONFIG.cubeOfGid(gid)];
+    if (box) { box.metadata.held = null; box.material.emissiveColor = box.material.diffuseColor.scale(0.14); }
   }
 
   // Reset positions: ask the authority to re-init the world (RESET op, gid 0). The feed then re-renders
@@ -338,7 +343,7 @@
   // Stream every held cube's transform upstream so the other sessions reconcile it from the feed.
   function streamMine() {
     if (netStatus !== Status.up || !client.writer) return;
-    for (const gid of session.heldGids()) {
+    for (const gid of mine.keys()) {
       const box = cubes[CONFIG.cubeOfGid(gid)]; if (!box) continue;
       const v = box.metadata.vel || BABYLON.Vector3.Zero();
       // Babylon mesh pose/vel -> canonical wire frame before encoding.
@@ -357,7 +362,7 @@
   function applyFeed() {
     if (netStatus !== Status.up) return;
     for (const box of cubes) {
-      const gid = gidOf(box); if (session.isHeld(gid)) continue;
+      const gid = gidOf(box); if (mine.has(gid)) continue;
       const t = feed.get(CONFIG.zone, gid); if (!t || !t.seen) continue;
       const lag = sampleClock.lagTicks(CONFIG.zone, gid, performance.now(), DT * 1000, 20);
       const { posM, quat, atRest } = t.predict(lag);
@@ -387,7 +392,6 @@
 
   const statEl = document.getElementById("stat");
   setInterval(() => {
-    session.tick(performance.now());
     const held = cubes.filter((b) => b.metadata.held).length;
     const mode = netStatus === Status.up
       ? `authority <b>online</b> · you ${PLAYER.toString(16)}${lastOutcome ? " · " + lastOutcome : ""}`
