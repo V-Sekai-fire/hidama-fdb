@@ -111,8 +111,39 @@ inductive Begin where
   | ready (txn : Txn) (snapshot : List Fact)
   | exhausted (query : String)
 
-/-- Footprint, tracked reads, guard, delta. Not written yet: every request is denied. -/
-def begin (_program : Program) (_request : List Fact) (_live : Store) : Begin := .denied []
+/-- Footprint, tracked reads, guard, delta. The commit is `Txn.commit`, unchanged. -/
+def begin (program : Program) (request : List Fact) (live : Store) : Begin := Id.run do
+  let base : Db := { facts := program.seed ++ request, rules := program.rules }
+  let some footprint := queryAll base "read" 2 | return .exhausted "read"
+  let mut txn := txnBegin live
+  let mut snapshot : List Fact := []
+  for row in footprint do
+    match row, program.schema.find? (fun relation => relation.rel == row.headD "") with
+    | [_, island], some relation =>
+      let (value, tracked) := txn.read (relation.key island)
+      txn := tracked
+      match value with
+      | some bytes =>
+        match relation.decode island bytes with
+        | some decoded => snapshot := snapshot ++ [decoded]
+        | none => return .exhausted s!"decode {relation.rel}"
+      | none => pure ()
+    | _, _ => pure ()
+  let db : Db := { base with facts := base.facts ++ snapshot }
+  let some allowed := queryAll db "ok" 1 | return .exhausted "ok"
+  if allowed.isEmpty then return .denied snapshot
+  for relation in program.schema do
+    let some rows := queryAll db s!"retract_{relation.rel}" 1
+      | return .exhausted s!"retract_{relation.rel}"
+    for row in rows do
+      txn := txn.clear (relation.key (row.headD ""))
+  for relation in program.schema do
+    let some rows := queryAll db s!"assert_{relation.rel}" relation.arity
+      | return .exhausted s!"assert_{relation.rel}"
+    for row in rows do
+      let (key, value) := relation.encode row
+      txn := txn.set key value
+  return .ready txn snapshot
 
 /-- Untracked variant for the planted-false control: same guard and delta, empty read set, so the
     commit cannot see that its snapshot went stale. -/
