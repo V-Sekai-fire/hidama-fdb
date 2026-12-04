@@ -9,11 +9,13 @@ Witness-DAG nodes, each with gold, invariant, planted-false controls and seeded 
 * `lease-gold` — the rule-evaluated lease matches the `IslandLease` fold op by op; the epoch stays
   monotone across release. Controls: the fence removed, and a release that restarts the epoch.
 * `at-most-one-writer` — under crash, partition, drop and `commitUnknown` schedules, no two nodes
-  commit a tick under one island epoch, and the serialized history folds to the store. The same two
-  controls must split the brain; Plausible shrinks each counterexample, the executable replays it,
-  checks it is 1-minimal, and the breadth-first search gives the shortest split in a small scope
-  that it also searches exhaustively, and finds clean, under the correct rules.
-* `pinned-counterexamples` — both shrunk counterexamples, pinned as regression schedules.
+  commit a tick under one island epoch, no node believes a commit that did not land, and the
+  serialized history folds to the store. The same two controls must split the brain, and a driver
+  that counts `commitUnknown` as success must believe a lost commit. Plausible shrinks each
+  counterexample, the executable replays it and checks it is 1-minimal, and the breadth-first search
+  gives the shortest one in a small scope that it also searches exhaustively, and finds clean, under
+  the correct rules.
+* `pinned-counterexamples` — the shrunk counterexamples, pinned as regression schedules.
 
 The release-reset counterexample is printed as a block for the fork's `lease_differential.cpp`.
 -/
@@ -26,6 +28,7 @@ open Hidama.IslandLease (Record Op)
 def correctConfig : SimConfig := { program := leaseProgram }
 def fencelessConfig : SimConfig := { program := leaseProgram .removed .monotone }
 def resettingConfig : SimConfig := { program := leaseProgram .ownerAndEpoch .resetsToOne }
+def countingConfig : SimConfig := { program := leaseProgram, unknownHandling := .countAsSuccess }
 
 /-- Plausible budgets: instances per property and the largest generated size. Counts, never time. -/
 def scheduleInstances : Nat := 10000
@@ -169,29 +172,33 @@ def searchClean (name : String) (scope : Budget) (controlName : String) (control
   | some path => pure s!"{name} exhaustive and clean ({search.explored} states), where {controlName} splits in {path.length} steps"
   | none => throw <| IO.userError s!"{controlName} never splits the brain inside the {name}: the search has no teeth"
 
-/-- The control's counterexample, replayed: it splits the brain under the control, is safe under the
+/-- A control's counterexample, replayed: it breaks the property under the control, is safe under the
     correct rules, and no single step can be removed. -/
-def validateSplit (cfg : SimConfig) (found : Sched) (shown : String) : IO Unit := do
-  require (cfg.run found.steps).splitBrain s!"the counterexample does not split the brain on replay: {shown}"
+def validateViolation (cfg : SimConfig) (violated : SimState → Bool) (found : Sched) (shown : String) :
+    IO Unit := do
+  require (violated (cfg.run found.steps)) s!"the counterexample does not break the property on replay: {shown}"
   require (safeUnder correctConfig found) s!"the counterexample is also unsafe under the correct rules: {shown}"
   let reducible := (List.range found.steps.length).filter fun i => !safeUnder cfg { steps := found.steps.eraseIdx i }
   require reducible.isEmpty s!"the counterexample is not 1-minimal (removable steps {reducible}): {shown}"
 
-def splitControl (label : String) (cfg : SimConfig) (verdict : Verdict) : Check :=
+/-- A planted-false control at the fixed seed: Plausible finds and shrinks a counterexample, the replay
+    confirms it, and the breadth-first search gives the shortest one inside the scope. -/
+def violationControl (label : String) (cfg : SimConfig) (violated : SimState → Bool) (scopeName : String)
+    (scope : Budget) (verdict : Verdict) : Check :=
   { label, run := do
       let (found, shown, shrinks) ← expectCounterexample verdict Sched.parse
-      validateSplit cfg found shown
+      validateViolation cfg violated found shown
       let again ← checkSeeded scheduleInstances scheduleSize (safeUnder cfg)
       match again with
       | .counterexample shownAgain _ => require (shownAgain == shown) "Plausible is not deterministic at the fixed seed"
       | _ => throw <| IO.userError "the second Plausible run did not find the counterexample"
-      let search := breadthFirst cfg (·.splitBrain) controlScope searchLimit
+      let search := breadthFirst cfg violated scope searchLimit
       match search.found with
       | some path =>
-        pure s!"caught, {found.steps.length} steps after {shrinks} shrinks, 1-minimal: {shown}; shortest split in the control scope: {path.length} steps {Sched.render { steps := path }}"
-      | none => throw <| IO.userError s!"no split in the control scope ({search.explored} states)" }
+        pure s!"caught, {found.steps.length} steps after {shrinks} shrinks, 1-minimal: {shown}; shortest in the {scopeName}: {path.length} steps {Sched.render { steps := path }}"
+      | none => throw <| IO.userError s!"no counterexample in the {scopeName} ({search.explored} states)" }
 
-def atMostOneWriterNode (fencelessVerdict resettingVerdict : Verdict) : SysNode :=
+def atMostOneWriterNode (fencelessVerdict resettingVerdict countingVerdict : Verdict) : SysNode :=
   { name := "at-most-one-writer", deps := ["lease-gold"],
     gold := { label := "gold: the serialized history folds to the store (IslandLease fold)", run := do
       let verdict ← checkSeeded scheduleInstances scheduleSize fun (s : Sched) =>
@@ -205,8 +212,13 @@ def atMostOneWriterNode (fencelessVerdict resettingVerdict : Verdict) : SysNode 
       let control ← searchClean "control scope" controlScope "fence removed" fencelessConfig
       let faults ← searchClean "fault scope" faultScope "release resets the epoch" resettingConfig
       pure s!"{summary}; {control}; {faults}" },
-    controls := [splitControl "control: fence removed splits the brain" fencelessConfig fencelessVerdict,
-                 splitControl "control: release resets the epoch to 1 splits the brain" resettingConfig resettingVerdict],
+    controls := [
+      violationControl "control: fence removed splits the brain" fencelessConfig (·.splitBrain)
+        "control scope" controlScope fencelessVerdict,
+      violationControl "control: release resets the epoch to 1 splits the brain" resettingConfig (·.splitBrain)
+        "control scope" controlScope resettingVerdict,
+      violationControl "control: a driver that counts commitUnknown as success believes a lost commit"
+        countingConfig (·.falseBelief) "fault scope" faultScope countingVerdict],
     fuzz := { label := "fuzz: seeded fault schedules, deterministic, clean, non-vacuous, controls split", run := do
       let runs := scheduleCorpus.map correctConfig.run
       require (scheduleCorpus.all fun steps => ({ config := correctConfig, schedule := steps } : Harness).deterministic)
@@ -217,10 +229,12 @@ def atMostOneWriterNode (fencelessVerdict resettingVerdict : Verdict) : SysNode 
       let ticks := runs.foldl (fun total s => total + s.log.length) 0
       let fenceless := countWhere scheduleCorpus fun steps => (fencelessConfig.run steps).splitBrain
       let resetting := countWhere scheduleCorpus fun steps => (resettingConfig.run steps).splitBrain
+      let counting := countWhere scheduleCorpus fun steps => (countingConfig.run steps).falseBelief
       require (digests > 1) "every seeded schedule reached one state: the schedule is no freedom"
       require (failovers > 0) "no seeded schedule had two writers (no failover happened)"
       require (fenceless > 0 && resetting > 0) s!"a control never split the brain on the corpus ({fenceless}, {resetting})"
-      pure s!"{scheduleCorpus.length} schedules, {digests} distinct end states, {ticks} committed ticks, {failovers} with failover; controls split {fenceless} and {resetting}" } }
+      require (counting > 0) "the counting driver never believed a lost commit on the corpus"
+      pure s!"{scheduleCorpus.length} schedules, {digests} distinct end states, {ticks} committed ticks, {failovers} with failover; controls split {fenceless} and {resetting}; the counting driver believes a lost commit on {counting}" } }
 
 /-! ## The fork replay -/
 
@@ -266,14 +280,26 @@ where
 
 /-! ## pinned-counterexamples -/
 
-/-- The shrunk counterexamples of the two controls at seed 0x5EED, pinned as regression schedules. -/
+/-- The shrunk counterexamples of the controls at seed 0x5EED, pinned as regression schedules. -/
 def pinnedFenceless : String :=
   "[tick(B) crash(A) tick(A) deliver(0) tick(A) deliver(0) recover(A) tick(A) deliver(0) tick(B) deliver(0) deliver(0) tick(A) tick(A) deliver(1)]"
 def pinnedResetting : String :=
   "[tick(B) deliver(0) deliver(0) tick(B) deliver(0) deliver(0) release(B) deliver(0) tick(A) deliver(0) deliver(0) deliver(0) tick(A) unknown(0,applied)]"
+def pinnedCounting : String := "[tick(A) deliver(0) deliver(0) tick(A) unknown(0,lost) deliver(0)]"
 
-def pinnedSchedules : List (String × SimConfig × String) :=
-  [("fence removed", fencelessConfig, pinnedFenceless), ("release resets the epoch", resettingConfig, pinnedResetting)]
+/-- A pinned schedule, the control it breaks, and how it breaks it. -/
+structure Pin where
+  name     : String
+  config   : SimConfig
+  violated : SimState → Bool
+  schedule : String
+
+def pins : List Pin := [
+  { name := "fence removed", config := fencelessConfig, violated := (·.splitBrain), schedule := pinnedFenceless },
+  { name := "release resets the epoch", config := resettingConfig, violated := (·.splitBrain),
+    schedule := pinnedResetting },
+  { name := "commitUnknown counted as success", config := countingConfig, violated := (·.falseBelief),
+    schedule := pinnedCounting }]
 
 def parsePinned (text : String) : IO Sched :=
   match Sched.parse text with
@@ -290,29 +316,32 @@ def neighbours (steps : List Step) (seed : UInt64) : List (List Step) :=
 def pinnedNode : SysNode :=
   { name := "pinned-counterexamples", deps := ["at-most-one-writer"],
     gold := { label := "gold: under the correct rules each pinned history folds to the store", run := do
-      let epochs ← pinnedSchedules.mapM fun (name, _, text) => do
-        let s ← parsePinned text
+      let epochs ← pins.mapM fun pin => do
+        let s ← parsePinned pin.schedule
         let run := correctConfig.run s.steps
-        require (correctConfig.historyGold run) s!"the {name} pin's history does not fold to the store"
-        pure s!"{name}: tick epochs {run.log.map (·.epoch)}"
+        require (correctConfig.historyGold run) s!"the {pin.name} pin's history does not fold to the store"
+        pure s!"{pin.name}: tick epochs {run.log.map (·.epoch)}"
       pure (", ".intercalate epochs) },
     invariant := { label := "invariant: each pinned schedule is safe under the correct rules", run := do
-      for (name, _, text) in pinnedSchedules do
-        let s ← parsePinned text
-        require (safeUnder correctConfig s) s!"the {name} pin is unsafe under the correct rules"
-      pure s!"{pinnedSchedules.length} pins safe" },
-    controls := pinnedSchedules.map fun (name, cfg, text) =>
-      { label := s!"control: the {name} pin splits the brain", run := do
-          let s ← parsePinned text
-          validateSplit cfg s text
-          let writers := ((cfg.run s.steps).log.map fun e => (e.writer, e.epoch))
-          pure s!"split, 1-minimal, (writer, epoch) log {writers}" },
+      for pin in pins do
+        let s ← parsePinned pin.schedule
+        require (safeUnder correctConfig s) s!"the {pin.name} pin is unsafe under the correct rules"
+      pure s!"{pins.length} pins safe" },
+    controls := pins.map fun pin =>
+      { label := s!"control: the {pin.name} pin breaks the property", run := do
+          let s ← parsePinned pin.schedule
+          validateViolation pin.config pin.violated s pin.schedule
+          let run := pin.config.run s.steps
+          let writers := run.log.map fun e => (e.writer, e.epoch)
+          let unlanded := run.nodes.flatMap fun node =>
+            (node.believed.filter (!run.log.contains ·)).map fun e => (e.writer, e.epoch, e.tick)
+          pure s!"broken, 1-minimal, (writer, epoch) log {writers}, believed but not landed (writer, epoch, tick) {unlanded}" },
     fuzz := { label := "fuzz: seeded neighbours of each pin stay safe under the correct rules", run := do
-      let counts ← pinnedSchedules.mapM fun (name, _, text) => do
-        let s ← parsePinned text
+      let counts ← pins.mapM fun pin => do
+        let s ← parsePinned pin.schedule
         let near := neighbours s.steps plausibleSeed.toUInt64
         let unsafeNear := countWhere near fun steps => !(correctConfig.run steps).safe
-        require (unsafeNear == 0) s!"{unsafeNear} neighbours of the {name} pin are unsafe under the correct rules"
+        require (unsafeNear == 0) s!"{unsafeNear} neighbours of the {pin.name} pin are unsafe under the correct rules"
         pure near.length
       pure s!"{counts.foldl (· + ·) 0} neighbours, all safe" } }
 
@@ -323,7 +352,9 @@ def main : IO Unit := do
   IO.println s!"system witnesses (Plausible seed {plausibleSeed})"
   let fencelessVerdict ← checkSeeded scheduleInstances scheduleSize (safeUnder fencelessConfig)
   let resettingVerdict ← checkSeeded scheduleInstances scheduleSize (safeUnder resettingConfig)
-  let green ← runDag [guardedCommitNode, leaseGoldNode, atMostOneWriterNode fencelessVerdict resettingVerdict, pinnedNode]
+  let countingVerdict ← checkSeeded scheduleInstances scheduleSize (safeUnder countingConfig)
+  let green ← runDag [guardedCommitNode, leaseGoldNode,
+    atMostOneWriterNode fencelessVerdict resettingVerdict countingVerdict, pinnedNode]
   match resettingVerdict with
   | .counterexample shown _ =>
     match Sched.parse shown with

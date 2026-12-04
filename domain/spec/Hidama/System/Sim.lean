@@ -47,13 +47,22 @@ structure NodeState where
   sequence : Nat := 0
   believed : List LogEntry := []
 
+/-- How a node's transaction driver treats a `commitUnknown` reply. `reread` believes nothing and
+    reads the island again before it acts. `countAsSuccess` is a planted-false control: it takes its
+    own transaction as applied, as spike 5027's `transactV` does (`.commitUnknown => t.destroy; pure a`). -/
+inductive UnknownHandling where
+  | reread
+  | countAsSuccess
+  deriving Repr, DecidableEq
+
 structure SimConfig where
-  program       : Program
-  decisionRules : List Rule := nodeRules
-  nodeCount     : Nat := 2
-  island        : Nat := 0
-  ttl           : Nat := 2
-  timeoutTicks  : Nat := 2
+  program         : Program
+  decisionRules   : List Rule := nodeRules
+  nodeCount       : Nat := 2
+  island          : Nat := 0
+  ttl             : Nat := 2
+  timeoutTicks    : Nat := 2
+  unknownHandling : UnknownHandling := .reread
 
 /-- Clocks stop where the seed's tick order ends, so `plus(now, ttl)` always has an answer. -/
 def SimConfig.clockLimit (cfg : SimConfig) : Nat := leaseHorizon - cfg.ttl
@@ -197,25 +206,35 @@ def complete (cfg : SimConfig) (s : SimState) (source sequence : Nat) (request :
         (islandFacts leaseSchema after (toString cfg.island))
     | _ => answer s (if injected.isSome then .unknown else .conflict) []
 
-/-- A reply reaches its node. A down, cut or no-longer-waiting node never sees it. -/
-def receive (s : SimState) (destination sequence : Nat) (request : List Fact) (outcome : ReplyOutcome)
-    (view : List Fact) : SimState :=
+/-- What a driver that takes its transaction as applied expects: the snapshot it read, with its own
+    writes over it. -/
+def expectedView (cfg : SimConfig) (snapshot request : List Fact) : List Fact :=
+  match begin cfg.program request (storeOfFacts leaseSchema snapshot) with
+  | .ready txn _ => islandFacts leaseSchema txn.view (toString cfg.island)
+  | _ => snapshot
+
+/-- A reply reaches its node. A down, cut or no-longer-waiting node never sees it. While it waits, a
+    node's view is the snapshot its transaction read. -/
+def receive (cfg : SimConfig) (s : SimState) (destination sequence : Nat) (request : List Fact)
+    (outcome : ReplyOutcome) (view : List Fact) : SimState :=
   let index := destination - 1
   let node := s.node index
   match node.up && !node.cut && node.waiting && node.sequence == sequence with
   | false => s
   | true =>
     let settled := { node with waiting := false, waited := 0 }
-    match outcome with
-    | .committed =>
+    let believe (view : List Fact) : SimState :=
       let believed := match isTickCommit request, recordOfFacts view with
         | true, some r =>
           settled.believed ++ [{ island := r.lease.island, writer := node.id, epoch := r.lease.epoch,
                                  tick := r.tick }]
         | _, _ => settled.believed
       s.setNode index { settled with view, believed }
-    | .conflict => s.setNode index { settled with view := [] }
-    | .unknown => s.setNode index { settled with view := [] }
+    match outcome, cfg.unknownHandling with
+    | .committed, _ => believe view
+    | .unknown, .countAsSuccess => believe (expectedView cfg node.view request)
+    | .unknown, .reread => s.setNode index { settled with view := [] }
+    | .conflict, _ => s.setNode index { settled with view := [] }
 
 def deliver (cfg : SimConfig) (s : SimState) (index : Nat) (injected : Option Bool) : SimState :=
   match takeAt s.pending index with
@@ -225,7 +244,7 @@ def deliver (cfg : SimConfig) (s : SimState) (index : Nat) (injected : Option Bo
     | .completion source sequence request txn, _ =>
       complete cfg { s with pending := rest } source sequence request txn injected
     | .reply destination sequence request outcome view, none =>
-      receive { s with pending := rest } destination sequence request outcome view
+      receive cfg { s with pending := rest } destination sequence request outcome view
     | .reply .., some _ => s
 
 def updateNode (cfg : SimConfig) (s : SimState) (node : Nat) (change : NodeState → NodeState) : SimState :=
@@ -261,6 +280,9 @@ def SimState.safe (s : SimState) : Bool :=
 
 /-- The planted-false controls must break the writer property itself, with no evaluation error. -/
 def SimState.splitBrain (s : SimState) : Bool := s.errors.isEmpty && !atMostOneWriter s.log
+
+/-- A node believes a commit that is not in the log, with no evaluation error. -/
+def SimState.falseBelief (s : SimState) : Bool := s.errors.isEmpty && !noUnknownCountedAsSuccess s
 
 def SimConfig.historyGold (cfg : SimConfig) (s : SimState) : Bool :=
   s.errors.isEmpty && historyAgrees cfg.freeRecord s.history s.store
