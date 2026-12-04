@@ -2,11 +2,11 @@ import Hidama.RelEngine
 /-!
 # hidama — runnable RelEngine frontier witness DAG
 
-Drives the RelEngine witness DAG through the real `plausible`-backed `resolve` ladder: the
+Runs the RelEngine witness DAG through `Node.run` (the deterministic ladder plus the candidate check): the
 irreducible kernel (fact lookup, unification, one resolution step, the bounded fixpoint driver), the
 `content_type` composition, and the outward frontier (recursion, …), each with its planted-false
 control and a BUGGIFY-style fuzz hypothesis node. The deterministic `#guard`s in `Hidama.RelEngine`
-(via `Node.holds`) prove the same outcomes at build time; this runs the genuine `plausible` ladder.
+(via `Node.holds`) prove the same outcomes at build time; this also checks each candidate.
 -/
 open Hidama.WitnessDag PlausibleWitnessDag Hidama.RelEngine
 
