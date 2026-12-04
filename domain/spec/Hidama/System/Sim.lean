@@ -148,19 +148,21 @@ def chooseRequest (cfg : SimConfig) (node : NodeState) : Decision :=
 
 /-! ## Steps -/
 
-/-- Begin a request on the live store. A denial refreshes the view at once; a ready transaction
+/-- A request begun on the live store. A denial refreshes the view at once; a ready transaction
     becomes a completion event and the node waits for its reply. -/
-def issue (cfg : SimConfig) (s : SimState) (index : Nat) (request : List Fact) : SimState :=
-  let node := s.node index
-  match begin cfg.program request s.store with
+def settleBegin (s : SimState) (index : Nat) (request : List Fact) : Begin → SimState
   | .denied snapshot =>
-    let s := s.setNode index { node with view := snapshot }
+    let s := s.setNode index { s.node index with view := snapshot }
     { s with history := s.history ++ [(request, false)] }
   | .ready txn snapshot =>
+    let node := s.node index
     let sequence := node.sequence + 1
     let s := s.setNode index { node with view := snapshot, waiting := true, waited := 0, sequence }
     { s with pending := s.pending ++ [.completion node.id sequence request txn] }
   | .exhausted query => s.addError query
+
+def issue (cfg : SimConfig) (s : SimState) (index : Nat) (request : List Fact) : SimState :=
+  settleBegin s index request (begin cfg.program request s.store)
 
 def tickNode (cfg : SimConfig) (s : SimState) (index : Nat) : SimState :=
   let node := s.node index
@@ -231,6 +233,29 @@ def expectedView (cfg : SimConfig) (snapshot request : List Fact) : List Fact :=
   | .ready txn _ => islandFacts leaseSchema txn.view (toString cfg.island)
   | _ => snapshot
 
+/-- The replaying drivers after a `commitUnknown` reply begin the same request again on the live store.
+    A refused tick commit is a fence verdict, unless the recognizing driver finds its own commit
+    landed: the lease still the node's under the commit's epoch, and the tick one past the commit's. -/
+def replayRequest (cfg : SimConfig) (s : SimState) (index : Nat) (request : List Fact) : SimState :=
+  let begun := begin cfg.program request s.store
+  match begun, opOfRequest request with
+  | .denied _, some (.commit _ epoch prevTick _ _) =>
+    let node := s.node index
+    let stored := recordOfStore s.store cfg.island
+    let leaseHeld := stored.any fun r => r.lease.owner == node.id && r.lease.epoch == epoch
+    let landed := leaseHeld && stored.any (·.tick == prevTick + 1)
+    let ownCommit := landed && cfg.unknownHandling == .replayRecognizingOwnCommit
+    let s := settleBegin s index request begun
+    let s := match ownCommit with
+      | true =>
+        let refreshed := s.node index
+        s.setNode index { refreshed with believed := refreshed.believed ++
+          [({ island := cfg.island, writer := node.id, epoch, tick := prevTick + 1 } : LogEntry)] }
+      | false => s
+    { s with verdicts := s.verdicts ++
+      [({ node := node.id, island := cfg.island, epoch, fenced := !ownCommit, leaseHeld } : ReplayVerdict)] }
+  | _, _ => settleBegin s index request begun
+
 /-- A reply reaches its node. A down, cut or no-longer-waiting node never sees it. While it waits, a
     node's view is the snapshot its transaction read. -/
 def receive (cfg : SimConfig) (s : SimState) (destination sequence : Nat) (request : List Fact)
@@ -251,7 +276,9 @@ def receive (cfg : SimConfig) (s : SimState) (destination sequence : Nat) (reque
     match outcome, cfg.unknownHandling with
     | .committed, _ => believe view
     | .unknown, .countAsSuccess => believe (expectedView cfg node.view request)
-    | .unknown, _ => s.setNode index { settled with view := [] }
+    | .unknown, .reread => s.setNode index { settled with view := [] }
+    | .unknown, .replay => replayRequest cfg (s.setNode index settled) index request
+    | .unknown, .replayRecognizingOwnCommit => replayRequest cfg (s.setNode index settled) index request
     | .conflict, _ => s.setNode index { settled with view := [] }
 
 def deliver (cfg : SimConfig) (s : SimState) (index : Nat) (injected : Option Bool) : SimState :=
