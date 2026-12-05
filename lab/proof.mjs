@@ -11,7 +11,9 @@
 //          cubes of island 7777 on node 0, and one page per other node throws in that node's islands, while
 //          lab.sh kills, freezes and revives nodes. Per page and island: the stall in frames, the largest
 //          correction, time offline, the STATE gap and hlc order (page-metrics.mjs). Per island, from the FDB
-//          observer: the commit rate, the longest gap against delta_fail and every owner change (ticks.mjs).
+//          observer: the commit rate, the longest gap against delta_fail and every owner change (ticks.mjs);
+//          and before the first fault, the work its owner did per tick: broadcasts, committed pushes and the
+//          tick interval (page-metrics.mjs islandWork).
 //          --phases a,b picks phases; --headless runs Edge headless.
 //
 // Options: --url <page url> (required), --out <dir> for screenshots and the JSON result, --keep to leave
@@ -27,7 +29,7 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { V_MAX, agreement, pageView } from "./page-metrics.mjs";
+import { V_MAX, agreement, islandWork, pageView } from "./page-metrics.mjs";
 
 const { chromium } = createRequire(import.meta.url)(process.env.LAB_PLAYWRIGHT_CORE ?? "playwright-core");
 const EDGE = "/mnt/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe";
@@ -449,15 +451,19 @@ async function failoverPhase(name, spec, { url, engine, out, headless }) {
 		agreement: { [ZONE]: agreement(data.A.frames, data.B.frames, ZONE, start, end) }, pages: views };
 	writeFileSync(join(out, `${name}.json`), JSON.stringify(result, null, 1));
 	writeFileSync(join(out, `${name}.raw.json`), JSON.stringify({ pages: PAGES, cubeStride: CUBE, data, throws: state.throws }));
-	return result;
+	return { result, data, throws: state.throws, faultAt };
 }
 
-// The authority side of a phase, from the FDB observer's trace: per island the commit rate, the longest gap
-// between two commits that moved its tick, and every owner/epoch change (ticks.mjs).
-async function authority(out, from, to) {
+// ticks.mjs's summary of the FDB observer's trace for [from, to]
+async function ticksSummary(out, from, to) {
 	const { stdout } = await runFile(process.execPath, [join(HERE, "ticks.mjs"), join(out, "observe.tsv"), "--from", String(from), "--to", String(to)],
 		{ maxBuffer: 64 << 20 }).catch((error) => ({ stdout: JSON.stringify({ error: String(error.message).split("\n")[0] }) }));
-	const summary = JSON.parse(stdout);
+	return JSON.parse(stdout);
+}
+
+// The authority side of a phase: per island the commit rate, the longest gap between two commits that moved its
+// tick, and every owner/epoch change.
+function authority(summary) {
 	return { outages: summary.outages, islands: Object.fromEntries(Object.entries(summary.islands ?? {}).map(([zone, island]) => [zone, {
 		hz: island.hz, longestGapMs: island.longestGap.ms, gapFrom: island.longestGap.from, gapToEnd: !!island.longestGap.untilWindowEnd,
 		deltaFails: round(island.longestGap.ms / DELTA_FAIL_MS, 1), ownerChanges: island.ownerChanges }])) };
@@ -474,13 +480,24 @@ async function failover(options) {
 		stdio: ["ignore", openSync(join(options.out, "observe.tsv"), "w"), "ignore"] });
 	for (const name of names) {
 		log("phase", name);
-		const result = await failoverPhase(name, PHASES[name], options);
-		result.authority = await authority(options.out, Date.parse(result.start), Date.parse(result.start) + result.seconds * 1000);
+		const { result, data, throws, faultAt } = await failoverPhase(name, PHASES[name], options);
+		const [from, to] = [Date.parse(result.start), Date.parse(result.start) + result.seconds * 1000];
+		result.authority = authority(await ticksSummary(options.out, from, to));
+		// What each island's owner did per tick under the players' load: before the first fault.
+		const underLoad = await ticksSummary(options.out, from, faultAt ?? to);
+		result.work = { window: faultAt ? "before the first fault" : "whole phase", islands: Object.fromEntries(Object.keys(OWNERS)
+			.map((zone) => [zone, islandWork(data, throws, Number(zone), from, faultAt ?? to, underLoad.islands?.[zone])])) };
 		writeFileSync(join(options.out, `${name}.json`), JSON.stringify(result, null, 1));
 		results.push(result);
 		for (const [zone, island] of Object.entries(result.authority.islands)) {
 			log(name, `authority ${zone}: ${island.hz} Hz, gap ${island.longestGapMs} ms = ${island.deltaFails} x delta_fail from ${island.gapFrom}`
 				+ `${island.gapToEnd ? " to the end" : ""}; ${island.ownerChanges.map((c) => `${c.owner}@e${c.epoch} at ${c.at}`).join(", ") || "no owner change"}`);
+		}
+		for (const [zone, work] of Object.entries(result.work.islands)) {
+			if (!work) continue;
+			log(name, `work ${zone} (${result.work.window}): ${work.ticksPerS} ticks/s, tick interval p50 ${work.tickMs.p50} ms,`
+				+ ` p90 ${work.tickMs.p90} ms, max ${work.tickMs.max} ms; ${work.broadcastsPerTick} broadcasts per tick (${work.broadcastsPerS}/s),`
+				+ ` ${work.committedPushesPerTick} committed pushes per tick (${work.committedPushesPerS}/s), GRAB+RELEASE ${work.committedGrabReleasePerS}/s`);
 		}
 		for (const [label, zones] of Object.entries(result.pages)) {
 			for (const [zone, { whole: v }] of Object.entries(zones)) {

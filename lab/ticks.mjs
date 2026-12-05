@@ -50,7 +50,7 @@ for (const [zone, rows] of islands) {
 	for (let i = 1; i < rows.length; i++) {
 		const previous = rows[i - 1], row = rows[i];
 		if (row.owner !== previous.owner || row.epoch !== previous.epoch) {
-			changes.push({ at: iso(row.realMs), owner: `${previous.owner}->${row.owner}`, epoch: `${previous.epoch}->${row.epoch}`,
+			changes.push({ at: iso(row.realMs), atMs: row.realMs, owner: `${previous.owner}->${row.owner}`, epoch: `${previous.epoch}->${row.epoch}`,
 				tick: `${previous.tick}->${row.tick}`, jumpUm: row.jumpUm });
 		}
 		const ticks = row.tick - advanced.tick;
