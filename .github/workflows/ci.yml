@@ -110,6 +110,22 @@ jobs:
             console.log(JSON.stringify(v)); console.log(v.fps, v.stall.frames, v.stall.ms, v.correction.excessM, v.offlineMs,
             v.state.longestGapMs, v.state.hlcRegressions, v.mostHeld)'; }
           [ "$(metrics | tail -n 1)" = "10 3 300 1.051 200 500 1 1" ]
+      - name: Answer discovery after the node it named is killed
+        run: |
+          # Three stand-ins answer discovery as nodes 0, 1 and 2. The page server's front forwards /discovery/
+          # to the first node that answers, as Fly's proxy does, so a page's disc still answers after node 0
+          # is killed.
+          for node in 0 1 2; do
+            node -e 'const node = Number(process.argv[1]); require("node:http").createServer((request, response) =>
+              response.end(JSON.stringify({ node, path: request.url }))).listen(17444 + 10 * node, "127.0.0.1")' "$node" &
+            echo "$!" >"$RUNNER_TEMP/discovery-$node.pid"
+          done
+          node lab/serve.mjs "$(mktemp -d)" 127.0.0.1 18080 http://127.0.0.1:17444,http://127.0.0.1:17454,http://127.0.0.1:17464 &
+          owner() { curl -sf --max-time 5 "http://127.0.0.1:18080/discovery/owner?zone=7777"; }
+          for _ in $(seq 50); do curl -s -o /dev/null http://127.0.0.1:18080/ && curl -s -o /dev/null http://127.0.0.1:17464/ && break; sleep 0.2; done
+          [ "$(owner)" = '{"node":0,"path":"/owner?zone=7777"}' ]
+          kill "$(cat "$RUNNER_TEMP/discovery-0.pid")"
+          [ "$(owner)" = '{"node":1,"path":"/owner?zone=7777"}' ]
       - name: Lay out the netphysd slots of each lab mode
         run: |
           # one: one netphysd hosts every island. four: four netphysd, one island each, slot 3 on node 1, no ghosts.
