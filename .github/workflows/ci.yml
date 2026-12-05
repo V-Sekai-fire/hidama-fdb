@@ -56,5 +56,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: DeterminateSystems/nix-installer-action@main
+      - name: Blocklist the FoundationDB Python binding
+        run: python3 .github/scripts/check-no-fdb-python-binding.py
       - name: nix flake check
         run: nix flake check
