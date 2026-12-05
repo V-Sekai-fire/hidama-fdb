@@ -215,6 +215,16 @@ hold never carries the velocity of the hold before it. The look follows the
 [contract-design-chibifire](https://github.com/V-Sekai-fire/contract-design-chibifire) tokens
 (`tokens.css`, Observatory scheme).
 
+A blob shadow under every held cube, the player's own and other players', shows where the cube lands
+if it is let go now. The shadow lies where a ray from the cube's centre, straight down, first meets
+the ground or a face of another cube (`net/drop-preview.mjs`). Each other cube is a box turned by its
+own rotation, so the ray meets it in its own frame. The held cube is never its own surface, and a cube
+above it or around its centre is not below it. The shadow is a soft dark disc, as wide as the cube's
+footprint seen from above, and it fades as the drop grows. It lies along the surface's normal, 3 mm
+above the surface. It does not show where a throw lands: a thrown cube flies an arc. The page finds
+the surface from the cubes alone, so no drop ray meets a shadow. A grab never lands on a shadow, and
+no shadow casts a shadow.
+
 ## Where the pieces are
 
 - **Client** — this repository: `index.html`, `tokens.css`, `net/*.mjs`.
@@ -240,6 +250,10 @@ hold never carries the velocity of the hold before it. The look follows the
   editing; `net/tick-gate.mjs` holds the copy to the golden rows and checks the frames ordered by
   tick, the forgotten ticks and the push's tick. `net/prop-payload-gate.mjs` checks that the page's
   codec reads and writes a prop's payload only through the copy.
+- **Drop preview** — `net/drop-preview.mjs` finds where a held cube lands if it is dropped straight
+  down, and the width and opacity of its shadow. `net/drop-preview-gate.mjs` checks it over bare
+  ground, resting and stacked cubes, turned and tipped cubes, near misses, cubes above the held cube,
+  and the held cube itself.
 - **Probe** — `net/probe.mjs` puts a read-only `globalThis.cubeSandbox` on the page for tests and
   the lab's per-island counts: `islandAuthority()` is the heartbeat report of each island and
   `freezeMeter()` its corrections. `net/probe-gate.mjs` holds its shape.

@@ -40,7 +40,7 @@
             cd ${./spike/5020-cube-sandbox}
             export PAGES_WORKFLOW_FILE=${./.github/workflows/cube-sandbox-pages.yml}
             status=0
-            for suite in selftest loopback hazards webmcp-gate space-view hold-gate send-queue-gate discovery-gate divergence-gate pointer-velocity-gate rotation-gate datagram-gate bad-internet-gate heartbeat-gate correction-gate probe-gate tick-gate prop-payload-gate; do
+            for suite in selftest loopback hazards webmcp-gate space-view hold-gate send-queue-gate discovery-gate divergence-gate pointer-velocity-gate rotation-gate datagram-gate bad-internet-gate heartbeat-gate correction-gate probe-gate tick-gate prop-payload-gate drop-preview-gate; do
               echo "== net/$suite.mjs"
               node net/$suite.mjs || status=1
             done
