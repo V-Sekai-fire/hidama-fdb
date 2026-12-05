@@ -1,7 +1,7 @@
 // Gates for sending a held cube's pose only when the authority's prediction of it is wrong. The page and
 // the authority dead-reckon a hold with the same integer predictor, so a cube held still or moving
-// steadily sends a keyframe every 250 ms, not a push every tick. A cube another player holds keeps its
-// last orientation between samples, as the authority keeps the last pushed codes.
+// steadily sends a keyframe every 250 ms, not a push every tick, at any frame rate. A cube another player
+// holds keeps its last orientation between samples, as the authority keeps the last pushed codes.
 // Run: node net/divergence-gate.mjs
 
 import assert from "node:assert/strict";
@@ -118,6 +118,63 @@ test("no push goes up before the authority accepts the grab, and the grab push g
 		"the authority denies a push before GRAB commits, and its reset at the commit would undo it");
 	prediction.grabCommitted(5, STILL.posUm, STILL.rotCodes);
 	assert.equal(prediction.pushDue(5, STILL.posUm, STILL.rotCodes), true);
+});
+
+// Runs the page's loop on a frame clock: the pose pacer picks the frames that send, and each of them
+// samples a hand moving at `speedUmPerSecond` along x at the frame's own time, anywhere inside a tick.
+async function holdOnFrames(framesPerSecond, speedUmPerSecond) {
+	const { HeldCubePrediction, TICK_HZ, tickAt, positionAtTickStartUm } = await import("./held-cube-prediction.mjs");
+	const { PosePacer } = await import("./pose-pacer.mjs");
+	const pacer = new PosePacer(1 / TICK_HZ);
+	const frameMs = 1000 / framesPerSecond, startMs = 1000.3;
+	const velocityUmPerSecond = [speedUmPerSecond, 0, 0];
+	const velCodes = [Math.round((speedUmPerSecond / TICK_HZ / V_MAX_UM_PER_TICK) * Number(RAW_MAX)), 0, 0];
+	const handUm = (nowMs) => [Number(STILL.posUm[0]) + (speedUmPerSecond * (nowMs - startMs)) / 1000, Number(STILL.posUm[1]), Number(STILL.posUm[2])];
+	const page = new HeldCubePrediction();
+	const authority = new HeldCubePrediction();
+	const grabPose = positionAtTickStartUm(handUm(startMs), velocityUmPerSecond, startMs);
+	page.grabCommitted(tickAt(startMs), grabPose, STILL.rotCodes);
+	authority.grabCommitted(tickAt(startMs), grabPose, STILL.rotCodes);
+	const pushesInSecondSecond = [];
+	let worstSquared = 0n;
+	for (let frame = 0; frame < 2 * framesPerSecond; frame++) {
+		const nowMs = startMs + frame * frameMs;
+		if (frame > 0 && !pacer.due(frameMs / 1000)) continue;
+		const tick = tickAt(nowMs);
+		const posUm = positionAtTickStartUm(handUm(nowMs), velocityUmPerSecond, nowMs);
+		if (page.pushDue(tick, posUm, STILL.rotCodes)) {
+			page.correct(tick, posUm, velCodes, STILL.rotCodes);
+			authority.correct(tick, posUm, velCodes, STILL.rotCodes);
+			if (frame >= framesPerSecond) pushesInSecondSecond.push(tick);
+		}
+		const handAtTickStartUm = handUm((tick * 1000) / TICK_HZ).map((value) => BigInt(Math.round(value)));
+		const squared = distanceSquared(authority.predictedPosUm(tick), handAtTickStartUm);
+		if (squared > worstSquared) worstSquared = squared;
+	}
+	return { pushesInSecondSecond, worstUm: Math.sqrt(Number(worstSquared)) };
+}
+
+test("a steady hand drawn at 60 or 120 frames a second sends only keyframes", async () => {
+	const { POSITION_EPSILON_UM } = await import("./held-cube-prediction.mjs");
+	for (const framesPerSecond of [60, 120]) {
+		for (const speedUmPerSecond of [500000, 1000000]) {
+			const { pushesInSecondSecond, worstUm } = await holdOnFrames(framesPerSecond, speedUmPerSecond);
+			const label = `${framesPerSecond} fps at ${speedUmPerSecond / 1e6} m/s`;
+			assert.ok(pushesInSecondSecond.length <= 4, `${label}: ${pushesInSecondSecond.length} pushes in the second second`);
+			assert.ok(worstUm <= Number(POSITION_EPSILON_UM), `${label}: the authority strayed ${worstUm} um`);
+		}
+	}
+});
+
+test("a frame's pose is moved back to its tick's start, never forward and by less than a tick", async () => {
+	const { TICK_HZ, tickAt, positionAtTickStartUm } = await import("./held-cube-prediction.mjs");
+	const tickMs = 1000 / TICK_HZ;
+	assert.equal(tickAt(10 * tickMs), 10);
+	assert.equal(tickAt(11 * tickMs - 0.001), 10);
+	assert.deepEqual(positionAtTickStartUm([5000, 0, -5000], [1000000, 0, -1000000], 10 * tickMs), [5000n, 0n, -5000n]);
+	assert.deepEqual(positionAtTickStartUm([5000, 0, 0], [1000000, 0, 0], 10 * tickMs + 10), [-5000n, 0n, 0n]);
+	const nearlyATick = positionAtTickStartUm([0, 0, 0], [1000000, 0, 0], 11 * tickMs - 0.001)[0];
+	assert.ok(nearlyATick <= 0n && nearlyATick > -15625n, `moved ${nearlyATick} um at 1 m/s`);
 });
 
 test("a cube another player holds keeps its last orientation between samples", async () => {
