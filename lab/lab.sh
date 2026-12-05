@@ -6,14 +6,17 @@
 #   prefetch [page-dir]   online, once: root every store path, copy the pinned files, cache the vendor files
 #   pin                   write lab/offline.lock: every pinned path with its hash
 #   install               copy the scripts into the lab state and the units into ~/.config/systemd/user
-#   mode single|fdb3 [zones] | three   pick the topology (single: one fdbserver and one netphysd on
-#                         node 0; fdb3: three fdbservers, netphysd on node 0 alone)
+#   mode single|fdb3 [zones] | three | one | four   pick the topology (single: one fdbserver and one
+#                         netphysd on node 0; fdb3: three fdbservers, netphysd on node 0 alone; three: a
+#                         netphysd per node with the ghost ring; one: one netphysd hosts every island;
+#                         four: four netphysd, one island each, no ghosts)
 #   up [N...]             start the nodes (configure and seed a fresh cluster once); N revives one node
 #   grow                  evolve a running one-node cluster into three nodes, with no wipe
 #   fresh-space           clear this lab's zones on the running cluster, reseed them, derive the ghost ring
 #   fdb-ladder | probe | wait-healthy [s]   the FDB-only kill ladder | one status line | wait for tolerance 1
 #   down | wipe --yes     stop every lab unit | and delete the lab's cluster data
 #   kill N | freeze N | thaw N    SIGKILL, freeze or thaw every process of node N at once
+#   kill-netphysd S       SIGKILL netphysd slot S alone
 #   status | owners | seed | fdbcli ARGS... | page <dir> | check-offline | observe ARGS... | proof ARGS...
 set -euo pipefail
 
@@ -131,7 +134,15 @@ set_mode() {
 		rm -f "$LAB_STATE/topology.env"
 		;;
 	three) rm -f "$LAB_STATE/mode.env" ;;
-	*) die "mode single [zones] | fdb3 [zones] | three" ;;
+	one) # three fdbservers; one netphysd (slot 0, node 0) hosts every island
+		echo "LAB_NETPHYSD_NODES=(0)" >"$LAB_STATE/mode.env"
+		rm -f "$LAB_STATE/topology.env"
+		;;
+	four) # three fdbservers; four netphysd, one island each (slot 3 runs on node 1), no ghosts
+		printf '%s\n' "LAB_NETPHYSD_NODES=(0 1 2 1)" "LAB_GHOSTS=0" >"$LAB_STATE/mode.env"
+		rm -f "$LAB_STATE/topology.env"
+		;;
+	*) die "mode single [zones] | fdb3 [zones] | three | one | four" ;;
 	esac
 	say "mode $1 ${2:-}"
 }
@@ -161,16 +172,17 @@ seed_once() { # seed once per cluster, then derive the placement and the ghost r
 	[ ! -f "$LAB_STATE/seeded" ] || return 0
 	"$node_sh" seed "${LAB_NODES[0]}" | tee "$LAB_STATE/seed.log" >&2
 	grep -q 'SEED OK' "$LAB_STATE/seed.log" || die "seed failed"
-	local count=${#LAB_NODES[@]} zone code index
+	# netphysd places an island on slot (code * slots) >> 30 (NetphysMorton.h); slot i ghosts slot i+1's islands
+	local count=${#LAB_NETPHYSD_NODES[@]} zone code index
 	declare -A placed=()
 	while read -r zone code; do
 		index=$(((code * count) >> 30))
 		placed[$index]="${placed[$index]:+${placed[$index]},}$zone"
-		say "zone $zone: Morton code $code -> node $index"
+		say "zone $zone: Morton code $code -> netphysd slot $index on node ${LAB_NETPHYSD_NODES[$index]}"
 	done < <(sed -n 's/^seeded placement: zone \([0-9]*\) .*Morton code \([0-9]*\)$/\1 \2/p' "$LAB_STATE/seed.log")
 	{
-		for index in "${LAB_NODES[@]}"; do
-			[ -n "${placed[$index]:-}" ] || die "node $index owns no island: choose other LAB_ORIGINS"
+		for ((index = 0; index < count; index++)); do
+			[ -n "${placed[$index]:-}" ] || die "netphysd slot $index owns no island: choose other LAB_ORIGINS"
 			echo "LAB_OWNS_$index=${placed[$index]}"
 			[ "$count" -lt 2 ] || echo "LAB_GHOST_$index=${placed[$(((index + 1) % count))]}"
 		done
@@ -187,10 +199,26 @@ up() {
 	configure_once
 	wait_available 180
 	seed_once
-	for node in "${nodes[@]}"; do
-		[[ " ${LAB_NETPHYSD_NODES[*]} " != *" $node "* ]] || units start "hidama-lab-netphysd@$node.service"
+	local slot
+	for ((slot = 0; slot < ${#LAB_NETPHYSD_NODES[@]}; slot++)); do
+		[[ " ${nodes[*]} " != *" ${LAB_NETPHYSD_NODES[$slot]} "* ]] || start_slot "$slot"
 	done
 	event "up ${nodes[*]}"
+}
+
+slot_unit() { # the unit of netphysd slot S: node S's own slot is a template instance, an extra slot transient
+	if [ "$1" = "${LAB_NETPHYSD_NODES[$1]}" ]; then echo "hidama-lab-netphysd@$1.service"; else echo "hidama-lab-netphysd-slot$1.service"; fi
+}
+
+start_slot() { # an extra slot runs as a transient unit in its node's slice, so a node fault still takes it
+	local slot="$1" node="${LAB_NETPHYSD_NODES[$1]}"
+	if [ "$slot" = "$node" ]; then
+		units start "$(slot_unit "$slot")"
+	else
+		systemd-run --user --quiet --collect --unit="$(slot_unit "$slot")" --slice="hidama-lab-node$node.slice" \
+			-p Restart=on-failure -p RestartSec=3 -p RestartPreventExitStatus=SIGKILL \
+			--description="hidama lab: netphysd slot $slot on node $node" "$LAB_STATE/bin/node.sh" netphysd "$slot"
+	fi
 }
 
 grow() { # evolve the running one-node cluster into three: new nodes join through node 0's cluster file
@@ -222,7 +250,7 @@ key_prefix() { # key_prefix <tag> <zone>: the fdbcli literal of an authority key
 fresh_space() { # a fresh space on the running cluster: clear this lab's zones, reseed, derive the ring again
 	# The FDB cluster stays: other agents' zones live in it. Every authority tag is zone-scoped
 	# (tag | zone | gid) except the node directory (16), which netphysd republishes when it starts.
-	units stop 'hidama-lab-netphysd@*.service' || true
+	units stop 'hidama-lab-netphysd*.service' || true
 	local zone tag commands="writemode on"
 	for zone in ${LAB_ZONES//,/ }; do
 		for tag in 2 4 5 9 10 11 12 13 14 15 17; do
@@ -301,7 +329,7 @@ fdb_ladder() { # kill one node (the master's, when it is not node 0), revive it,
 }
 
 down() {
-	units stop 'hidama-lab-netphysd@*.service' 'hidama-lab-fdb@*.service' hidama-lab-page.service || true
+	units stop 'hidama-lab-netphysd*.service' 'hidama-lab-fdb@*.service' hidama-lab-page.service || true
 	local node
 	for node in 0 1 2; do units reset-failed "hidama-lab-netphysd@$node.service" "hidama-lab-fdb@$node.service" 2>/dev/null || true; done
 	event "down"
@@ -316,9 +344,18 @@ wipe() {
 	event "wiped"
 }
 
-fault() { # fault kill|freeze|thaw N
-	check_node "$2"
+fault() { # fault kill|freeze|thaw N | fault kill-netphysd S
 	local cgroup
+	case "$1" in
+	kill-netphysd) # netphysd slot S alone, its fdbserver untouched: the takeover with no FDB recovery
+		cgroup="/sys/fs/cgroup$(systemctl --user show -p ControlGroup --value "$(slot_unit "$2")")"
+		[ "$cgroup" != /sys/fs/cgroup ] || die "netphysd slot $2 is not running"
+		echo 1 >"$cgroup/cgroup.kill"
+		event "kill-netphysd slot $2"
+		return 0
+		;;
+	esac
+	check_node "$2"
 	cgroup="$(slice_cgroup "$2")"
 	case "$1" in
 	kill) echo 1 >"$cgroup/cgroup.kill" ;;
@@ -421,7 +458,7 @@ wait-healthy) wait_for "tolerance 1" "${1:-300}" is_tolerant ;;
 probe) fdb_probe ;;
 down) down ;;
 wipe) wipe "$@" ;;
-kill | freeze | thaw) fault "$command" "${1:-}" ;;
+kill | freeze | thaw | kill-netphysd) fault "$command" "${1:-}" ;;
 status) status ;;
 owners) owners ;;
 seed) seed_once ;;

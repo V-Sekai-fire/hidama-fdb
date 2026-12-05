@@ -4,13 +4,14 @@
 #
 # Roles started by the units:
 #   fdb N        fdbserver on 127.0.0.1:450(1+N), locality zoneid = machineid = nodeN
-#   netphysd N   netphysd in lease + ghost + routing mode (merge per LAB_MERGE)
+#   netphysd S   netphysd slot S (0-3) in lease + ghost + routing mode (merge per LAB_MERGE), on the
+#                node LAB_NETPHYSD_NODES[S] names; slot S takes ports 7443+10S and 7444+10S, node ID S+1
 #   page N       the cube-sandbox page on 127.0.0.1:8080 (N is ignored)
 # One-shot roles run by lab.sh:
 #   fdbcli N ARGS...         fdbcli 8.0 against the lab cluster
 #   seed N                   seed the space (zones, origins, guest ELF): once per cluster
 #   observe N ARGS...        poll every island's lease, tick, digest and pose rows
-#   wtclient N ARGS...       netphys_wtclient against node N's WebTransport port
+#   wtclient S ARGS...       netphys_wtclient against netphysd slot S's WebTransport port
 #
 # The sandbox sees read-only /nix/store, the read-only pinned files, its own data dir at /data and a
 # private /tmp, and nothing else of the desk: no weftspun cluster file, data or Bao credentials.
@@ -20,14 +21,24 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source-path=SCRIPTDIR source=lab.env
 source "$here/lab.env"
 
-usage="usage: node.sh <role> <node> [args...]"
+usage="usage: node.sh <role> <node|slot> [args...]"
 role="${1:?$usage}"
 node="${2:?$usage}"
 shift 2
+slot=""
+case "$role" in
+netphysd | wtclient) # these take a netphysd slot; LAB_NETPHYSD_NODES names the node each slot runs on
+	slot="$node"
+	case "$slot" in
+	[0-3]) node="${LAB_NETPHYSD_NODES[$slot]:-none}" ;; # slot 4 would take T5's ports 7483/7484
+	*) node=none ;;
+	esac
+	;;
+esac
 case "$node" in
 0 | 1 | 2) ;;
 *)
-	echo "node.sh: node must be 0, 1 or 2, not '$node'" >&2
+	echo "node.sh: node must be 0, 1 or 2, not '$node'${slot:+ (netphysd slot $slot)}" >&2
 	exit 64
 	;;
 esac
@@ -51,6 +62,11 @@ sandbox=(
 	--proc /proc --dev /dev --tmpfs /tmp
 	--hostname "node$node"
 )
+
+slot_data() { # a slot's data dir: node N's own slot keeps node<N>/netphysd, an extra slot gets its own
+	local home="${LAB_NETPHYSD_NODES[$1]}"
+	if [ "$1" = "$home" ]; then echo "$LAB_STATE/node$home/netphysd"; else echo "$LAB_STATE/node$home/netphysd-$1"; fi
+}
 
 ensure_cluster_file() { # each process keeps its own writable copy; FDB rewrites it on coordinator moves
 	mkdir -p "$1"
@@ -76,7 +92,7 @@ fdb)
 		--maxlogssize 256MiB "$@"
 	;;
 netphysd)
-	data="$LAB_STATE/node$node/netphysd"
+	data="$(slot_data "$slot")"
 	ensure_cluster_file "$data"
 	mkdir -p "$data/certs"
 	chmod 700 "$data/certs"
@@ -87,9 +103,10 @@ netphysd)
 	if [ -s "$LAB_STATE/topology.env" ]; then
 		# shellcheck source=/dev/null
 		source "$LAB_STATE/topology.env" # written by lab.sh seed: LAB_GHOST_<node>
-		ghost_var="LAB_GHOST_$node"
+		ghost_var="LAB_GHOST_$slot"
 		ghost="${!ghost_var:-}"
 	fi
+	[ "${LAB_GHOSTS:-1}" = 1 ] || ghost=""
 	exec "$bwrap" "${sandbox[@]}" --bind "$data" /data --chdir /data \
 		--setenv NETPHYSD_CLUSTER_FILE /data/fdb.cluster \
 		--setenv NETPHYSD_GUEST_SHA "$guest_sha" \
@@ -98,13 +115,13 @@ netphysd)
 		--setenv NETPHYSD_ZONES "$LAB_ZONES" \
 		--setenv NETPHYSD_CUBE_COUNT "$LAB_CUBE_COUNT" \
 		--setenv NETPHYSD_LEASE 1 \
-		--setenv NETPHYSD_NODE_ID "$(lab_node_id "$node")" \
-		--setenv NETPHYSD_NODE_INDEX "$node" \
+		--setenv NETPHYSD_NODE_ID "$(lab_node_id "$slot")" \
+		--setenv NETPHYSD_NODE_INDEX "$slot" \
 		--setenv NETPHYSD_NODE_COUNT "${#LAB_NETPHYSD_NODES[@]}" \
 		--setenv NETPHYSD_ADVERTISE_HOST 127.0.0.1 \
 		--setenv NETPHYSD_BIND 127.0.0.1 \
-		--setenv NETPHYSD_PORT "$(lab_udp_port "$node")" \
-		--setenv NETPHYSD_HASH_PORT "$(lab_hash_port "$node")" \
+		--setenv NETPHYSD_PORT "$(lab_udp_port "$slot")" \
+		--setenv NETPHYSD_HASH_PORT "$(lab_hash_port "$slot")" \
 		--setenv NETPHYSD_MTLS 0 \
 		--setenv NETPHYS_GHOST "$ghost" \
 		--setenv NETPHYS_GHOST_OPLOG 1 \
@@ -137,10 +154,10 @@ fdbcli | seed | observe | wtclient)
 		exe="/lab/pinned/lab-observe"
 		set -- /data/fdb.cluster "$LAB_ZONES" "$@"
 		;;
-	wtclient) # presents the client leaf netphysd minted into node N's cert dir
+	wtclient) # presents the client leaf netphysd minted into that slot's cert dir
 		exe="$(store_exe netphys_wtclient netphys_wtclient)"
-		extra=(--ro-bind "$LAB_STATE/node$node/netphysd/certs" /certs)
-		set -- /certs "$(lab_udp_port "$node")" "$@"
+		extra=(--ro-bind "$(slot_data "$slot")/certs" /certs)
+		set -- /certs "$(lab_udp_port "$slot")" "$@"
 		;;
 	esac
 	exec "$bwrap" "${sandbox[@]}" --bind "$data" /data --chdir /data "${extra[@]}" -- "$exe" "$@"
