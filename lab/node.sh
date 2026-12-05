@@ -54,7 +54,12 @@ sandbox=(
 
 ensure_cluster_file() { # each process keeps its own writable copy; FDB rewrites it on coordinator moves
 	mkdir -p "$1"
-	[ -s "$1/fdb.cluster" ] || printf '%s\n' "$LAB_CLUSTER_STRING" >"$1/fdb.cluster"
+	[ ! -s "$1/fdb.cluster" ] || return 0
+	if [ -s "$LAB_STATE/fdb.cluster" ]; then # the string after the last coordinators change (lab.sh grow)
+		cp "$LAB_STATE/fdb.cluster" "$1/fdb.cluster"
+	else
+		printf '%s\n' "$LAB_CLUSTER_STRING" >"$1/fdb.cluster"
+	fi
 }
 
 case "$role" in
