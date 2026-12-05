@@ -45,6 +45,22 @@ jobs:
       - name: System witnesses
         run: nix develop --command bash -lc 'cd domain/spec && lake exe system-witnesses'
 
+  # The local lab (lab/): its scripts pass shellcheck and its systemd user units verify. Neither
+  # needs the flake, so this job uses the runner's own shellcheck and systemd.
+  lab:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Shellcheck the lab scripts
+        run: shellcheck -x lab/*.sh
+      - name: Verify the lab's systemd user units
+        run: |
+          mkdir -p "$HOME/.config/systemd/user"
+          cp lab/units/* "$HOME/.config/systemd/user/"
+          systemd-analyze --user verify hidama-lab-fdb@0.service hidama-lab-netphysd@0.service \
+            hidama-lab-page.service hidama-lab-node0.slice hidama-lab-node1.slice hidama-lab-node2.slice \
+            hidama-lab.target
+
   # Integration gates (smoke / strong-consistency / ETNF / 400K) run against a real FDB from the
   # flake on a plain Linux runner; added as the milestones land.
   flake-check:
