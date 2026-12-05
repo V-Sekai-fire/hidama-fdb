@@ -562,9 +562,15 @@ def replayOps (ops : List LogEntry) : Nat → Nat × List Payload → Nat × Lis
     | some e => replayOps ops fuel (tick + 1, world ++ [e.payload])
     | none => (tick, world)
 
-/-- Where a replica's replay starts: its own world, and whether it started again. -/
-def replicaBase (_cfg : SimConfig) (_s : SimState) (node : NodeState) : (Nat × List Payload) × Bool :=
-  (node.replicaWorld.getD (0, []), false)
+/-- Where a replica's replay starts, and whether it started again: its own world while the op after
+    it is kept, else the latest checkpoint (the seed, under the control). A new replica starts again. -/
+def replicaBase (cfg : SimConfig) (s : SimState) (node : NodeState) : (Nat × List Payload) × Bool :=
+  let start : Nat × List Payload := match cfg.replicaStartsFromSeed with
+    | true => (0, [])
+    | false => s.checkpoint.getD (0, [])
+  match node.replicaWorld with
+  | some own => if own.1 + cfg.opLogWindow ≥ s.checkpointTick then (own, false) else (start, true)
+  | none => (start, true)
 
 /-- A replica's sync after a successful read: it replays the kept ops from its base to the committed
     tick it read, and checks its world against the committed world there (netphysd checks the
