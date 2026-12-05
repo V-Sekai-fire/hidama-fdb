@@ -1,6 +1,7 @@
 // Authority gaps per island, from the heartbeat a node sends for each island it hosts. Trust is keyed on
-// the island (a lower epoch is a fenced node's), the timer on the node: an island is in a gap once the
-// node it trusts has gone AUTHORITY_GAP_MS without a heartbeat. An island that never beats never gaps.
+// the island (a lower epoch from another node is a fenced node's), the timer on the node: an island is in
+// a gap once the node it trusts has gone AUTHORITY_GAP_MS without a heartbeat. An island that never beats
+// never gaps.
 
 export const HEARTBEAT_PERIOD_MS = 125;
 // One lost heartbeat, even a tick late, leaves under 300 ms of silence.
@@ -14,7 +15,7 @@ export class AuthorityGaps {
 
 	receive(heartbeat, nowMs) {
 		const island = this.islands.get(heartbeat.zone);
-		if (island && heartbeat.epoch < island.epoch && !this.epochsStartedAgain(island, nowMs)) {
+		if (island && heartbeat.epoch < island.epoch && heartbeat.owner !== island.owner && !this.epochsStartedAgain(island, nowMs)) {
 			island.fenced++;
 			return false;
 		}
@@ -34,13 +35,10 @@ export class AuthorityGaps {
 		return island;
 	}
 
-	// Under a lease a fenced node stops sending, so lower epochs that keep coming for AUTHORITY_GAP_MS of a
-	// gap mean the epochs started again: a new cluster, or a node restarted without a lease.
+	// A node never fences itself, so its own lower epoch is taken at once. Under a lease a fenced node stops
+	// sending, so another node's lower epochs that keep coming for AUTHORITY_GAP_MS, with no heartbeat taken
+	// for the island between them, mean the epochs started again: a new cluster, or a restart without a lease.
 	epochsStartedAgain(island, nowMs) {
-		if (!this.silent(island, nowMs)) {
-			island.lowerEpochRun = null;
-			return false;
-		}
 		const run = island.lowerEpochRun;
 		if (!run || nowMs - run.lastMs > AUTHORITY_GAP_MS) island.lowerEpochRun = { sinceMs: nowMs, lastMs: nowMs };
 		else run.lastMs = nowMs;
