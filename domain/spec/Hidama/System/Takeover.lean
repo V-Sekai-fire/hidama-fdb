@@ -49,10 +49,12 @@ def takeoverScope : Budget := { ticks := 7, drops := 0, crashes := 0, cuts := 1,
 def liveTakeover : String :=
   "[tick(A) deliver(0) deliver(0) tick(A) deliver(0) deliver(0) tick(B) tick(B) tick(B) deliver(0) deliver(0) tick(A)]"
 
-/-- As `liveTakeover`, but B is cut for one tick. The failed read neither counts nor resets, so the
-    takeover begins at B's third successful read, the last step. -/
+/-- As `liveTakeover`, but B's read fails twice, once before its second successful read and once
+    before its third. A failed read neither counts nor resets, so the takeover begins at the third
+    successful read, the last step. A failed read that counted would begin it at step 11; one that
+    reset the count would not begin it at all. -/
 def cutGhost : String :=
-  "[tick(A) deliver(0) deliver(0) tick(A) deliver(0) deliver(0) tick(B) cut(B) tick(B) heal(B) tick(B) tick(B)]"
+  "[tick(A) deliver(0) deliver(0) tick(A) deliver(0) deliver(0) tick(B) cut(B) tick(B) heal(B) tick(B) cut(B) tick(B) heal(B) tick(B)]"
 
 /-- B's takeover is in flight when A commits its next tick, so the takeover conflicts. -/
 def overtakenTakeover : String :=
@@ -135,7 +137,7 @@ def fencedTakeoverNode (keepsEpochVerdict : Verdict) : SysNode :=
       require (takeoverOutcomes takeoverConfig overtakenRun == [{ step := 9, live := true, committed := false, conflicted := true }])
         s!"the overtaken takeover does not conflict: {repr (takeoverOutcomes takeoverConfig overtakenRun)}"
       require overtakenRun.safe "the overtaken takeover is unsafe"
-      pure s!"{summary}; the live takeover lands at B's third read and fences A, the cut ghost takes over at step {cut.steps.length}, and the overtaken takeover conflicts" },
+      pure s!"{summary}; the live takeover lands at B's third read and fences A, the cut ghost sends its takeover at step {cut.steps.length}, and the overtaken takeover conflicts" },
     invariant := { label := "invariant: under the takeover, at most one writer per island epoch, each belief and the owner's world match the log, and no fence is false", run := do
       let verdict ← checkSeeded scheduleInstances scheduleSize (safeUnder takeoverConfig)
       let summary ← expectHolds verdict (countWhere scheduleCorpus fun steps => !(takeoverConfig.run steps).safe)
