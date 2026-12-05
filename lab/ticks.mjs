@@ -46,18 +46,22 @@ for (const [zone, rows] of islands) {
 	const intervals = [];
 	let longest = { ms: 0, atMs: 0, fromTick: 0 };
 	const changes = [];
+	let advanced = rows[0]; // the last row whose tick moved: a stall runs from it, across owner changes
 	for (let i = 1; i < rows.length; i++) {
 		const previous = rows[i - 1], row = rows[i];
 		if (row.owner !== previous.owner || row.epoch !== previous.epoch) {
 			changes.push({ at: iso(row.realMs), owner: `${previous.owner}->${row.owner}`, epoch: `${previous.epoch}->${row.epoch}`,
 				tick: `${previous.tick}->${row.tick}`, jumpUm: row.jumpUm });
 		}
-		const ticks = row.tick - previous.tick;
+		const ticks = row.tick - advanced.tick;
 		if (ticks <= 0) continue;
-		const ms = (row.monoUs - previous.monoUs) / 1000;
+		const ms = (row.monoUs - advanced.monoUs) / 1000;
 		for (let k = 0; k < ticks; k++) intervals.push(ms / ticks);
-		if (ms > longest.ms) longest = { ms, atMs: previous.realMs, fromTick: previous.tick };
+		if (ms > longest.ms) longest = { ms, atMs: advanced.realMs, fromTick: advanced.tick };
+		advanced = row;
 	}
+	if (Number.isFinite(toMs) && rows.length && toMs - advanced.realMs > longest.ms) // still stalled at the window's end
+		longest = { ms: toMs - advanced.realMs, atMs: advanced.realMs, fromTick: advanced.tick, untilWindowEnd: true };
 	const sorted = [...intervals].sort((a, b) => a - b);
 	const spanS = rows.length > 1 ? (rows.at(-1).monoUs - rows[0].monoUs) / 1e6 : 0;
 	const ticks = rows.length > 1 ? rows.at(-1).tick - rows[0].tick : 0;
@@ -67,7 +71,7 @@ for (const [zone, rows] of islands) {
 		p99: +percentile(sorted, 0.99).toFixed(2), max: +(sorted.at(-1) ?? NaN).toFixed(2),
 		overBudget: sorted.filter((ms) => ms > TICK_MS).length,
 		overBudgetPlus1ms: sorted.filter((ms) => ms > TICK_MS + 1).length,
-		longestGap: { ms: +longest.ms.toFixed(1), from: iso(longest.atMs), fromTick: longest.fromTick },
+		longestGap: { ms: +longest.ms.toFixed(1), from: iso(longest.atMs), fromTick: longest.fromTick, ...(longest.untilWindowEnd ? { untilWindowEnd: true } : {}) },
 		ownerChanges: changes,
 		maxJumpUm: Math.max(0, ...rows.map((r) => r.jumpUm)),
 	};
