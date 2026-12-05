@@ -28,7 +28,7 @@ Node `chain-pins` pins the shortest counterexample of the owner that re-stages.
 -/
 namespace Hidama.System
 
-/-- The merged model (ghosts that take over, the same-attempt resend) with a chain of two staged
+/-- The merged model (replicas that take over, the same-attempt resend) with a chain of two staged
     ticks. -/
 def chainConfig : SimConfig := { takeoverConfig with chainDepth := 2 }
 

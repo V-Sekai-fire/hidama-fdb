@@ -7,7 +7,7 @@ per-tick commit, release and the fenced takeover, each a guard plus a fact delta
 guarded-commit write form. The fence `owner == me ∧ epoch == e` is a join: the request's owner and
 epoch must match the stored lease. The claim follows the fork's `leaseClaim`: it is refused while
 another owner's lease is live, and the expiry is checked against the claimant's tick. The takeover
-does not wait for the expiry: it joins the owner, epoch and tick the ghost read with the stored ones
+does not wait for the expiry: it joins the owner, epoch and tick the replica read with the stored ones
 and bumps the epoch. Tick order (`succ`, `lt`, `num`) and node inequality (`neq`) are seed facts,
 because the engine has no arithmetic builtin.
 
@@ -139,7 +139,7 @@ def nodeRules : List Rule := [hasLeaseRule,
   clause (positive "send_claim" ["I"]) [positive "island" ["I"], negative "has_lease" ["I"]],
   clause (positive "send_release" ["I", "E"]) [positive "me" ["Me"], positive "lease" ["I", "Me", "E", "X"]] ]
 
-/-- A ghost takes a live lease over from another node once its reads saw the owner, epoch and tick
+/-- A replica takes a live lease over from another node once its reads saw the owner, epoch and tick
     unchanged `miss_threshold` times in a row. The node keeps the count (`misses`). -/
 def sendTakeoverRule : Rule :=
   clause (positive "send_takeover" ["I", "O", "E", "T"])
@@ -147,8 +147,8 @@ def sendTakeoverRule : Rule :=
      positive "neq" ["O", "0"], positive "now" ["Now"], positive "live" ["I", "Now"], positive "state" ["I", "T"],
      positive "misses" ["M"], positive "miss_threshold" ["N"], negative "lt" ["M", "N"]]
 
-/-- The node rules of a ghost: the merged rules and the takeover. -/
-def ghostNodeRules : List Rule := nodeRules ++ [sendTakeoverRule]
+/-- The node rules of a replica: the merged rules and the takeover. -/
+def replicaNodeRules : List Rule := nodeRules ++ [sendTakeoverRule]
 
 /-- A client input row: `input(island, due, client, seq)`. One key per island, so a second pending
     input overwrites the first until the owner consumes it. -/

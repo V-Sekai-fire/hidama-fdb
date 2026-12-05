@@ -13,7 +13,7 @@ choice of which pending event to deliver.
 
 A node ticks its own clock, refreshes its view when it has none, and lets the node rules pick a
 request: commit while it holds the lease, claim when the lease is free, expired or absent. With
-ghosts (`missThreshold > 0`) a node without a world reads the island on each of its ticks; a read
+replicas (`missThreshold > 0`) a node without a world reads the island on each of its ticks; a read
 that sees the owner, epoch and tick of its last read is a miss, and once the misses reach the
 threshold while the lease is another node's and live, the rules send a takeover. A read that fails
 because the node is cut neither counts nor resets. With a speculative chain (`chainDepth > 1`) an
@@ -84,7 +84,7 @@ structure Attempt where
 /-- A node. `worldUp` to `ahead` are an owner loop's world: whether it runs, the epoch it holds, the
     payloads it has stepped through, how many turns it stepped, its oldest unresolved attempt (the
     one it sends), and the attempts it staged behind that one, oldest first. The last two are a
-    ghost's: the owner, epoch and tick its last successful read saw, and its misses, counted up to
+    replica's: the owner, epoch and tick its last successful read saw, and its misses, counted up to
     the threshold. -/
 structure NodeState where
   id       : Nat
@@ -163,8 +163,8 @@ structure SimConfig where
   timeoutTicks    : Nat := 2
   unknownHandling : UnknownHandling := .reread
   ownerLoop       : OwnerLoop := .noWorld
-  /-- Ghosts: a node without a world reads the island on each of its ticks and takes a live lease
-      over after this many misses. 0 is no ghost: a standby waits for the TTL. -/
+  /-- Replicas: a node without a world reads the island on each of its ticks and takes a live lease
+      over after this many misses. 0 is no replica: a standby waits for the TTL. -/
   missThreshold   : Nat := 0
   /-- The speculative chain: how many staged ticks an owner may hold that the store has not
       resolved. 1 is no speculation: the world waits for each commit. -/
@@ -278,11 +278,11 @@ inductive Decision where
   | exhausted (query : String)
 
 def decisionDb (cfg : SimConfig) (node : NodeState) : Db :=
-  let ghost := match cfg.missThreshold with
+  let replica := match cfg.missThreshold with
     | 0 => []
     | threshold => [fact "misses" [toString node.misses], fact "miss_threshold" [toString threshold]]
   { facts := cfg.program.seed ++ node.view ++
-      [fact "me" [toString node.id], fact "now" [toString node.now], fact "island" [toString cfg.island]] ++ ghost,
+      [fact "me" [toString node.id], fact "now" [toString node.now], fact "island" [toString cfg.island]] ++ replica,
     rules := cfg.decisionRules }
 
 def chooseRequest (cfg : SimConfig) (node : NodeState) : Decision :=
@@ -495,9 +495,9 @@ def ownerTurn (cfg : SimConfig) (s : SimState) (index : Nat) (node : NodeState) 
     | .idle => s
     | .exhausted query => s.addError query
 
-/-- A ghost's read of the island: its view becomes the stored island. A read that sees the owner,
+/-- A replica's read of the island: its view becomes the stored island. A read that sees the owner,
     epoch and tick of the last one is a miss; one that sees a change starts the count again at 0. -/
-def ghostRead (cfg : SimConfig) (s : SimState) (node : NodeState) : NodeState :=
+def replicaRead (cfg : SimConfig) (s : SimState) (node : NodeState) : NodeState :=
   let view := islandFacts leaseSchema s.store (toString cfg.island)
   match recordOfFacts view with
   | some r =>
@@ -509,7 +509,7 @@ def ghostRead (cfg : SimConfig) (s : SimState) (node : NodeState) : NodeState :=
 def tickNode (cfg : SimConfig) (s : SimState) (index : Nat) : SimState :=
   let node := s.node index
   let clocked := { node with now := min (node.now + 1) cfg.clockLimit }
-  let ghost := cfg.missThreshold > 0 && !node.worldUp
+  let replica := cfg.missThreshold > 0 && !node.worldUp
   match node.up, node.waiting, node.cut with
   | false, _, _ => s.setNode index clocked
   | true, true, _ =>
@@ -521,16 +521,16 @@ def tickNode (cfg : SimConfig) (s : SimState) (index : Nat) : SimState :=
     else s.setNode index { clocked with waited := clocked.waited + 1 }
   | true, false, true =>
     let s := s.setNode index clocked
-    match ghost with
+    match replica with
     | true => s.note cfg fun _ => .read node.id none node.misses
     | false => s
   | true, false, false =>
-    let viewed := match ghost, clocked.view.isEmpty with
-      | true, _ => ghostRead cfg s clocked
+    let viewed := match replica, clocked.view.isEmpty with
+      | true, _ => replicaRead cfg s clocked
       | false, true => { clocked with view := islandFacts leaseSchema s.store (toString cfg.island) }
       | false, false => clocked
     let s := s.setNode index viewed
-    let s := match ghost with
+    let s := match replica with
       | true => s.note cfg fun _ => .read node.id (some viewed.view) viewed.misses
       | false => s
     match cfg.ownerLoop.runsWorld with
@@ -650,7 +650,7 @@ def takesIsland (request : List Fact) : Bool :=
   request.any fun requested => requested.rel == "req_claim" || requested.rel == "req_takeover"
 
 /-- A claim or takeover committed under an owner loop: the node loads its world from the durable
-    state, the log up to the tick it took, under the epoch it took, and stops being a ghost. -/
+    state, the log up to the tick it took, under the epoch it took, and stops being a replica. -/
 def takeWorld (cfg : SimConfig) (s : SimState) (index : Nat) (node : NodeState) (view : List Fact) : SimState :=
   match recordOfFacts view with
   | some r =>
@@ -759,7 +759,7 @@ def noUnknownCountedAsSuccess (s : SimState) : Bool :=
 def noFalseFence (s : SimState) : Bool := s.verdicts.all fun v => !v.fenced || !v.leaseHeld
 
 /-- The owner's world has stepped through the durable log and its unresolved staged attempts, so the
-    k-th committed tick is the k-th staged tick, and a hot ghost that replays the log stays with it.
+    k-th committed tick is the k-th staged tick, and a hot replica that replays the log stays with it.
     Only the staged attempts are pending: the owner still resolves them, oldest first, so those that
     have landed already are the oldest. A commit whose transaction the owner destroyed is not. The
     FDB client fences a commit it gave up on with a conflicting dummy commit before it reports 1021,

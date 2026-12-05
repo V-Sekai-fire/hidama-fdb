@@ -42,7 +42,7 @@ owner's writes are therefore CAS-rejected. A claim is refused while another owne
 (TTL-dominated — the Python finding), never correctness; the fence is the `epoch`, not the `expiry`.
 A release hands the island to nobody (owner 0) and bumps the epoch like a transfer, so the epoch
 never restarts and the next claim bumps from the released epoch. A `takeover` does not wait for the
-expiry: a ghost that read the owner's committed tick stop advancing takes the island over in one txn
+expiry: a replica that read the owner's committed tick stop advancing takes the island over in one txn
 that requires the owner, epoch and tick it read and bumps the epoch, so it fences the old owner the
 way a claim does, while that owner's lease is still live.
 
@@ -90,8 +90,8 @@ structure Record where
     * `commit` — the gated per-tick write: hold the lease (owner + epoch) AND CAS the tick.
     * `release` — the owner hands the island to nobody (owner 0, expiry 0); fenced; it bumps the
       epoch like a transfer, so the epoch stays monotone across a release.
-    * `takeover` — a ghost takes the island over from `owner` without waiting for the expiry: it
-      requires the stored owner, epoch and tick to be the ones the ghost read, and an owner other
+    * `takeover` — a replica takes the island over from `owner` without waiting for the expiry: it
+      requires the stored owner, epoch and tick to be the ones the replica read, and an owner other
       than itself, and **bumps the epoch**; the tick is kept. -/
 inductive Op where
   | claim    (me : Nat) (now ttl : Nat)
@@ -271,14 +271,14 @@ theorem claim_after_release (r : Record) (me e s now ttl : Nat)
   split at h <;> simp_all
 
 /-- **The takeover policy.** A takeover writes iff the stored owner, epoch and tick are the ones the
-    ghost read and the owner is not the ghost; the expiry plays no part. -/
+    replica read and the owner is not the replica; the expiry plays no part. -/
 theorem takeover_writes_iff (r : Record) (me o e t now ttl : Nat) :
     writes r (.takeover me o e t now ttl) = true ↔
       r.lease.owner = o ∧ r.lease.epoch = e ∧ r.tick = t ∧ o ≠ me := by
   simp only [writes, apply]
   split <;> simp_all
 
-/-- **(c) a takeover before the TTL.** A ghost takes the island over from owner `o` at epoch `e`,
+/-- **(c) a takeover before the TTL.** A replica takes the island over from owner `o` at epoch `e`,
     whatever `o`'s expiry; `o`'s next commit under `e` is fenced: it writes nothing. -/
 theorem takeover_fences_owner (r : Record) (me o e t now ttl p now2 ttl2 : Nat)
     (h : writes r (.takeover me o e t now ttl) = true) :
@@ -337,7 +337,7 @@ private def r0 : Record := { lease := { island := 0, owner := 7, epoch := 1, exp
 #guard writes r0 (.release 8 1) == false
 #guard (applyOp r0 (.release 7 1)).lease.owner == 0
 #guard (applyOp (applyOp r0 (.release 7 1)) (.claim 9 0 1000)).lease.epoch == 3
--- a takeover needs the owner, epoch and tick the ghost read, not an expired lease: at now 500, with
+-- a takeover needs the owner, epoch and tick the replica read, not an expired lease: at now 500, with
 -- 7's lease live to 1000, it is admitted and bumps the epoch; once the tick moved it is refused; and
 -- no node takes an island over from itself
 #guard writes r0 (.takeover 9 7 1 0 500 1000) == true

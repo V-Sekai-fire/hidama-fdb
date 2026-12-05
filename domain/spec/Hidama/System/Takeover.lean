@@ -2,24 +2,24 @@ import Hidama.System.Witnesses
 /-!
 # hidama — the fenced takeover (the minimal cluster, mechanism 1)
 
-A standby no longer waits for the owner's lease to expire. A ghost, a node without a world, reads the
-island on each of its ticks. A read that sees the owner, epoch and tick of the ghost's last read is a
-miss, and a read that sees a change starts the count again at 0. A read that fails, because the ghost
+A standby no longer waits for the owner's lease to expire. A replica, a node without a world, reads the
+island on each of its ticks. A read that sees the owner, epoch and tick of the replica's last read is a
+miss, and a read that sees a change starts the count again at 0. A read that fails, because the replica
 is cut from the store, neither counts nor resets. Once the misses reach the threshold while the lease
-is another node's and still live, the ghost sends a takeover: one transaction that requires the
+is another node's and still live, the replica sends a takeover: one transaction that requires the
 stored owner, epoch and tick it read and writes (me, epoch + 1), with no expiry check. The epoch bump
 fences the old owner, as a claim does. A lease that is free or expired still goes to the claim.
 
 Node `fenced-takeover`, with gold, invariant, planted-false control and seeded fuzz:
 * gold — under the takeover the serialized history folds to the store; a takeover lands while the
-  old lease is live and fences the old owner's next commit; a cut ghost keeps its count; a takeover
+  old lease is live and fences the old owner's next commit; a cut replica keeps its count; a takeover
   that the owner's next commit overtakes conflicts.
 * invariant — every property of the merged model holds under the takeover, exhaustively in the
   takeover scope, where a takeover that keeps the epoch splits the brain.
 * control — the takeover that keeps the epoch splits the brain: Plausible shrinks it, the replay is
   1-minimal, and the breadth-first search gives the shortest one.
 * fuzz — on the seeded corpus islands are taken over, some while the old lease is live, some
-  takeovers conflict because the owner committed, ghosts' reads fail, and the control splits the
+  takeovers conflict because the owner committed, replicas' reads fail, and the control splits the
   brain.
 
 Node `takeover-pins` pins the shortest split brain of the takeover that keeps the epoch, as the
@@ -29,16 +29,16 @@ namespace Hidama.System
 
 open Hidama.RelEngine (Fact)
 
-/-- The merged model (the same-attempt resend) with ghosts that take over after two misses. The TTL
+/-- The merged model (the same-attempt resend) with replicas that take over after two misses. The TTL
     leaves room for a takeover before the old lease expires. -/
 def takeoverConfig : SimConfig :=
-  { resendConfig with ttl := 4, missThreshold := 2, decisionRules := ghostNodeRules }
+  { resendConfig with ttl := 4, missThreshold := 2, decisionRules := replicaNodeRules }
 
 /-- The planted-false takeover: it keeps the old owner's epoch. -/
 def keepsEpochConfig : SimConfig :=
   { takeoverConfig with program := leaseProgram .ownerAndEpoch .monotone .keepsEpoch }
 
-/-- Enough ticks for two misses, a takeover and the commit after it, with one cut so that a ghost's
+/-- Enough ticks for two misses, a takeover and the commit after it, with one cut so that a replica's
     read can fail, and one `commitUnknown`. -/
 def takeoverScope : Budget := { ticks := 7, drops := 0, crashes := 0, cuts := 1, unknowns := 1, releases := 0 }
 
@@ -53,7 +53,7 @@ def liveTakeover : String :=
     before its third. A failed read neither counts nor resets, so the takeover begins at the third
     successful read, the last step. A failed read that counted would begin it at step 11; one that
     reset the count would not begin it at all. -/
-def cutGhost : String :=
+def cutReplica : String :=
   "[tick(A) deliver(0) deliver(0) tick(A) deliver(0) deliver(0) tick(B) cut(B) tick(B) heal(B) tick(B) cut(B) tick(B) heal(B) tick(B)]"
 
 /-- B's takeover is in flight when A commits its next tick, so the takeover conflicts. -/
@@ -67,7 +67,7 @@ def recorded (cfg : SimConfig) (steps : List Step) : SimState := { cfg with reco
 
 def isTakeover (request : List Fact) : Bool := request.any (·.rel == "req_takeover")
 
-/-- The ghost's clock a takeover request carries. -/
+/-- The replica's clock a takeover request carries. -/
 def takeoverNow (request : List Fact) : Option Nat :=
   request.findSome? fun requested =>
     match requested.rel, requested.args with
@@ -75,7 +75,7 @@ def takeoverNow (request : List Fact) : Option Nat :=
     | _, _ => none
 
 /-- What became of a takeover a recorded run began: the step that began it (from 1), whether the
-    lease it read was live by the ghost's clock, and whether it committed or conflicted. -/
+    lease it read was live by the replica's clock, and whether it committed or conflicted. -/
 structure TakeoverOutcome where
   step       : Nat
   live       : Bool
@@ -105,7 +105,7 @@ def takeoverOutcomes (cfg : SimConfig) (run : SimState) : List TakeoverOutcome :
     | _ => pure ()
   return found.toList.map (·.2)
 
-/-- The ghost reads of a recorded run that failed. -/
+/-- The replica reads of a recorded run that failed. -/
 def failedReads (run : SimState) : Nat :=
   countWhere run.trace.toList fun event =>
     match event with
@@ -116,7 +116,7 @@ def failedReads (run : SimState) : Nat :=
 
 def fencedTakeoverNode (keepsEpochVerdict : Verdict) : SysNode :=
   { name := "fenced-takeover", deps := [],
-    gold := { label := "gold: under the takeover the serialized history folds to the store; a takeover lands while the old lease is live and fences the old owner; a cut ghost keeps its count; the owner's next commit overtakes a takeover in flight", run := do
+    gold := { label := "gold: under the takeover the serialized history folds to the store; a takeover lands while the old lease is live and fences the old owner; a cut replica keeps its count; the owner's next commit overtakes a takeover in flight", run := do
       let verdict ← checkSeeded scheduleInstances scheduleSize fun (s : Sched) =>
         takeoverConfig.historyGold (takeoverConfig.run s.steps)
       let summary ← expectHolds verdict (countWhere scheduleCorpus fun steps =>
@@ -128,16 +128,16 @@ def fencedTakeoverNode (keepsEpochVerdict : Verdict) : SysNode :=
       require (liveRun.verdicts.any fun v => v.node == 1 && v.fenced && !v.leaseHeld)
         "A's next commit is not fenced after the takeover"
       require liveRun.safe "the live takeover is unsafe"
-      let cut ← parsePinned cutGhost
+      let cut ← parsePinned cutReplica
       let cutOutcomes := takeoverOutcomes takeoverConfig (recorded takeoverConfig cut.steps)
       require (cutOutcomes.map (·.step) == [cut.steps.length])
-        s!"the cut ghost's takeover does not begin at its third successful read (step {cut.steps.length}): {repr cutOutcomes}"
+        s!"the cut replica's takeover does not begin at its third successful read (step {cut.steps.length}): {repr cutOutcomes}"
       let overtaken ← parsePinned overtakenTakeover
       let overtakenRun := recorded takeoverConfig overtaken.steps
       require (takeoverOutcomes takeoverConfig overtakenRun == [{ step := 9, live := true, committed := false, conflicted := true }])
         s!"the overtaken takeover does not conflict: {repr (takeoverOutcomes takeoverConfig overtakenRun)}"
       require overtakenRun.safe "the overtaken takeover is unsafe"
-      pure s!"{summary}; the live takeover lands at B's third read and fences A, the cut ghost sends its takeover at step {cut.steps.length}, and the overtaken takeover conflicts" },
+      pure s!"{summary}; the live takeover lands at B's third read and fences A, the cut replica sends its takeover at step {cut.steps.length}, and the overtaken takeover conflicts" },
     invariant := { label := "invariant: under the takeover, at most one writer per island epoch, each belief and the owner's world match the log, and no fence is false", run := do
       let verdict ← checkSeeded scheduleInstances scheduleSize (safeUnder takeoverConfig)
       let summary ← expectHolds verdict (countWhere scheduleCorpus fun steps => !(takeoverConfig.run steps).safe)
@@ -149,7 +149,7 @@ def fencedTakeoverNode (keepsEpochVerdict : Verdict) : SysNode :=
       violationControl "control: a takeover that keeps the epoch splits the brain" keepsEpochConfig (·.splitBrain)
         "takeover scope" takeoverScope keepsEpochVerdict takeoverConfig
         fun s => !(keepsEpochConfig.run s.steps).splitBrain],
-    fuzz := { label := "fuzz: on the seeded corpus islands are taken over, some while the old lease is live, some takeovers conflict because the owner committed, ghosts' reads fail, and the control splits the brain", run := do
+    fuzz := { label := "fuzz: on the seeded corpus islands are taken over, some while the old lease is live, some takeovers conflict because the owner committed, replicas' reads fail, and the control splits the brain", run := do
       let runs := scheduleCorpus.map (recorded takeoverConfig)
       require (runs.all (·.safe)) "a seeded schedule is unsafe under the takeover"
       let outcomes := runs.flatMap (takeoverOutcomes takeoverConfig)
@@ -161,9 +161,9 @@ def fencedTakeoverNode (keepsEpochVerdict : Verdict) : SysNode :=
       require (committed > 0) "no seeded schedule took an island over"
       require (live > 0) "no takeover on the corpus landed while the old lease was live"
       require (conflicted > 0) "no takeover on the corpus conflicted with the owner's commit"
-      require (failed > 0) "no ghost read failed on the corpus"
+      require (failed > 0) "no replica read failed on the corpus"
       require (split > 0) "a takeover that keeps the epoch never split the brain on the corpus"
-      pure s!"{scheduleCorpus.length} schedules, {outcomes.length} takeovers begun, {committed} committed ({live} while the old lease was live), {conflicted} conflicted; {failed} ghost reads failed; the control splits the brain on {split}" } }
+      pure s!"{scheduleCorpus.length} schedules, {outcomes.length} takeovers begun, {committed} committed ({live} while the old lease was live), {conflicted} conflicted; {failed} replica reads failed; the control splits the brain on {split}" } }
 
 /-! ## takeover-pins -/
 
