@@ -37,6 +37,9 @@ per accepted STATE push, in its single loop.
 The two-core column ran while the desk and the lab cluster were busier than for the one-core column
 (load average 6–8 against 4–5, lab commits 140–230/s against 65–125/s). [Pending: interleaved A/B.]
 
+**Per node.** netphysd steps every zone it serves on one loop thread, so a node's maximum is its zone's
+maximum: a second core only gives the libfdb_c network thread room (netphysd used at most 1.15 cores).
+
 ### Node counts for 156,716 players (3,134,320 held entities)
 
 One zone per netphysd node; held entities per zone from the runs above. "At the 64 Hz tick" means the
