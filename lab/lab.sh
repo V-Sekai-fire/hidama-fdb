@@ -401,8 +401,11 @@ page() { # copy a page tree into the lab state; fill vendor/ from the cache, off
 }
 
 check_offline() { # rerun the gates with no network at all: a hidden fetch fails loudly
+	# nix takes a lock file in its fetcher cache even for a cached input, so that cache stays writable.
+	mkdir -p "$HOME/.cache/nix"
 	"$(readlink -f "$LAB_STATE/gcroots/bwrap")/bin/bwrap" --unshare-net --unshare-pid --die-with-parent \
 		--ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --bind "$LAB_STATE" "$LAB_STATE" \
+		--bind "$HOME/.cache/nix" "$HOME/.cache/nix" \
 		-- "$here/lab.sh" offline-gates
 }
 
