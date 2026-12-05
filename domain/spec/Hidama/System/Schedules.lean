@@ -54,8 +54,8 @@ def unknownName : UnknownHandling → String
 def configLine (cfg : SimConfig) : Except String String := do
   let some (fence, release, takeover) := programModes cfg.program
     | throw "a configuration whose rules are no leaseProgram"
-  let ghosts := sameRules cfg.decisionRules ghostNodeRules
-  unless ghosts == decide (cfg.missThreshold > 0) && (ghosts || sameRules cfg.decisionRules nodeRules) do
+  let replicas := sameRules cfg.decisionRules replicaNodeRules
+  unless replicas == decide (cfg.missThreshold > 0) && (replicas || sameRules cfg.decisionRules nodeRules) do
     throw "a configuration whose node rules do not match its miss threshold"
   pure ("\t".intercalate ["config", s!"nodes={cfg.nodeCount}", s!"island={cfg.island}", s!"ttl={cfg.ttl}",
     s!"timeout={cfg.timeoutTicks}", s!"owner-loop={ownerLoopName cfg.ownerLoop}",
@@ -213,7 +213,7 @@ def pinCases (pin : Pin) : List ScheduleCase :=
 def takeoverCases : List ScheduleCase := [
   { name := "takeover/live-lease", config := takeoverConfig, schedule := liveTakeover,
     about := "B takes the island over at its third read while A's lease is live; A's next commit is fenced" },
-  { name := "takeover/cut-ghost", config := takeoverConfig, schedule := cutGhost,
+  { name := "takeover/cut-replica", config := takeoverConfig, schedule := cutReplica,
     about := "B's read fails before its second and its third successful read; a failed read neither counts nor resets, so B sends its takeover at its third successful read" },
   { name := "takeover/overtaken", config := takeoverConfig, schedule := overtakenTakeover,
     about := "A commits its next tick while B's takeover is in flight, so the takeover conflicts" }]
@@ -254,7 +254,7 @@ def scheduleHeader : List String := [
   "# once a release under release=resets-to-one has cleared the lease key (as fork main's leaseRelease does); start,",
   "# record, read and commit lines all write it so. The trace has a `step` line per step, then the events it caused,",
   "# in order:",
-  "#   read <node> ok owner= epoch= expiry= tick= misses=   a ghost's read; misses are counted up to miss-threshold",
+  "#   read <node> ok owner= epoch= expiry= tick= misses=   a replica's read; misses are counted up to miss-threshold",
   "#   read <node> failed misses=                          the node is cut: the read fails and the count stays",
   "#   begin <txn> <node> <op> <args> [retry=<txn>]        read the store here, the guard passed: in flight",
   "#   refused <txn> <node> <op> <args> [retry=<txn>]      the guard failed here: nothing written",

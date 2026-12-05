@@ -32,7 +32,7 @@ open Hidama.RelEngine (Fact)
 def inputDelayValue : Nat := 2
 
 /-- The merged owner-loop model (the same-attempt resend) with the input relation and a delay of
-    `inputDelayValue`. No ghosts: the input property is about one owner applying durable inputs. -/
+    `inputDelayValue`. No replicas: the input property is about one owner applying durable inputs. -/
 def inputConfig : SimConfig :=
   { resendConfig with program := inputProgram inputDelayValue, inputDelay := inputDelayValue, ttl := 4 }
 
