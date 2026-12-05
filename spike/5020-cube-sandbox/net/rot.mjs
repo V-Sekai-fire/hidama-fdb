@@ -171,7 +171,7 @@ function qMultiply(a, b) {
 		w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
 	};
 }
-export { qMultiply as multiplyQuaternions, qInverse as inverseQuaternion, qSlerp as slerpQuaternions };
+export { qMultiply as multiplyQuaternions, qInverse as inverseQuaternion, qSlerp as slerpQuaternions, setQuaternion as quaternionToBasis };
 // Basis(q).get_rotation_quaternion() — round-trips a unit quaternion through its rotation matrix
 // (set_quaternion + get_quaternion, both above), canonicalizing the sign as Godot's flip-phase does.
 const getRotationQuaternion = (q) => matToQuat(setQuaternion(q));
