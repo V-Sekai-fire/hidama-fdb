@@ -1,9 +1,10 @@
 // Gates for finding an island's owner and following it. The owner's discovery keeps the scheme of the
-// configured `disc` (plain http in the lab, https on Fly), and a page with no session asks again within a
+// configured `disc` (plain http in the lab, https on a public host), and a page with no session asks again within a
 // second, not after a growing backoff, so it reaches an island's new owner soon after discovery names one.
 // Run: node net/discovery-gate.mjs
 
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
 import { suite } from "./check.mjs";
 import { ManualTimers } from "./manual-timers.mjs";
 
@@ -136,7 +137,7 @@ test("the owner's discovery keeps the scheme of the configured disc, and its ses
 	});
 	await inLab(async () => {
 		globalThis.fetch = async () => answer({ zone: ZONE, owner: 1, epoch: 1, endpoint: "node1.internal:443:8443" });
-		assert.deepEqual(await resolveOwner({ route: true, discoveryUrl: "https://cube-sandbox.fly.dev/cert-hash" }, ZONE),
+		assert.deepEqual(await resolveOwner({ route: true, discoveryUrl: "https://server.example/cert-hash" }, ZONE),
 			{ owner: 1, url: "https://node1.internal:443/zone", discoveryUrl: "https://node1.internal:8443/cert-hash" });
 	});
 });
@@ -154,16 +155,66 @@ test("a lab-style http disc brings the session up on the island's owner, pinned 
 	});
 });
 
-test("the default discovery is still the Fly pair", async () => {
-	const { CONFIG } = await import("./config.mjs");
-	assert.deepEqual({ url: CONFIG.url, discoveryUrl: CONFIG.discoveryUrl, route: CONFIG.route },
-		{ url: "https://cube-sandbox.fly.dev/zone", discoveryUrl: "https://cube-sandbox.fly.dev/cert-hash", route: true });
+test("with no injected host and no params, the page has no default server", async () => {
+	const { configFrom, CONFIG } = await import("./config.mjs");
+	assert.deepEqual({ url: configFrom("").url, discoveryUrl: configFrom("").discoveryUrl }, { url: "", discoveryUrl: "" });
+	assert.deepEqual({ url: CONFIG.url, discoveryUrl: CONFIG.discoveryUrl, route: CONFIG.route }, { url: "", discoveryUrl: "", route: true },
+		"a page with no meta tag and no params must not invent a server");
+});
+
+test("an injected host makes the default session and discovery urls", async () => {
+	const { configFrom } = await import("./config.mjs");
+	const config = configFrom("", "server.example");
+	assert.deepEqual({ url: config.url, discoveryUrl: config.discoveryUrl },
+		{ url: "https://server.example/zone", discoveryUrl: "https://server.example/cert-hash" });
+});
+
+test("the query params win over an injected host", async () => {
+	const { configFrom } = await import("./config.mjs");
+	const config = configFrom("?gw=https://a.example:9/zone&disc=http://b.example:8/cert-hash&cert=abc&zone=5&route=0", "server.example");
+	assert.deepEqual({ url: config.url, discoveryUrl: config.discoveryUrl, certHashB64Url: config.certHashB64Url, zone: config.zone, route: config.route },
+		{ url: "https://a.example:9/zone", discoveryUrl: "http://b.example:8/cert-hash", certHashB64Url: "abc", zone: 5, route: false });
+});
+
+test("a page with no server says what it needs, and does not connect", async () => {
+	const { SERVER_MISSING_MESSAGE } = await import("./config.mjs");
+	assert.match(String(SERVER_MISSING_MESSAGE), /\?gw.*\?disc/, "the message must name both params");
+	const page = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+	assert.match(page, /SERVER_MISSING_MESSAGE/, "the page must show the message");
+	assert.match(page, /if \(CONFIG\.url\) client\.connect\(\)/, "the page must not connect without a server");
+});
+
+// The page source names no hosting vendor: the Pages workflow injects the server address at publish.
+const VENDOR_NAME = /\bfly\b|flyctl|fly\.(io|dev)|\bFLY_/i;
+const vendorLinesIn = (text) => text.split("\n").map((line, index) => ({ line, number: index + 1 })).filter(({ line }) => VENDOR_NAME.test(line));
+function pageSources() {
+	const netDirectory = new URL(".", import.meta.url);
+	const own = new URL(import.meta.url).pathname;
+	const sources = [["index.html", readFileSync(new URL("../index.html", import.meta.url), "utf8")]];
+	for (const name of readdirSync(netDirectory).filter((file) => file.endsWith(".mjs"))) {
+		if (new URL(name, netDirectory).pathname !== own) sources.push([`net/${name}`, readFileSync(new URL(name, netDirectory), "utf8")]);
+	}
+	// The flake check sees only this directory, so it hands the workflow in by path.
+	const workflow = process.env.PAGES_WORKFLOW_FILE ?? new URL("../../../.github/workflows/cube-sandbox-pages.yml", import.meta.url).pathname;
+	sources.push(["cube-sandbox-pages.yml", readFileSync(workflow, "utf8")]);
+	return sources;
+}
+
+test("the page source names no vendor host or vendor name", () => {
+	const found = pageSources().flatMap(([name, text]) => vendorLinesIn(text).map(({ number, line }) => `${name}:${number}: ${line.trim()}`));
+	assert.deepEqual(found, []);
+});
+
+test("planted control: a source line with a vendor host is caught", () => {
+	const planted = ["const a = 1;", "const url = \"https://" + "cube-sandbox.fl" + "y.dev/zone\";"].join("\n");
+	assert.equal(vendorLinesIn(planted).length, 1);
+	assert.equal(vendorLinesIn("// a deploy only swaps this host").length, 0);
 });
 
 // The page's session node dies and stays down for DOWN_MS while discovery says `whileDown`; then discovery
 // names an owner that answers. The page must ask again at least every RETRY_DEADLINE_MS the whole time,
 // and be up on the owner within RETRY_DEADLINE_MS of discovery naming it. Attempts fail at once here, as
-// at a closed loopback port. Discovery is https here, as on Fly, so only the retry is under test.
+// at a closed loopback port. Discovery is https here, as in production, so only the retry is under test.
 async function followOwner({ route, whileDown }) {
 	const { Status } = await import("./transport.mjs");
 	await inLab(async ({ lab, openPage, runFor }) => {
