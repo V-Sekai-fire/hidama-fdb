@@ -24,6 +24,8 @@
           pkgs.foundationdb    # client + server for the integration gates
           pkgs.beam.packages.erlang.elixir
           pkgs.glibcLocales
+          pkgs.desync          # the casync chunk store the programs corpus must match (BSD-3-Clause)
+          pkgs.zstd            # compresses the exported chunks as desync's store holds them
         ];
         # llvm-mingw (ucrt) for the Windows cross-build is added per-system where available.
       in {

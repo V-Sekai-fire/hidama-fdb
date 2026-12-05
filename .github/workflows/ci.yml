@@ -39,6 +39,10 @@ jobs:
       - name: Check the committed codec corpora are what the spec generates
         if: ${{ !cancelled() }}
         run: nix develop --command bash -lc 'cd domain/spec && lake exe store-corpus .lake/store-tuple-v1.txt .lake/store-rows-v1.txt .lake/store-programs-v1.txt && diff -u corpus/store-tuple-v1.txt .lake/store-tuple-v1.txt && diff -u corpus/store-rows-v1.txt .lake/store-rows-v1.txt && diff -u corpus/store-programs-v1.txt .lake/store-programs-v1.txt'
+      # The programs corpus's casync blob must be what desync itself makes and reads.
+      - name: Check the casync blobs against desync
+        if: ${{ !cancelled() }}
+        run: nix develop --command bash -lc '.github/scripts/check-desync-compatibility.sh'
 
   # The witness-DAG executables (four-check gates for FlowRV, SMP, RVWMO, RelEngine, the system
   # slice and the fenced takeover). Each runs as its own step so a red gate names itself; the system

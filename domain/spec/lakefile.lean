@@ -47,3 +47,7 @@ lean_exe «system-witnesses» where
 -- its own, for the time budget.
 lean_exe «takeover-witnesses» where
   root := `Hidama.System.TakeoverMain
+
+-- Writes the programs corpus's large blob as desync's chunk store and caibx; CI runs desync on it.
+lean_exe «store-desync-export» where
+  root := `Hidama.StoreDesyncExport

@@ -1,63 +1,77 @@
 import Hidama.RelationalStore
-import Hidama.Sha256
+import Hidama.Casync
 /-!
-# hidama — programs as `program` rows over content-addressed blobs (spec)
+# hidama — programs as `program` rows over casync blobs (spec)
 
 Programs are facts (`docs/design/one-engine.md`, tier 0). A `program` row names one program by an
-integer id and gives its kind, its program version and the SHA-256 of a blob. A blob is a
-`blob_size` row (total length, chunk count) and `blob` rows (one chunk each), all keyed by the
-SHA-256 of the whole content. These are catalogued relations: their ids and layouts come from
-`schema` rows, so this spec fixes only the headings a loader recognizes, by relation name. The ids in
-the cases are fixtures; step 3b assigns the real ones.
+integer id and gives its kind, its program version and the address of its content. The content is a
+casync blob, chunked and indexed as desync does it (`Hidama/Casync.lean`):
+
+- **`chunk`**: key (id), value (content). The id is the SHA-512/256 of the content. Chunks are shared
+  by every index in the space.
+- **`chunk_index`**: key (index, end offset), value (chunk id). One row per caibx table item, so no
+  blob is capped by the size of one value, and each fact is one item.
+- **Address**: the SHA-512/256 of the caibx that the index rows rebuild, with the store's fixed
+  chunk sizes. The caibx commits to each chunk's id and size, so a blob whose index and chunks verify
+  is the content the address names.
+
+These are catalogued relations: their ids and layouts come from `schema` rows, so this spec fixes only
+the headings a loader recognizes, by relation name. The ids in the cases are fixtures; step 3b assigns
+the real ones.
 
 - **Kind**: 1 is the resolved program. Every other kind is reserved, so a loader refuses it.
 - **Program version**: a value column, separate from the row's catalog version. The loader watches
   one key per program, and a new version rewrites that key.
-- **Chunks**: a converted guest is megabytes, and FDB refuses a value over 100,000 bytes. So the
-  content splits into chunks of `chunkSize` bytes, the last one shorter, and each chunk is one value.
-  The split is canonical, so one content has one set of rows. The casync chunks of
-  `Hidama/Asset.lean` are not this convention: they are keyed by SHA-512/256 under raw tags outside
-  the catalog.
-- **Size row**: a separate relation, because a column holds one type family, so chunk 0 cannot also
-  hold integers. Without the count a lost last chunk would be invisible.
-- **Empty blob**: allowed. Its size row says length 0 and 0 chunks, and it has no `blob` rows.
-- **Blob space**: a program's blob is in the program row's space.
+- **Chunk sizes**: desync's defaults allow 256 KiB, which is not one FDB value (100,000 bytes). The
+  store uses 4, 16 and 48 KiB (`desync make -m 4:16:48`).
+- **Plain chunks**: a chunk value is the plaintext. A later `schema` version can append a compression
+  column; the desync export compresses with zstd as desync's chunk store does.
+- **No empty blob**: with no index rows, an empty index cannot be told from an absent one.
+- **Space**: a program's index and chunks are in the program row's space.
 
 A loader refuses in this order, and the first failing check names the refusal: the row does not
-decode under the catalog; it is not a row of a `program` relation; its kind is unknown; its hash is
-not 32 bytes; no `blob_size` row in its space has that key; the size row's count is not the canonical
-count for its length; a chunk row lies outside the count; a chunk is over `chunkSize`; a chunk inside
-the count is missing; a chunk is not its canonical length; the concatenated content does not hash to
-the key. The loader hashes the content again, because a store holds whatever a writer put under a key.
+decode under the catalog; it is not a row of a `program` relation; its kind is unknown; its address is
+not 32 bytes; no index rows in its space have that address; an index row's chunk id is not 32 bytes
+or its end offset is not positive; the rebuilt caibx does not hash to the address; a chunk is over
+the maximum size; a chunk the index names is absent; a chunk's content does not hash to its id; a
+chunk's length is not its index size.
 -/
 namespace Hidama.ProgramStore
 
-open Hidama.TupleCodec Hidama.RelationalStore
+open Hidama.TupleCodec Hidama.RelationalStore Hidama.Casync
 
 def programLayout : Layout :=
   { name := "program", keyColumns := [⟨"program", .integer⟩],
-    valueColumns := [⟨"kind", .integer⟩, ⟨"version", .integer⟩, ⟨"sha256", .bytes⟩] }
+    valueColumns := [⟨"kind", .integer⟩, ⟨"version", .integer⟩, ⟨"index", .bytes⟩] }
 
-def blobLayout : Layout :=
-  { name := "blob", keyColumns := [⟨"sha256", .bytes⟩, ⟨"chunk", .integer⟩],
-    valueColumns := [⟨"content", .bytes⟩] }
+def chunkLayout : Layout :=
+  { name := "chunk", keyColumns := [⟨"id", .bytes⟩], valueColumns := [⟨"content", .bytes⟩] }
 
-def blobSizeLayout : Layout :=
-  { name := "blob_size", keyColumns := [⟨"sha256", .bytes⟩],
-    valueColumns := [⟨"length", .integer⟩, ⟨"chunks", .integer⟩] }
+def chunkIndexLayout : Layout :=
+  { name := "chunk_index", keyColumns := [⟨"index", .bytes⟩, ⟨"end_offset", .integer⟩],
+    valueColumns := [⟨"chunk", .bytes⟩] }
+
+def idLength : Nat := 32
 
 /-- FDB's value size limit (Known Limitations in FDB's documentation). -/
 def fdbValueLimit : Nat := 100000
 
+def chunkMinimum : Nat := 4096
+def chunkAverage : Nat := 16384
+
 /-- 48 KiB. The tuple layer writes each 0x00 of a byte string as two bytes, so a chunk packs to at
     most 2 × 49,152 + 12 bytes with its catalog version: 98,316, under `fdbValueLimit`. -/
-def chunkSize : Nat := 49152
+def chunkMaximum : Nat := 49152
 
-def chunkCountOf (length : Nat) : Nat := (length + chunkSize - 1) / chunkSize
+def chunkContents (content : List UInt8) : List (List UInt8) :=
+  chunkSpansAvg content chunkMinimum chunkAverage chunkMaximum
 
-def chunkLengthAt (length index : Nat) : Nat := min chunkSize (length - index * chunkSize)
+def caibxOf (table : List (ChunkId × Nat)) : List UInt8 := caibxWrite table chunkMinimum chunkAverage chunkMaximum
 
-def hashLength : Nat := 32
+def tableOf (content : List UInt8) : List (ChunkId × Nat) :=
+  (chunkContents content).map fun chunk => (sha512_256 chunk, chunk.length)
+
+def addressOf (content : List UInt8) : List UInt8 := sha512_256 (caibxOf (tableOf content))
 
 inductive ProgramKind where
   | resolved
@@ -85,35 +99,35 @@ inductive Refusal where
   | undecodable
   | notProgram
   | unknownKind
-  | hashLength
-  | blobAbsent
-  | blobLength
-  | chunkExtra
+  | addressLength
+  | indexAbsent
+  | indexMalformed
+  | addressMismatch
   | chunkOversize
-  | chunkMissing
+  | chunkAbsent
+  | chunkMismatch
   | chunkLength
-  | blobMismatch
   deriving DecidableEq, Repr
 
 def Refusal.text : Refusal → String
   | .undecodable => "undecodable"
   | .notProgram => "not-program"
   | .unknownKind => "unknown-kind"
-  | .hashLength => "hash-length"
-  | .blobAbsent => "blob-absent"
-  | .blobLength => "blob-length"
-  | .chunkExtra => "chunk-extra"
+  | .addressLength => "address-length"
+  | .indexAbsent => "index-absent"
+  | .indexMalformed => "index-malformed"
+  | .addressMismatch => "address-mismatch"
   | .chunkOversize => "chunk-oversize"
-  | .chunkMissing => "chunk-missing"
+  | .chunkAbsent => "chunk-absent"
+  | .chunkMismatch => "chunk-mismatch"
   | .chunkLength => "chunk-length"
-  | .blobMismatch => "blob-mismatch"
 
 structure Program where
   space : Nat
   program : Int
   kind : ProgramKind
   version : Int
-  hash : List UInt8
+  address : List UInt8
   content : List UInt8
 
 /-- Rows that a store holds. A write replaces the row with the same key, as an FDB set does. -/
@@ -126,39 +140,52 @@ def writeRow (rows : Rows) (row : Row) : Rows := row :: rows.filter (!sameKey ·
 
 def clearKey (rows : Rows) (key : Key) : Rows := rows.filter (·.keyBytes != key)
 
-def findSize (catalog : Catalog) (rows : Rows) (space : Nat) (hash : List UInt8) : Option (Int × Int) :=
-  match rows.find? (fun row => row.space == space && row.key == [.bytes hash] &&
-      hasHeading catalog blobSizeLayout row) with
-  | some { value := .integer length :: .integer count :: _, .. } => some (length, count)
-  | _ => none
-
-def chunkRows (catalog : Catalog) (rows : Rows) (space : Nat) (hash : List UInt8) :
+/-- The index's table items in key order, which is end-offset order: (end offset, chunk id). -/
+def indexItems (catalog : Catalog) (rows : Rows) (space : Nat) (address : List UInt8) :
     List (Int × List UInt8) :=
-  rows.filterMap fun row =>
+  let items := rows.filterMap fun row =>
     match row.key, row.value with
-    | [.bytes key, .integer index], .bytes content :: _ =>
-        if row.space == space && key == hash && hasHeading catalog blobLayout row then some (index, content)
+    | [.bytes index, .integer endOffset], .bytes chunk :: _ =>
+        if row.space == space && index == address && hasHeading catalog chunkIndexLayout row then
+          some (endOffset, chunk)
         else none
     | _, _ => none
+  items.mergeSort fun first second => first.1 ≤ second.1
 
-def findChunk (chunks : List (Int × List UInt8)) (index : Nat) : Option (List UInt8) :=
-  (chunks.find? (·.1 == (index : Int))).map (·.2)
+/-- (chunk id, size) from end offsets. Rows keyed by end offset cannot repeat or reorder one. -/
+def tableOfItems : Int → List (Int × List UInt8) → List (ChunkId × Nat)
+  | _, [] => []
+  | previous, (endOffset, chunk) :: rest => (chunk, (endOffset - previous).toNat) :: tableOfItems endOffset rest
 
-def assembleBlob (_catalog : Catalog) (_rows : Rows) (_space : Nat) (_hash : List UInt8) :
+def findChunk (catalog : Catalog) (rows : Rows) (space : Nat) (id : List UInt8) : Option (List UInt8) :=
+  match rows.find? (fun row => row.space == space && row.key == [.bytes id] && hasHeading catalog chunkLayout row) with
+  | some { value := .bytes content :: _, .. } => some content
+  | _ => none
+
+def gatherChunks (catalog : Catalog) (rows : Rows) (space : Nat) :
+    List (ChunkId × Nat) → Except Refusal (List (List UInt8))
+  | [] => .ok []
+  | (id, size) :: rest =>
+      match findChunk catalog rows space id with
+      | none => .error .chunkAbsent
+      | some content =>
+          if sha512_256 content != id then .error .chunkMismatch
+          else if content.length != size then .error .chunkLength
+          else (gatherChunks catalog rows space rest).map (content :: ·)
+
+def assembleBlob (catalog : Catalog) (rows : Rows) (space : Nat) (address : List UInt8) :
     Except Refusal (List UInt8) :=
-  .error .blobAbsent
+  let items := indexItems catalog rows space address
+  if items.isEmpty then .error .indexAbsent
+  else if items.any (fun item => item.1 ≤ 0 || item.2.length != idLength) then .error .indexMalformed
+  else
+    let table := tableOfItems 0 items
+    if sha512_256 (caibxOf table) != address then .error .addressMismatch
+    else if table.any (fun item => chunkMaximum < item.2) then .error .chunkOversize
+    else (gatherChunks catalog rows space table).map List.flatten
 
-def loadRow (catalog : Catalog) (rows : Rows) (row : Row) : Except Refusal Program :=
-  match hasHeading catalog programLayout row, row.key, row.value with
-  | true, [.integer program], .integer kindNumber :: .integer version :: .bytes hash :: _ =>
-      match ProgramKind.ofNumber kindNumber with
-      | none => .error .unknownKind
-      | some kind =>
-          if hash.length ≠ hashLength then .error .hashLength
-          else match assembleBlob catalog rows row.space hash with
-            | .ok content => .ok { space := row.space, program, kind, version, hash, content }
-            | .error reason => .error reason
-  | _, _, _ => .error .notProgram
+def loadRow (_catalog : Catalog) (_rows : Rows) (row : Row) : Except Refusal Program :=
+  .ok { space := row.space, program := 0, kind := .resolved, version := 0, address := [], content := [] }
 
 def loadProgram (catalog : Catalog) (rows : Rows) (key : Key) (value : Val) : Except Refusal Program :=
   match decodeRow catalog key value with
