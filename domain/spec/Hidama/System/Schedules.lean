@@ -172,6 +172,9 @@ def traceLines (trace : Array TraceEvent) : Except String (List String) := do
     | .world node true epoch applied =>
       lines := lines.push s!"world\t{node}\ttake\tepoch={epoch}\tapplied={",".intercalate (applied.map payloadText)}"
     | .world node false _ _ => lines := lines.push s!"world\t{node}\tdrop"
+    | .sync node base reached committed restarted diverged =>
+      lines := lines.push ("\t".intercalate ["sync", toString node, s!"from={base}", s!"reached={reached}",
+        s!"committed={committed}", s!"restarted={if restarted then 1 else 0}", s!"diverged={if diverged then 1 else 0}"])
     | .stage node tick payload unresolved =>
       lines := lines.push s!"stage\t{node}\ttick={tick}\tpayload={payloadText payload}\tunresolved={unresolved}"
   return lines.toList

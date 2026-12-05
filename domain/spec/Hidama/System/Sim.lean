@@ -108,6 +108,10 @@ structure NodeState where
       unchanged, up to the threshold. `takeoverAfterMisses` holds each takeover to it, so a replica
       whose `misses` counts anything else is caught. -/
   unchangedReads : Nat := 0
+  /-- A replica's world under checkpoints: the committed tick it has reached and the payloads up to
+      it. `none` until it bootstraps, and again once it becomes an owner or crashes, so each node
+      that stops owning starts as a new replica. -/
+  replicaWorld : Option (Nat × List Payload) := none
   /-- The client inputs the owner began and has still to apply, oldest first. -/
   holds    : List InputHold := []
   /-- The owner's per-island input counter, so each input it begins has its own sequence. -/
@@ -182,6 +186,15 @@ structure SimConfig where
   /-- A planted-false control: a replica's failed read counts as a miss, so an outage of the store
       counts towards a takeover. -/
   countsFailedReads : Bool := false
+  /-- Replica bootstrap: the owner's tick commit at every tick that is a multiple of this also writes
+      a durable checkpoint of its world. 0 is no checkpoint, and a replica keeps no world. -/
+  checkpointEvery : Nat := 0
+  /-- How many ops before the latest checkpoint the op log keeps; older ops are trimmed. The ops
+      after the latest checkpoint are always kept. -/
+  opLogWindow     : Nat := 0
+  /-- A planted-false control: a replica bootstraps from the seed (tick 0, the empty world) instead of
+      the latest checkpoint. -/
+  replicaStartsFromSeed : Bool := false
   /-- Whether a run records its trace (`SimState.trace`), for the schedules file. Searches never do. -/
   record          : Bool := false
 
@@ -245,6 +258,10 @@ inductive TraceEvent where
   | verdict (node : Nat) (fenced leaseHeld : Bool)
   | world (node : Nat) (up : Bool) (epoch : Nat) (applied : List Payload)
   | stage (node tick : Nat) (payload : Payload) (unresolved : Nat)
+  /-- A replica's sync after a read: the tick it replayed from, the tick it reached, the committed
+      tick, whether it started again (from the checkpoint, or the seed under the control), and
+      whether it reached the committed tick with a different world. -/
+  | sync (node base reached committed : Nat) (restarted diverged : Bool)
 
 structure SimState where
   store    : Store
@@ -258,6 +275,10 @@ structure SimState where
   verdicts : List FenceVerdict := []
   /-- Takeovers a replica began before `miss_threshold` successful reads saw the island unchanged. -/
   earlyTakeovers : Nat := 0
+  /-- The latest durable checkpoint: its tick and the owner's world at it. -/
+  checkpoint : Option (Nat × List Payload) := none
+  /-- Replica reads after which the replica's world was not the committed world. -/
+  unsyncedReads : Nat := 0
   trace    : Array TraceEvent := #[]
 
 namespace SimState
@@ -521,6 +542,48 @@ def replicaRead (cfg : SimConfig) (s : SimState) (node : NodeState) : NodeState 
     { node with view, observed := some seen, misses, unchangedReads }
   | none => { node with view }
 
+/-- The latest checkpoint's tick; 0, the seed, before the first. -/
+def SimState.checkpointTick (s : SimState) : Nat := (s.checkpoint.map (·.1)).getD 0
+
+/-- The op log the store keeps: every op after the latest checkpoint, and `opLogWindow` before it. -/
+def SimState.retainedOps (cfg : SimConfig) (s : SimState) : List LogEntry :=
+  s.log.filter fun e => e.tick + cfg.opLogWindow > s.checkpointTick
+
+/-- The owner's committed world at a tick: the durable log's payloads up to it. -/
+def SimState.committedWorld (s : SimState) (tick : Nat) : List Payload :=
+  (s.log.filter (·.tick ≤ tick)).map (·.payload)
+
+/-- Replays kept ops onto a world, one tick at a time, for at most `fuel` ticks; it stops at the first
+    tick whose op the store no longer keeps. -/
+def replayOps (ops : List LogEntry) : Nat → Nat × List Payload → Nat × List Payload
+  | 0, current => current
+  | fuel + 1, (tick, world) =>
+    match ops.find? (·.tick == tick + 1) with
+    | some e => replayOps ops fuel (tick + 1, world ++ [e.payload])
+    | none => (tick, world)
+
+/-- Where a replica's replay starts: its own world, and whether it started again. -/
+def replicaBase (_cfg : SimConfig) (_s : SimState) (node : NodeState) : (Nat × List Payload) × Bool :=
+  (node.replicaWorld.getD (0, []), false)
+
+/-- A replica's sync after a successful read: it replays the kept ops from its base to the committed
+    tick it read, and checks its world against the committed world there (netphysd checks the
+    digest the owner commits with the tick; the model compares the worlds whole). A read after
+    which the replica is behind or diverged is unsynced. -/
+def syncReplica (cfg : SimConfig) (s : SimState) (index : Nat) : SimState :=
+  let node := s.node index
+  match recordOfFacts node.view with
+  | none => s
+  | some r =>
+    let (base, restarted) := replicaBase cfg s node
+    let (reached, world) := replayOps (s.retainedOps cfg) (r.tick - base.1) base
+    let committed := s.committedWorld r.tick
+    let diverged := reached == r.tick && world != committed
+    let synced := reached == r.tick && !diverged
+    let s := s.setNode index { node with replicaWorld := some (reached, world) }
+    let s := if synced then s else { s with unsyncedReads := s.unsyncedReads + 1 }
+    s.note cfg fun _ => .sync node.id base.1 reached r.tick restarted diverged
+
 def tickNode (cfg : SimConfig) (s : SimState) (index : Nat) : SimState :=
   let node := s.node index
   let clocked := { node with now := min (node.now + 1) cfg.clockLimit }
@@ -551,6 +614,10 @@ def tickNode (cfg : SimConfig) (s : SimState) (index : Nat) : SimState :=
     let s := match replica with
       | true => s.note cfg fun _ => .read node.id (some viewed.view) viewed.misses
       | false => s
+    let s := match replica && cfg.checkpointEvery > 0 with
+      | true => syncReplica cfg s index
+      | false => s
+    let viewed := s.node index
     match cfg.ownerLoop.runsWorld with
     | true => ownerTurn cfg s index viewed
     | false =>
@@ -583,9 +650,13 @@ def applyCommit (cfg : SimConfig) (s : SimState) (source : Nat) (request : List 
   let history := s.history ++ [(request, true)]
   match isTickCommit request, recordOfStore s.store cfg.island, recordOfStore after cfg.island with
   | true, some before, some later =>
-    { s with store := after, history,
-             log := s.log ++ [{ island := cfg.island, writer := source, epoch := before.lease.epoch,
-                                tick := later.tick, payload := payloadOfRequest request }] }
+    let log := s.log ++ [{ island := cfg.island, writer := source, epoch := before.lease.epoch,
+                           tick := later.tick, payload := payloadOfRequest request }]
+    let checkpoint := match cfg.checkpointEvery with
+      | 0 => s.checkpoint
+      | every => if later.tick % every == 0 then some (later.tick, (log.filter (·.tick ≤ later.tick)).map (·.payload))
+                 else s.checkpoint
+    { s with store := after, history, log, checkpoint }
   | true, _, _ => { s.addError "tick log decode" with store := after, history }
   | false, before, _ =>
     match isInput request, inputOfRequest request, before with
@@ -674,7 +745,8 @@ def takeWorld (cfg : SimConfig) (s : SimState) (index : Nat) (node : NodeState) 
   | some r =>
     let applied := (s.log.filter (·.tick ≤ r.tick)).map (·.payload)
     (s.setNode index { node with view, worldUp := true, epoch := r.lease.epoch, attempt := none, ahead := [],
-                                 applied, observed := none, misses := 0, unchangedReads := 0 }).note cfg
+                                 applied, observed := none, misses := 0, unchangedReads := 0,
+                                 replicaWorld := none }).note cfg
       fun _ => .world node.id true r.lease.epoch applied
   | none => s.addError "claim view decode"
 
@@ -745,7 +817,7 @@ def SimState.step (cfg : SimConfig) (s : SimState) (step : Step) : SimState :=
     let crashed := (s.node (node % cfg.nodeCount))
     let s := updateNode cfg s node fun n =>
       { n with up := false, view := [], waiting := false, waited := 0, worldUp := false, applied := [], attempt := none,
-               ahead := [], observed := none, misses := 0, unchangedReads := 0 }
+               ahead := [], observed := none, misses := 0, unchangedReads := 0, replicaWorld := none }
     match crashed.worldUp with
     | true => s.note cfg fun _ => .world crashed.id false 0 []
     | false => s
@@ -823,9 +895,15 @@ def inputsDurableWhenApplied (s : SimState) : Bool :=
     with no replicas. -/
 def takeoverAfterMisses (s : SimState) : Bool := s.earlyTakeovers == 0
 
+/-- After each read a replica's world is the owner's committed world at the tick it read: it
+    bootstraps from the latest checkpoint and replays the kept ops after it, catches up from its own
+    world while the ops it needs are kept, and starts again from the checkpoint once they are not.
+    It is vacuous without checkpoints. -/
+def replicasInSync (s : SimState) : Bool := s.unsyncedReads == 0
+
 def SimState.safe (s : SimState) : Bool :=
   s.errors.isEmpty && atMostOneWriter s.log && noUnknownCountedAsSuccess s && noFalseFence s &&
-    appliedMatchesLog s && inputsDurableWhenApplied s && takeoverAfterMisses s
+    appliedMatchesLog s && inputsDurableWhenApplied s && takeoverAfterMisses s && replicasInSync s
 
 /-- The planted-false controls must break the writer property itself, with no evaluation error. -/
 def SimState.splitBrain (s : SimState) : Bool := s.errors.isEmpty && !atMostOneWriter s.log
@@ -850,6 +928,9 @@ def SimState.undurableInput (s : SimState) : Bool := s.errors.isEmpty && !inputs
     with no evaluation error. -/
 def SimState.earlyTakeover (s : SimState) : Bool := s.errors.isEmpty && !takeoverAfterMisses s
 
+/-- A replica's world was not the committed world after a read, with no evaluation error. -/
+def SimState.replicaUnsynced (s : SimState) : Bool := s.errors.isEmpty && !replicasInSync s
+
 /-- Some property breaks, with no evaluation error. -/
 def SimState.broken (s : SimState) : Bool := s.errors.isEmpty && !s.safe
 
@@ -857,7 +938,8 @@ def SimState.broken (s : SimState) : Bool := s.errors.isEmpty && !s.safe
 def SimState.brokenProperties (s : SimState) : List String :=
   [("atMostOneWriter", atMostOneWriter s.log), ("noUnknownCountedAsSuccess", noUnknownCountedAsSuccess s),
    ("noFalseFence", noFalseFence s), ("appliedMatchesLog", appliedMatchesLog s),
-   ("inputsDurableWhenApplied", inputsDurableWhenApplied s), ("takeoverAfterMisses", takeoverAfterMisses s)].filterMap fun (name, holds) =>
+   ("inputsDurableWhenApplied", inputsDurableWhenApplied s), ("takeoverAfterMisses", takeoverAfterMisses s),
+   ("replicasInSync", replicasInSync s)].filterMap fun (name, holds) =>
     if holds then none else some name
 
 def SimConfig.historyGold (cfg : SimConfig) (s : SimState) : Bool :=
@@ -907,7 +989,10 @@ def digestNode (acc : UInt64) (n : NodeState) : UInt64 :=
   | none => a
   | some (owner, epoch, tick) =>
     let a := digestNat (digestNat (digestNat (digestNat a owner) epoch) tick) n.misses
-    if n.unchangedReads == n.misses then a else digestNat (fnvB a 6) n.unchangedReads
+    let a := if n.unchangedReads == n.misses then a else digestNat (fnvB a 6) n.unchangedReads
+    match n.replicaWorld with
+    | none => a
+    | some (tick, world) => world.foldl digestPayload (digestNat (digestNat (fnvB a 7) tick) world.length)
 def digestEvent (acc : UInt64) : Event → UInt64
   | .completion source sequence request txn =>
     let a := digestFacts (digestNat (digestNat (fnvB acc 1) source) sequence) request
@@ -937,6 +1022,10 @@ def SimState.digest (s : SimState) : UInt64 :=
     | entries => entries.foldl (fun b e => digestNat (digestNat (digestNat b e.node) e.seq) e.due)
         (digestNat (fnvB a 5) entries.length)
   let a := if s.earlyTakeovers == 0 then a else digestNat (fnvB a 6) s.earlyTakeovers
+  let a := match s.checkpoint with
+    | none => a
+    | some (tick, world) => world.foldl digestPayload (digestNat (digestNat (fnvB a 8) tick) world.length)
+  let a := if s.unsyncedReads == 0 then a else digestNat (fnvB a 9) s.unsyncedReads
   digestVerdicts a s.verdicts
 
 /-- A configuration and the schedule it runs under (the `FlowRVSmp.Harness` pattern). -/
