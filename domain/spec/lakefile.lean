@@ -18,7 +18,7 @@ lean_exe «etnf-golden» where
 lean_exe «store-vectors» where
   root := `Hidama.StoreVectors
 
--- Writes the codec corpus the C++ codec reads; CI fails if the committed file differs.
+-- Writes the codec and rows corpora the C++ codec and catalog read; CI fails if a committed file differs.
 lean_exe «store-corpus» where
   root := `Hidama.StoreCorpus
 

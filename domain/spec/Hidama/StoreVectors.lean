@@ -1,5 +1,4 @@
-import Hidama.StoreCases
-import Hidama.RelationalStore
+import Hidama.StoreRowCases
 /-!
 # hidama — known vectors of the relational store v1 format (`lake exe store-vectors`)
 
@@ -17,6 +16,8 @@ eight-byte forms that Java, Go and Ruby write. The corpus carries the spec's own
 * **Refused**: tuples outside the store's domain, ±2^64.
 * **Rows**: catalog and row bytes, decoded through the catalog. A string in a bytes column is the
   planted control.
+* **Replay**: each step of `Hidama/StoreRowCases.lean` has its expected outcome. A row read before its
+  relation's `schema` row is the planted control.
 -/
 
 namespace Hidama.StoreVectors
@@ -25,30 +26,8 @@ open Hidama.TupleCodec Hidama.StoreCases
 
 /-! ## Rows and the catalog -/
 
-open Hidama.RelationalStore
+open Hidama.RelationalStore Hidama.StoreRowCases
 open Hidama.Storage (keyLe keyLt)
-
-def hexDigit (character : Char) : Nat :=
-  if character.isDigit then character.toNat - '0'.toNat else character.toLower.toNat - 'a'.toNat + 10
-
-def bytesOfHex (text : String) : List UInt8 :=
-  ((text.splitOn " ").filter (· ≠ "")).map fun token =>
-    UInt8.ofNat (token.foldl (fun value character => value * 16 + hexDigit character) 0)
-
-def greeting (valueColumns : List Column) : Layout :=
-  { name := "greeting", keyColumns := [⟨"id", .bytes⟩], valueColumns }
-
-def greetingVersion0 : Entry :=
-  { space := 7, relation := 1, version := 0, layout := greeting [⟨"count", .integer⟩] }
-
-def greetingVersion1 : Entry :=
-  { space := 7, relation := 1, version := 1,
-    layout := greeting [⟨"count", .integer⟩, ⟨"label", .string⟩] }
-
-def pinnedExample : Entry :=
-  { space := 0, relation := -1, version := 0,
-    layout := { name := "pinned_example", keyColumns := [⟨"island", .integer⟩],
-                valueColumns := [⟨"epoch", .integer⟩] } }
 
 def sameRow (decoded : Option Row) (expected : Row) : Bool :=
   match decoded with
@@ -70,12 +49,6 @@ def rowChecks : List (String × Bool) :=
   let greetingKey := bytesOfHex "15 07 15 01 01 00 FF 01 00"
   let greetingValue0 := bytesOfHex "14 15 2A"
   let greetingValue1 := bytesOfHex "15 01 15 2A 02 68 69 00"
-  let greetingRow0 : Row :=
-    { space := 7, relation := 1, version := 0, key := [.bytes [0x00, 0x01]], value := [.integer 42] }
-  let greetingRow1 : Row := { greetingRow0 with version := 1, value := [.integer 42, .string "hi"] }
-  let keyChange : Entry :=
-    { greetingVersion1 with
-      version := 2, layout := { greetingVersion1.layout with keyColumns := [⟨"id", .integer⟩] } }
   let decode := fun (catalog : Option Catalog) key value => catalog.bind (decodeRow · key value)
   [ ("meta-schema row key", root.keyBytes == bytesOfHex "14 14 14 14"),
     ("meta-schema row value", root.valueBytes == bytesOfHex ("14 02 73 63 68 65 6D 61 00 05 05 02 72 " ++
@@ -161,6 +134,10 @@ def run : IO UInt32 := do
     if validElements vector.tuple then
       IO.println s!"store-vectors FAIL refuse {vector.name}: {repr vector.tuple} is in the store's domain"
       failures := failures + 1
+  for (step, outcome) in steps.zip (replay [] steps) do
+    if !step.holds outcome then
+      IO.println s!"store-vectors FAIL replay: {step.name}"
+      failures := failures + 1
   for (name, holds) in rowChecks do
     if !holds then
       IO.println s!"store-vectors FAIL row: {name}"
@@ -168,7 +145,7 @@ def run : IO UInt32 := do
   if failures > 0 then
     IO.println s!"store-vectors: {failures} failures"
     return 1
-  IO.println s!"store-vectors PASS: {encodings.length} encodings pack and unpack, {fdbOrder.length} tuples ascend in FDB order, {integerWidthCases.length} width boundaries round-trip, {rejected.length} non-store encodings rejected (planted raw bytes typed 0x02 caught), {arbitraryPrecisionEdgeSpellings.length} arbitrary-precision edge spellings rejected by the integer decoder, {refused.length} tuples outside the domain refused, {rowChecks.length} row and catalog checks hold (planted string in a bytes column caught)"
+  IO.println s!"store-vectors PASS: {encodings.length} encodings pack and unpack, {fdbOrder.length} tuples ascend in FDB order, {integerWidthCases.length} width boundaries round-trip, {rejected.length} non-store encodings rejected (planted raw bytes typed 0x02 caught), {arbitraryPrecisionEdgeSpellings.length} arbitrary-precision edge spellings rejected by the integer decoder, {refused.length} tuples outside the domain refused, {rowChecks.length} row and catalog checks hold (planted string in a bytes column caught), {steps.length} replay steps hold (planted row before its schema row rejected)"
   return 0
 
 end Hidama.StoreVectors
