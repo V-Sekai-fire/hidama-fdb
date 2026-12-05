@@ -9,7 +9,7 @@ each named by the type code FDB's Java binding (`TupleUtil.getCodeFor`) gives it
 
 | family  | codes         | why the store needs it                                                 |
 |---------|---------------|------------------------------------------------------------------------|
-| bytes   | `0x01`        | content addresses (SHA-256), opaque payloads; raw bytes are never `0x02` |
+| bytes   | `0x01`        | content addresses (SHA-512/256), opaque payloads; raw bytes are never `0x02` |
 | string  | `0x02`        | names: relations, rule text, accounts                                   |
 | nested  | `0x05`        | tuple-valued columns, such as a schema row's column types                |
 | integer | `0x0C`–`0x1C` | ids, spaces, versions, ticks; any magnitude below 2^64, so every u64 and i64 |

@@ -18,7 +18,7 @@ lean_exe «etnf-golden» where
 lean_exe «store-vectors» where
   root := `Hidama.StoreVectors
 
--- Writes the codec and rows corpora the C++ codec and catalog read; CI fails if a committed file differs.
+-- Writes the codec, rows and programs corpora the C++ codec and catalog read; CI fails if a committed file differs.
 lean_exe «store-corpus» where
   root := `Hidama.StoreCorpus
 
@@ -47,3 +47,7 @@ lean_exe «system-witnesses» where
 -- its own, for the time budget.
 lean_exe «takeover-witnesses» where
   root := `Hidama.System.TakeoverMain
+
+-- Writes the programs corpus's large blob as desync's chunk store and caibx; CI runs desync on it.
+lean_exe «store-desync-export» where
+  root := `Hidama.StoreDesyncExport

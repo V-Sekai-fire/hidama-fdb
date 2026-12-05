@@ -1,4 +1,5 @@
 import Hidama.StoreRowCases
+import Hidama.StoreProgramCases
 /-!
 # hidama — known vectors of the relational store v1 format (`lake exe store-vectors`)
 
@@ -18,6 +19,12 @@ eight-byte forms that Java, Go and Ruby write. The corpus carries the spec's own
   planted control.
 * **Replay**: each step of `Hidama/StoreRowCases.lean` has its expected outcome. A row read before its
   relation's `schema` row is the planted control.
+* **Programs**: each step of `Hidama/StoreProgramCases.lean` has its expected outcome, and a refusal
+  its expected reason. The planted controls are unknown kinds, a 31-byte address, an index that does
+  not hash to the address, a chunk that does not hash to its id, a missing chunk and a chunk over the
+  maximum size. A caibx whose end offsets do not increase is refused, the large blob has a cut strictly
+  between the minimum and maximum chunk sizes, and a chunk of `chunkMaximum` zero bytes, the worst case
+  for escaping, packs under FDB's value limit.
 -/
 
 namespace Hidama.StoreVectors
@@ -138,6 +145,24 @@ def run : IO UInt32 := do
     if !step.holds outcome then
       IO.println s!"store-vectors FAIL replay: {step.name}"
       failures := failures + 1
+  -- The worst case: every byte 0x00, escaped to two, under the widest catalog version.
+  let worstChunk := pack [.integer (2 ^ 64 - 1), .bytes (List.replicate ProgramStore.chunkMaximum 0)]
+  if !(worstChunk.length < ProgramStore.fdbValueLimit) then
+    IO.println s!"store-vectors FAIL chunk size: a worst-case chunk packs to {worstChunk.length} bytes"
+    failures := failures + 1
+  let goodTable := ProgramStore.tableOf (utf8Bytes "abc")
+  let repeatedOffset := ProgramStore.caibxOf (goodTable ++ [(goodTable.head!.1, 0)])
+  if (Casync.caibxParse (ProgramStore.caibxOf goodTable)).isNone || (Casync.caibxParse repeatedOffset).isSome then
+    IO.println "store-vectors FAIL caibx: planted end offsets that do not increase are not refused"
+    failures := failures + 1
+  let largeSizes := (ProgramStore.tableOf StoreProgramCases.largeContent).map (·.2)
+  if !largeSizes.any (fun size => ProgramStore.chunkMinimum < size && size < ProgramStore.chunkMaximum) then
+    IO.println s!"store-vectors FAIL chunker: no content-defined cut in the large blob, sizes {largeSizes}"
+    failures := failures + 1
+  for (step, outcome) in StoreProgramCases.steps.zip StoreProgramCases.outcomes do
+    if !step.holds outcome then
+      IO.println s!"store-vectors FAIL program: {step.name}"
+      failures := failures + 1
   for (name, holds) in rowChecks do
     if !holds then
       IO.println s!"store-vectors FAIL row: {name}"
@@ -145,7 +170,7 @@ def run : IO UInt32 := do
   if failures > 0 then
     IO.println s!"store-vectors: {failures} failures"
     return 1
-  IO.println s!"store-vectors PASS: {encodings.length} encodings pack and unpack, {fdbOrder.length} tuples ascend in FDB order, {integerWidthCases.length} width boundaries round-trip, {rejected.length} non-store encodings rejected (planted raw bytes typed 0x02 caught), {arbitraryPrecisionEdgeSpellings.length} arbitrary-precision edge spellings rejected by the integer decoder, {refused.length} tuples outside the domain refused, {rowChecks.length} row and catalog checks hold (planted string in a bytes column caught), {steps.length} replay steps hold (planted row before its schema row rejected)"
+  IO.println s!"store-vectors PASS: {encodings.length} encodings pack and unpack, {fdbOrder.length} tuples ascend in FDB order, {integerWidthCases.length} width boundaries round-trip, {rejected.length} non-store encodings rejected (planted raw bytes typed 0x02 caught), {arbitraryPrecisionEdgeSpellings.length} arbitrary-precision edge spellings rejected by the integer decoder, {refused.length} tuples outside the domain refused, {rowChecks.length} row and catalog checks hold (planted string in a bytes column caught), {steps.length} replay steps hold (planted row before its schema row rejected), {StoreProgramCases.steps.length} program steps hold (planted unknown kinds, 31-byte address, index not hashing to its address, chunk not hashing to its id, missing chunk and oversize chunk refused), planted non-increasing caibx offsets refused, the large blob cut by content, a worst-case chunk fits FDB's value limit"
   return 0
 
 end Hidama.StoreVectors
