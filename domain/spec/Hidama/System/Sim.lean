@@ -376,7 +376,7 @@ inductive TraceEvent where
   | stage (node tick : Nat) (payload : Payload) (unresolved : Nat)
   /-- A replica's sync after a read: the tick it replayed from, the tick it reached, the committed
       tick, whether it started again (from the checkpoint, or the seed under the control), and
-      whether it reached the committed tick with a different world. -/
+      whether it reached the committed tick with different poses. -/
   | sync (node base reached committed : Nat) (restarted diverged : Bool)
   /-- A node's predictor state after its sync or its take of the island, at the tick it reached:
       whether it started again from a checkpoint, and whether the state is the owner's there. Only
@@ -397,7 +397,7 @@ structure SimState where
   earlyTakeovers : Nat := 0
   /-- The latest durable checkpoint: the owner's world at its tick. -/
   checkpoint : Option IslandWorld := none
-  /-- Replica reads after which the replica's world was not the committed world. -/
+  /-- Replica reads after which the replica was behind, or its poses were not the committed poses. -/
   unsyncedReads : Nat := 0
   /-- The hold ops clients sent that an owner took; each op's value is its count. -/
   handOps  : Nat := 0
@@ -1095,10 +1095,10 @@ def inputsDurableWhenApplied (s : SimState) : Bool :=
     with no replicas. -/
 def takeoverAfterMisses (s : SimState) : Bool := s.earlyTakeovers == 0
 
-/-- After each read a replica's world is the owner's committed world at the tick it read: it
+/-- After each read a replica has reached the tick it read, with the owner's committed poses there: it
     bootstraps from the latest checkpoint and replays the kept ops after it, catches up from its own
     world while the ops it needs are kept, and starts again from the checkpoint once they are not.
-    It is vacuous without checkpoints. -/
+    `replicaPredictsLikeOwner` checks the predictor state. It is vacuous without checkpoints. -/
 def replicasInSync (s : SimState) : Bool := s.unsyncedReads == 0
 
 /-- After each sync, a bootstrap included, and each take of the island, a node's predictor state is
@@ -1135,7 +1135,8 @@ def SimState.undurableInput (s : SimState) : Bool := s.errors.isEmpty && !inputs
     with no evaluation error. -/
 def SimState.earlyTakeover (s : SimState) : Bool := s.errors.isEmpty && !takeoverAfterMisses s
 
-/-- A replica's world was not the committed world after a read, with no evaluation error. -/
+/-- A replica was behind, or its poses were not the committed poses, after a read, with no evaluation
+    error. -/
 def SimState.replicaUnsynced (s : SimState) : Bool := s.errors.isEmpty && !replicasInSync s
 
 /-- A node's predictor state was not the owner's after a sync or a take of the island, with no

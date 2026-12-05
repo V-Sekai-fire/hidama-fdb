@@ -9,9 +9,10 @@ committed tick it read: a new replica bootstraps from the latest checkpoint and 
 ops after it; a replica that has a world replays the ops after its own tick while they are kept,
 and starts again from the checkpoint once they are not. Each takeover starts a new replica: the node
 that stops owning drops its world, and on its next read it bootstraps from the latest checkpoint.
-After each read the replica checks its world against the committed world at that tick (netphysd
-checks the digest the owner commits with the tick; the model compares the worlds whole), and
-`replicasInSync` (part of `safe`) says it always matches.
+After each read the replica checks its poses against the committed poses at that tick (netphysd
+checks the digest the owner commits with the tick; the model keeps the poses as a digest of the
+payloads applied), and `replicasInSync` (part of `safe`) says they always match. The predictor state
+the world also holds is checked by `replicaPredictsLikeOwner` (`Hidama.System.ReplicaPrediction`).
 
 The checkpoint is written in the tick commit's own transaction, so a checkpoint is never ahead of or
 behind the tick it names; netphysd must fit it in that transaction or write it in chunks under the
