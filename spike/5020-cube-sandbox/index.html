@@ -125,6 +125,7 @@
   import { SandboxState } from "./net/reconcile.mjs";
   import { SampleClock } from "./net/sample-clock.mjs";
   import { quatToCodes } from "./net/rot.mjs";
+  import { registerWebMcpTools } from "./net/webmcp.mjs";
 
   const GRAB_RANGE = 0.28, CUBE = 0.18, GRID = 4;
   const DT = 1 / 64; // 64 Hz, matching the hidama authoritative tick
@@ -243,6 +244,7 @@
   const sampleClock = new SampleClock(); // when each cube last got a feed sample (predictor lag)
   const mine = new Map(); // gid -> "held": cubes this tab holds and streams upstream
   const replyWatch = new Map(); // gid -> watchdog timer id for a pending grab reply
+  const outcomeWaiters = new Map(); // gid -> resolver of a WebMCP grab waiting for its reply
   let netStatus = Status.down, lastOutcome = "";
   const gidOf = (box) => CONFIG.gidOfCube(cubes.indexOf(box));
   const banner = document.getElementById("banner");
@@ -293,6 +295,7 @@
     },
     onReply: (r) => {
       lastOutcome = ["COMMITTED", "DENIED", "CONFLICT", "ERR"][r.outcome] ?? "?";
+      outcomeWaiters.get(r.gid)?.(lastOutcome);
       const w = replyWatch.get(r.gid); if (w) { clearTimeout(w); replyWatch.delete(r.gid); }
       if (r.outcome !== Outcome.COMMITTED && mine.get(r.gid) === "held") revertGrab(r.gid); // DENIED/CONFLICT: let go
     },
@@ -331,9 +334,12 @@
 
   // Reset positions: ask the authority to re-init the world (RESET op, gid 0). The feed then re-renders
   // the re-initialised cubes for every session. A no-op while the authority is unreachable.
-  document.getElementById("reset").onclick = () => {
-    if (netStatus === Status.up) client.send(Op.RESET, 0, PLAYER);
-  };
+  function resetWorld() {
+    if (netStatus !== Status.up) return false;
+    client.send(Op.RESET, 0, PLAYER);
+    return true;
+  }
+  document.getElementById("reset").onclick = resetWorld;
 
   // A m/s velocity -> the EntityPacket Int16 per-axis code (full scale == V_MAX_UM_PER_TICK µm/tick).
   const velCode = (ms) => {
@@ -459,6 +465,32 @@
         dragging.position.copyFrom(next);
       }
     }
+  });
+
+  // WebMCP: expose the page to an in-browser agent. Absent in browsers without it; no polyfill is loaded.
+  // The spec puts the API on document; early Chrome previews put it on navigator.
+  const modelContext = document.modelContext ?? navigator.modelContext;
+  if (modelContext) registerWebMcpTools(modelContext, {
+    status: () => ({ authorityOnline: netStatus === Status.up, gatewayUrl: CONFIG.url, zone: CONFIG.zone, playerId: PLAYER }),
+    cubes: () => cubes.flatMap((box, index) => !box.isVisible ? [] : [{
+      index, gid: CONFIG.gidOfCube(index),
+      positionMetres: babylonToWire(box.position, BABYLON.Quaternion.Identity()).posAxes,
+      heldBy: { me: "you", remote: "other" }[box.metadata.held] ?? null,
+    }]),
+    grab: (index) => new Promise((resolve) => {
+      const gid = CONFIG.gidOfCube(index);
+      if (!grab(cubes[index])) return resolve("UNAVAILABLE");
+      const finish = (outcome) => { outcomeWaiters.delete(gid); clearTimeout(timer); resolve(outcome); };
+      const timer = setTimeout(() => finish("NO_REPLY"), REPLY_TIMEOUT_MS);
+      outcomeWaiters.set(gid, finish);
+    }),
+    pushHeld: (index, velocity) => { // one tick of the drag, in the Babylon frame like the pointer path
+      const box = cubes[index], v = basisVec(...velocity);
+      box.metadata.vel = v; box.position.addInPlace(v.scale(DT));
+      return new Promise((resolve) => setTimeout(resolve, DT * 1000));
+    },
+    release: (index) => release(cubes[index]),
+    reset: resetWorld,
   });
   </script>
 </body>
