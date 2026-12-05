@@ -1,4 +1,5 @@
 import Hidama.StoreRowCases
+import Hidama.StoreProgramCases
 /-!
 # hidama — known vectors of the relational store v1 format (`lake exe store-vectors`)
 
@@ -18,6 +19,10 @@ eight-byte forms that Java, Go and Ruby write. The corpus carries the spec's own
   planted control.
 * **Replay**: each step of `Hidama/StoreRowCases.lean` has its expected outcome. A row read before its
   relation's `schema` row is the planted control.
+* **SHA-256**: the FIPS 180-4 examples hash to their published digests.
+* **Programs**: each step of `Hidama/StoreProgramCases.lean` has its expected outcome, and a refusal
+  its expected reason. The planted controls are a SHA-256 that does not match its blob, unknown kinds
+  and a 31-byte hash.
 -/
 
 namespace Hidama.StoreVectors
@@ -100,6 +105,14 @@ def rowChecks : List (String × Bool) :=
       !(keyLe (pack [.integer 7, .integer 2]) greetingKey &&
         keyLt greetingKey (pack [.integer 7, .integer 2] ++ [0xFF]))) ]
 
+def sha256Checks : List (String × String × String) := [
+  ("the empty message", "", "E3 B0 C4 42 98 FC 1C 14 9A FB F4 C8 99 6F B9 24 27 AE 41 E4 64 9B 93 4C A4 95 99 1B 78 52 B8 55"),
+  ("abc", "abc", "BA 78 16 BF 8F 01 CF EA 41 41 40 DE 5D AE 22 23 B0 03 61 A3 96 17 7A 9C B4 10 FF 61 F2 00 15 AD"),
+  ("two blocks", "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq",
+    "24 8D 6A 61 D2 06 38 B8 E5 C0 26 93 0C 3E 60 39 A3 3C E4 59 64 FF 21 67 F6 EC ED D4 19 DB 06 C1"),
+  ("two blocks, 112 bytes", "abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu",
+    "CF 5B 16 A7 78 AF 83 80 03 6C E5 9E 7B 04 92 37 0B 24 9B 11 E8 F0 7A 51 AF AC 45 03 7A FE E9 D1") ]
+
 def run : IO UInt32 := do
   let mut failures := 0
   for vector in encodings do
@@ -138,6 +151,14 @@ def run : IO UInt32 := do
     if !step.holds outcome then
       IO.println s!"store-vectors FAIL replay: {step.name}"
       failures := failures + 1
+  for (name, message, digest) in sha256Checks do
+    if Sha256.sha256 (utf8Bytes message) != bytesOfHex digest then
+      IO.println s!"store-vectors FAIL sha256: {name}"
+      failures := failures + 1
+  for (step, outcome) in StoreProgramCases.steps.zip StoreProgramCases.outcomes do
+    if !step.holds outcome then
+      IO.println s!"store-vectors FAIL program: {step.name}"
+      failures := failures + 1
   for (name, holds) in rowChecks do
     if !holds then
       IO.println s!"store-vectors FAIL row: {name}"
@@ -145,7 +166,7 @@ def run : IO UInt32 := do
   if failures > 0 then
     IO.println s!"store-vectors: {failures} failures"
     return 1
-  IO.println s!"store-vectors PASS: {encodings.length} encodings pack and unpack, {fdbOrder.length} tuples ascend in FDB order, {integerWidthCases.length} width boundaries round-trip, {rejected.length} non-store encodings rejected (planted raw bytes typed 0x02 caught), {arbitraryPrecisionEdgeSpellings.length} arbitrary-precision edge spellings rejected by the integer decoder, {refused.length} tuples outside the domain refused, {rowChecks.length} row and catalog checks hold (planted string in a bytes column caught), {steps.length} replay steps hold (planted row before its schema row rejected)"
+  IO.println s!"store-vectors PASS: {encodings.length} encodings pack and unpack, {fdbOrder.length} tuples ascend in FDB order, {integerWidthCases.length} width boundaries round-trip, {rejected.length} non-store encodings rejected (planted raw bytes typed 0x02 caught), {arbitraryPrecisionEdgeSpellings.length} arbitrary-precision edge spellings rejected by the integer decoder, {refused.length} tuples outside the domain refused, {rowChecks.length} row and catalog checks hold (planted string in a bytes column caught), {steps.length} replay steps hold (planted row before its schema row rejected), {sha256Checks.length} SHA-256 digests match, {StoreProgramCases.steps.length} program steps hold (planted mismatched blob, kinds 0, 2, -1 and 2^64 - 1, and a 31-byte hash refused)"
   return 0
 
 end Hidama.StoreVectors
