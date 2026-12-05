@@ -98,9 +98,6 @@ export function splitClassOwner(w) {
 
 export const COMMAND_DATA_LEN = 78;
 
-/** A command's type, the low 16 bits of its sub_index. A node sends a heartbeat for each island it hosts. */
-export const CommandType = Object.freeze({ heartbeat: 1 });
-
 /** A command's sub_index: low 16 bits = type, high 16 bits = used bytes (<= 78), else null. */
 export function splitCommandSubIndex(w) {
 	w = w >>> 0;
