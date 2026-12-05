@@ -150,6 +150,28 @@ def sendTakeoverRule : Rule :=
 /-- The node rules of a ghost: the merged rules and the takeover. -/
 def ghostNodeRules : List Rule := nodeRules ++ [sendTakeoverRule]
 
+/-- A client input row: `input(island, due, client, seq)`. One key per island, so a second pending
+    input overwrites the first until the owner consumes it. -/
+def inputSchema : Schema := { rel := "input", arity := 4 }
+
+/-- A client input as rules. The input reads the committed tick (`state`, tracked like the lease
+    reads), so a tick that lands between its read and its commit invalidates its read set and the
+    input conflicts — it is refused. It writes `input(I, C + delay, Client, Seq)`, its due tick a
+    fixed delay past the tick it read. It is not a lease op, so the IslandLease fold ignores it. -/
+def inputRules (delay : Nat) : List Rule := [
+  clause (positive "read" ["input", "I"]) [positive "req_input" ["Client", "I", "Seq"]],
+  clause (positive "ok" ["I"]) [positive "req_input" ["Client", "I", "Seq"], positive "state" ["I", "C"]],
+  clause (positive "assert_input" ["I", "Due", "Client", "Seq"])
+    [positive "req_input" ["Client", "I", "Seq"], positive "state" ["I", "C"],
+     positive "plus" ["C", toString delay, "Due"]] ]
+
+/-- The lease program plus the client-input relation and rules, for the input witnesses. The existing
+    configurations keep `leaseProgram` (no input relation), so their stores and digests are unchanged. -/
+def inputProgram (delay : Nat) (fence : Fence := .ownerAndEpoch) (release : ReleaseMode := .monotone)
+    (takeover : TakeoverMode := .bumpsEpoch) : Program :=
+  { schema := leaseSchema ++ [inputSchema], rules := transactionRules fence release takeover ++ inputRules delay,
+    seed := leaseSeed }
+
 /-- The free island: owner 0, epoch 0, expiry 0, tick 0 (the fold's free record). -/
 def freeIsland (island : String) : List Fact :=
   [fact "lease" [island, "0", "0", "0"], fact "state" [island, "0"]]

@@ -65,6 +65,7 @@ def renderStep : Step → String
   | .unknown index true => s!"unknown({index},applied)"
   | .unknown index false => s!"unknown({index},lost)"
   | .release node => s!"release({nodeLetter node})"
+  | .input client => s!"input({client})"
 
 def parseStep (token : String) : Option Step := do
   let (name, args) ← parseCall token
@@ -79,6 +80,7 @@ def parseStep (token : String) : Option Step := do
   | "unknown", [index, "applied"] => index.toNat?.map (.unknown · true)
   | "unknown", [index, "lost"] => index.toNat?.map (.unknown · false)
   | "release", [node] => (parseNode node).map .release
+  | "input", [client] => client.toNat?.map .input
   | _, _ => none
 
 def Sched.render (s : Sched) : String := "[" ++ " ".intercalate (s.steps.map renderStep) ++ "]"

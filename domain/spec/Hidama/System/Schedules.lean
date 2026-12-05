@@ -1,10 +1,10 @@
-import Hidama.System.Chain
+import Hidama.System.Inputs
 /-!
 # hidama — the schedules file (`corpus/system-schedules-v1.txt`)
 
 The schedules the fork's C++ gates replay through a fault-injecting `MemTxn`: every pinned
 counterexample under its control and under its correct configuration, and the known-answer
-schedules of the takeover and the speculative chain, each with the trace of its recorded run. `system-witnesses --write <path>`
+schedules of the takeover, the speculative chain and client inputs, each with the trace of its recorded run. `system-witnesses --write <path>`
 writes the file; a plain run regenerates it and fails when the committed file differs, so the file
 cannot drift from the model. The header of the file states format 1.
 -/
@@ -35,7 +35,8 @@ def programModes (program : Program) : Option (String × String × String) :=
   let takeovers := [(TakeoverMode.bumpsEpoch, "bumps-epoch"), (TakeoverMode.keepsEpoch, "keeps-epoch")]
   let combinations := fences.flatMap fun fence => releases.flatMap fun release => takeovers.map (fence, release, ·)
   (combinations.find? fun (fence, release, takeover) =>
-    sameRules program.rules (leaseProgram fence.1 release.1 takeover.1).rules).map
+    let leaseRules := (leaseProgram fence.1 release.1 takeover.1).rules
+    sameRules (program.rules.take leaseRules.length) leaseRules).map
     fun (fence, release, takeover) => (fence.2, release.2, takeover.2)
 
 def ownerLoopName : OwnerLoop → String
@@ -59,7 +60,8 @@ def configLine (cfg : SimConfig) : Except String String := do
   pure ("\t".intercalate ["config", s!"nodes={cfg.nodeCount}", s!"island={cfg.island}", s!"ttl={cfg.ttl}",
     s!"timeout={cfg.timeoutTicks}", s!"owner-loop={ownerLoopName cfg.ownerLoop}",
     s!"unknown={unknownName cfg.unknownHandling}", s!"fence={fence}", s!"release={release}",
-    s!"takeover={takeover}", s!"miss-threshold={cfg.missThreshold}", s!"chain-depth={cfg.chainDepth}"])
+    s!"takeover={takeover}", s!"miss-threshold={cfg.missThreshold}", s!"chain-depth={cfg.chainDepth}",
+    s!"input-delay={cfg.inputDelay}"])
 
 /-! ## The trace -/
 
@@ -74,16 +76,26 @@ def islandFields (island : List Fact) : Except String (List String) := do
       | [_, owner, epoch, expiry] => pure [s!"owner={owner}", s!"epoch={epoch}", s!"expiry={expiry}"]
       | args => throw s!"a malformed lease {args}"
     | none => pure ["lease=absent"]
-  pure (lease ++ [s!"tick={tick}"])
+  let inputField := match island.find? (·.rel == "input") with
+    | some inp => match inp.args with
+      | [_, due, client, seq] => [s!"input={due}/{client}/{seq}"]
+      | _ => []
+    | none => []
+  pure (lease ++ [s!"tick={tick}"] ++ inputField)
 
 /-- A payload as `<node>/<turn>`. -/
 def payloadText (payload : Payload) : String := s!"{payload.node}/{payload.turn}"
 
 /-- A request as its op and arguments, in netphys call order. -/
 def opFields (request : List Fact) : Except String (List String) :=
+  if isInput request then
+    match inputOfRequest request with
+    | some (client, seq) => pure ["input", s!"client={client}", s!"seq={seq}"]
+    | none => throw "a malformed input request"
+  else
   let payload := match payloadOfRequest request with
     | { node := 0, .. } => []
-    | payload => [s!"payload={payloadText payload}"]
+    | p => s!"payload={payloadText p}" :: (match p.input with | none => [] | some (n, seq) => [s!"input={n}/{seq}"])
   match opOfRequest request with
   | some (.claim me now ttl) => pure ["claim", s!"me={me}", s!"now={now}", s!"ttl={ttl}"]
   | some (.renew me e now ttl) => pure ["renew", s!"me={me}", s!"epoch={e}", s!"now={now}", s!"ttl={ttl}"]
@@ -170,7 +182,7 @@ def blockLines (case : ScheduleCase) : Except String (List String) := do
   let some sched := Sched.parse case.schedule | throw s!"the {case.name} schedule does not parse"
   let run := ({ case.config with record := true } : SimConfig).run sched.steps
   unless run.errors.isEmpty do throw s!"the {case.name} run has evaluation errors {run.errors}"
-  let islandOf (store : Store) := islandFacts leaseSchema store (toString case.config.island)
+  let islandOf (store : Store) := islandFacts (leaseSchema ++ [inputSchema]) store (toString case.config.island)
   let start ← islandFields (islandOf case.config.initial.store)
   let final ← islandFields (islandOf run.store)
   let expect := match run.brokenProperties with
@@ -178,7 +190,8 @@ def blockLines (case : ScheduleCase) : Except String (List String) := do
     | broken => "\t".intercalate ("expect" :: "broken" :: broken)
   let logLines := run.log.map fun entry =>
     "\t".intercalate (["log", s!"writer={entry.writer}", s!"epoch={entry.epoch}", s!"tick={entry.tick}"] ++
-      (if entry.payload.node == 0 then [] else [s!"payload={payloadText entry.payload}"]))
+      (if entry.payload.node == 0 then [] else [s!"payload={payloadText entry.payload}"]) ++
+      (match entry.payload.input with | none => [] | some (n, seq) => [s!"input={n}/{seq}"]))
   pure ([s!"schedule\t{case.name}", s!"about\t{case.about}", ← configLine case.config, expect,
       "\t".intercalate ("steps" :: sched.steps.map renderStep),
       "\t".intercalate ("start" :: start)] ++
@@ -213,8 +226,14 @@ def chainCases : List ScheduleCase := [
   { name := "chain/fenced-drops-chain", config := chainConfig, schedule := chainFenced,
     about := "B takes the island over while A holds two staged ticks; A's commit of tick 2 conflicts, its resend is fenced, and A drops its world with both staged ticks" }]
 
+def inputCases : List ScheduleCase := [
+  { name := "input/applied", config := inputConfig, schedule := inputApplied,
+    about := "a client input commits and the owner applies it at its due tick 2 (the committed tick 0 it read plus the delay 2)" },
+  { name := "input/refused", config := inputConfig, schedule := inputRefused,
+    about := "a tick overtakes an input before its commit is delivered, so the input conflicts on its stale state read and is refused" }]
+
 def scheduleCases : List ScheduleCase :=
-  (pins ++ takeoverPins ++ chainPins).flatMap pinCases ++ takeoverCases ++ chainCases
+  (pins ++ takeoverPins ++ chainPins ++ inputPins).flatMap pinCases ++ takeoverCases ++ chainCases ++ inputCases
 
 def scheduleHeader : List String := [
   "# hidama system schedules, format 1. Generated by `lake exe system-witnesses --write corpus/system-schedules-v1.txt`",
@@ -228,6 +247,8 @@ def scheduleHeader : List String := [
   "# config chain-depth=<n> is how many staged ticks an owner may hold that the store has not resolved; 1 is no",
   "#   speculation, the world waits for each commit. A reader must know it: a reader replays only the chain depths it",
   "#   supports and skips the other blocks.",
+  "# config input-delay=<d> is the delay from the committed tick a client input reads to the tick it is due at; 0 is no",
+  "#   input mechanism. A reader must know it too, and skips the blocks where it is not 0.",
   "# Nodes are numbers (1 is A in the steps); owner 0 is nobody; a payload is <node>/<turn>; transactions are t1, t2, ...",
   "# per block, in begin order, refused ones included. An island is owner= epoch= expiry= tick=, or lease=absent tick=",
   "# once a release under release=resets-to-one has cleared the lease key (as fork main's leaseRelease does); start,",
@@ -246,8 +267,12 @@ def scheduleHeader : List String := [
   "#   world <node> take epoch= applied=<payload,...> | world <node> drop",
   "#   stage <node> tick= payload= unresolved=             the owner's world stepped and staged this tick; unresolved is",
   "#                                                       how many of its staged ticks the store had not resolved then",
+  "# In an input block a commit, record, start or read line also carries input=<due>/<client>/<seq>, the client input row;",
+  "#   a payload= is followed by input=<node>/<seq> when that committed tick applied a client input.",
   "# Ops, in netphys call order: claim me= now= ttl= (leaseClaim); commit me= epoch= prev-tick= now= ttl= [payload=]",
-  "#   (leaseCommitTick); takeover me= owner= epoch= tick= now= ttl= (leaseTakeover); release me= epoch= (leaseRelease).",
+  "#   (leaseCommitTick); takeover me= owner= epoch= tick= now= ttl= (leaseTakeover); release me= epoch= (leaseRelease);",
+  "#   input client= seq= (a client input: reads the committed tick and writes input(island, due, client, seq); not a",
+  "#   lease op, so the IslandLease fold ignores it).",
   "#   retry= marks the in-call replay after a 1021: the same call, a new transaction.",
   "# A replay injects drop, lost (a 1021 that did not apply), told unknown (a 1021) and timeout; the code must produce",
   "#   refused, applied, conflict (a 1020 from read-set validation), the record after each commit, the verdicts and",

@@ -39,10 +39,29 @@ open Hidama.IslandLease (Record)
 open Hidama.FlowRVSmp (fnvOff fnvB fnvW)
 
 /-- One turn of an owner's world: the ops it stepped and the writes it staged, named by the node and
-    that node's turn count. Each tick commit of an owner loop carries the payload of its turn. -/
+    that node's turn count. Each tick commit of an owner loop carries the payload of its turn, and the
+    client input the turn applied, if any, named by the owner node that wrote it and its sequence. -/
 structure Payload where
-  node : Nat := 0
-  turn : Nat := 0
+  node  : Nat := 0
+  turn  : Nat := 0
+  input : Option (Nat × Nat) := none
+  deriving Repr, DecidableEq
+
+/-- A client input committed to the durable input log: the owner node that wrote it, its per-owner
+    sequence, and the tick the owner is due to apply it at (the committed tick the input read, plus
+    the fixed delay). The owner node and sequence identify it across a failover. -/
+structure InputEntry where
+  node : Nat
+  seq  : Nat
+  due  : Nat
+  deriving Repr, DecidableEq
+
+/-- A client input an owner holds to apply at its due tick: it is `durable` once the owner has read
+    its commit back as committed; the owner began it on the client's behalf before that. -/
+structure InputHold where
+  seq     : Nat
+  due     : Nat
+  durable : Bool := false
   deriving Repr, DecidableEq
 
 /-- A committed tick: who wrote it, under which stored epoch, the tick it produced, and its payload. -/
@@ -85,6 +104,10 @@ structure NodeState where
   ahead    : List Attempt := []
   observed : Option (Nat × Nat × Nat) := none
   misses   : Nat := 0
+  /-- The client inputs the owner began and has still to apply, oldest first. -/
+  holds    : List InputHold := []
+  /-- The owner's per-island input counter, so each input it begins has its own sequence. -/
+  inputSeq : Nat := 0
 
 /-- The oldest unresolved attempt resolved: the next staged one becomes the one the node sends. -/
 def NodeState.resolveOldest (node : NodeState) : NodeState :=
@@ -146,6 +169,12 @@ structure SimConfig where
   /-- The speculative chain: how many staged ticks an owner may hold that the store has not
       resolved. 1 is no speculation: the world waits for each commit. -/
   chainDepth      : Nat := 1
+  /-- Client inputs: an input's due tick is the committed tick it read plus this delay. 0 is no input
+      mechanism: a schedule's input steps do nothing and the owner applies none. -/
+  inputDelay      : Nat := 0
+  /-- A planted-false control: the owner applies a client input as soon as it began the input
+      transaction, before it has read the commit back as durable. -/
+  applyUncommittedInput : Bool := false
   /-- Whether a run records its trace (`SimState.trace`), for the schedules file. Searches never do. -/
   record          : Bool := false
 
@@ -181,6 +210,7 @@ inductive Step where
   | heal (node : Nat)
   | unknown (index : Nat) (applied : Bool)
   | release (node : Nat)
+  | input (client : Nat)
   deriving Repr, DecidableEq, Inhabited
 
 /-- What the store did with a commit that reached it. -/
@@ -215,6 +245,7 @@ structure SimState where
   island   : Nat := 0
   pending  : List Event := []
   log      : List LogEntry := []
+  inputLog : List InputEntry := []
   history  : List (List Fact × Bool) := []
   errors   : List String := []
   verdicts : List FenceVerdict := []
@@ -299,13 +330,49 @@ def settleBegin (cfg : SimConfig) (s : SimState) (index : Nat) (request : List F
 def issue (cfg : SimConfig) (s : SimState) (index : Nat) (request : List Fact) : SimState :=
   settleBegin cfg s index request none (begin cfg.program request s.store)
 
+/-- Input transactions carry their trace sequence in a range above the lease transactions' so the two
+    never collide in a recorded run; an input's own identity is its `req_input` client and sequence. -/
+def inputEventSeq (seq : Nat) : Nat := 1000 + seq
+
+/-- The owner begins a client input on its island: a transaction that reads the committed tick `c`
+    and writes an input row due at `c + inputDelay`. The owner holds it to apply at that due tick.
+    The input does not use the owner's commit wait: it carries its own sequence and no reply, and the
+    owner learns its outcome when the completion reaches the store (`completeInput`). A tick that
+    lands between this read and the commit makes the input conflict, so it is refused. -/
+def issueInput (cfg : SimConfig) (s : SimState) (index : Nat) (client : Nat) : SimState :=
+  let node := s.node index
+  let seq := node.inputSeq + 1
+  let island := toString cfg.island
+  let request := [fact "req_island" [island], fact "req_input" [toString client, island, toString seq]]
+  let due := ((recordOfStore s.store cfg.island).map (·.tick)).getD 0 + cfg.inputDelay
+  match begin cfg.program request s.store with
+  | .ready txn _ =>
+    let s := s.setNode index { node with inputSeq := seq, holds := node.holds ++ [{ seq, due }] }
+    let s := { s with pending := s.pending ++ [Event.completion node.id (inputEventSeq seq) request txn] }
+    s.note cfg fun _ => .begin node.id (inputEventSeq seq) request none
+  | .denied _ =>
+    ({ s with history := s.history ++ [(request, false)] }).note cfg fun _ => .refused node.id request none
+  | .exhausted query => s.addError query
+
 def isTickCommit (request : List Fact) : Bool := request.any (·.rel == "req_commit")
+
+/-- A client input transaction (its own kind of commit, not a lease op). -/
+def isInput (request : List Fact) : Bool := request.any (·.rel == "req_input")
+
+/-- The client and sequence a `req_input` names. -/
+def inputOfRequest (request : List Fact) : Option (Nat × Nat) :=
+  request.findSome? fun requested =>
+    match requested.rel, requested.args.map String.toNat? with
+    | "req_input", [some client, _, some seq] => some (client, seq)
+    | _, _ => none
 
 /-- The payload a tick commit carries; a node without a world sends none. -/
 def payloadOfRequest (request : List Fact) : Payload :=
   (request.findSome? fun requested =>
     match requested.rel, requested.args.map String.toNat? with
     | "req_payload", [some node, some turn] => some { node, turn }
+    | "req_payload", [some node, some turn, some inputNode, some inputSeq] =>
+      some { node, turn, input := some (inputNode, inputSeq) }
     | _, _ => none).getD {}
 
 /-- A tick commit the guard refused. It is the node's own landed commit when the lease is still the
@@ -347,10 +414,14 @@ def refusedCommit (cfg : SimConfig) (s : SimState) (index : Nat) (request : List
 def sendAttempt (cfg : SimConfig) (s : SimState) (index : Nat) (attempt : Attempt) : SimState :=
   let node := s.node index
   let island := toString cfg.island
+  let payloadFacts := [toString attempt.payload.node, toString attempt.payload.turn] ++
+    (match attempt.payload.input with
+     | none => []
+     | some (inputNode, inputSeq) => [toString inputNode, toString inputSeq])
   let request := [fact "req_island" [island],
     fact "req_commit" [toString node.id, island, toString attempt.epoch, toString attempt.prevTick,
       toString node.now, toString cfg.ttl],
-    fact "req_payload" [toString attempt.payload.node, toString attempt.payload.turn]]
+    fact "req_payload" payloadFacts]
   let begun := begin cfg.program request s.store
   match begun with
   | .denied _ => refusedCommit cfg s index request begun none
@@ -371,6 +442,14 @@ def timedOut (cfg : SimConfig) (node : NodeState) : NodeState :=
   | true => leaseConflict cfg node
   | false => { node with view := [] }
 
+/-- The client input a world applies at a tick it is about to commit, and its holds afterwards. It
+    drops every hold due at or before this tick: the eligible one due at this tick is applied, and
+    the rest are missed and refused. A hold is eligible once the owner has read its commit back as
+    durable; under the planted control a hold is eligible as soon as the owner began it. -/
+def consumeInput (cfg : SimConfig) (node : NodeState) (tick : Nat) : Option (Nat × Nat) × List InputHold :=
+  let eligible (h : InputHold) : Bool := h.due == tick && (cfg.applyUncommittedInput || h.durable)
+  ((node.holds.find? eligible).map (fun h => (node.id, h.seq)), node.holds.filter (·.due > tick))
+
 /-- The world steps once more while its staged attempts are unresolved, when the chain has room: the
     new attempt commits from the tick after the last staged one, under the same epoch. At depth 1
     there is never room, so the world waits for each commit. -/
@@ -379,10 +458,11 @@ def stageBehind (cfg : SimConfig) (s : SimState) (index : Nat) : SimState :=
   let unresolved := node.attempt.toList.length + node.ahead.length
   match node.worldUp, (node.attempt.toList ++ node.ahead).getLast?, decide (unresolved < cfg.chainDepth) with
   | true, some last, true =>
-    let payload : Payload := { node := node.id, turn := node.turns + 1 }
+    let (input, holds) := consumeInput cfg node (last.prevTick + 2)
+    let payload : Payload := { node := node.id, turn := node.turns + 1, input }
     let attempt : Attempt := { epoch := last.epoch, prevTick := last.prevTick + 1, payload }
     let s := s.setNode index { node with turns := payload.turn, applied := node.applied ++ [payload],
-                                         ahead := node.ahead ++ [attempt] }
+                                         ahead := node.ahead ++ [attempt], holds }
     s.note cfg fun _ => .stage node.id (attempt.prevTick + 1) payload unresolved
   | _, _, _ => s
 
@@ -400,10 +480,11 @@ def ownerTurn (cfg : SimConfig) (s : SimState) (index : Nat) (node : NodeState) 
     | some ([_, epoch, prevTick] :: _) =>
       match epoch.toNat?, prevTick.toNat? with
       | some epoch, some prevTick =>
-        let payload : Payload := { node := node.id, turn := node.turns + 1 }
+        let (input, holds) := consumeInput cfg node (prevTick + 1)
+        let payload : Payload := { node := node.id, turn := node.turns + 1, input }
         let attempt : Attempt := { epoch, prevTick, payload }
         let s := s.setNode index { node with turns := payload.turn, applied := node.applied ++ [payload],
-                                             attempt := some attempt }
+                                             attempt := some attempt, holds }
         let s := s.note cfg fun _ => .stage node.id (prevTick + 1) payload 0
         sendAttempt cfg s index attempt
       | _, _ => s.addError "send_commit decode"
@@ -488,16 +569,53 @@ def applyCommit (cfg : SimConfig) (s : SimState) (source : Nat) (request : List 
              log := s.log ++ [{ island := cfg.island, writer := source, epoch := before.lease.epoch,
                                 tick := later.tick, payload := payloadOfRequest request }] }
   | true, _, _ => { s.addError "tick log decode" with store := after, history }
-  | false, _, _ => { s with store := after, history }
+  | false, before, _ =>
+    match isInput request, inputOfRequest request, before with
+    | true, some (_, seq), some b =>
+      { s with store := after, history,
+               inputLog := s.inputLog ++ [{ node := source, seq, due := b.tick + cfg.inputDelay }] }
+    | _, _, _ => { s with store := after, history }
+
+/-- An input transaction's completion reaches the store. It carries no reply: the owner learns the
+    outcome here. An applied commit appends the durable input log and, unless the reply was a
+    `commitUnknown`, marks the owner's hold durable; a conflict (a tick landed since the input read
+    the committed tick) drops the hold, so the input is refused; a partitioned source or a lost
+    `commitUnknown` leaves the hold begun but not durable. -/
+def completeInput (cfg : SimConfig) (s : SimState) (source sequence : Nat) (request : List Fact)
+    (txn : Txn) (injected : Option Bool) : SimState :=
+  let index := source - 1
+  let onHold (state : SimState) (change : InputHold → InputHold) (keep : InputHold → Bool) : SimState :=
+    match inputOfRequest request with
+    | some (_, seq) =>
+      let hit (h : InputHold) : Bool := h.seq == seq
+      let node := state.node index
+      state.setNode index { node with holds :=
+        (node.holds.map (fun h => if hit h then change h else h)).filter (fun h => !hit h || keep h) }
+    | none => state
+  let reached (state : SimState) (stored : StoreOutcome) (told : ReplyOutcome) : SimState :=
+    state.note cfg fun _ => .commit source sequence stored told
+      (islandFacts (leaseSchema ++ [inputSchema]) state.store (toString cfg.island))
+  match (s.node index).cut, injected with
+  | true, _ => s.note cfg fun _ => .dropCommit source sequence
+  | false, some false => reached s .lost .unknown
+  | false, _ =>
+    match txn.commit s.store with
+    | (.ok, after) =>
+      let committed := applyCommit cfg s source request after
+      let marked := if injected.isSome then committed else onHold committed (fun h => { h with durable := true }) (fun _ => true)
+      reached marked .applied (if injected.isSome then .unknown else .committed)
+    | _ => reached (onHold s id (fun _ => false)) .conflict (if injected.isSome then .unknown else .conflict)
 
 /-- A completion reaches the store. A partitioned source loses it. `injected` is a `commitUnknown`
     fault: the commit happens or not as it says, and the node only learns `unknown`. -/
 def complete (cfg : SimConfig) (s : SimState) (source sequence : Nat) (request : List Fact) (txn : Txn)
     (injected : Option Bool) : SimState :=
+  if isInput request then completeInput cfg s source sequence request txn injected else
   let answer (state : SimState) (outcome : ReplyOutcome) (view : List Fact) : SimState :=
     { state with pending := state.pending ++ [.reply source sequence request outcome view] }
   let reached (state : SimState) (stored : StoreOutcome) (told : ReplyOutcome) : SimState :=
-    state.note cfg fun _ => .commit source sequence stored told (islandFacts leaseSchema state.store (toString cfg.island))
+    state.note cfg fun _ => .commit source sequence stored told
+      (islandFacts (leaseSchema ++ [inputSchema]) state.store (toString cfg.island))
   match (s.node (source - 1)).cut, injected with
   | true, _ => s.note cfg fun _ => .dropCommit source sequence
   | false, some false => answer (reached s .lost .unknown) .unknown []
@@ -618,6 +736,11 @@ def SimState.step (cfg : SimConfig) (s : SimState) (step : Step) : SimState :=
   | .heal node => updateNode cfg s node fun n => { n with cut := false }
   | .unknown index applied => deliver cfg s index (some applied)
   | .release node => releaseNode cfg s (node % cfg.nodeCount)
+  | .input client =>
+    match cfg.inputDelay, (List.range cfg.nodeCount).find? (fun i => (s.node i).worldUp) with
+    | 0, _ => s
+    | _, some index => issueInput cfg s index client
+    | _, none => s
 
 def SimConfig.run (cfg : SimConfig) (steps : List Step) : SimState := steps.foldl (SimState.step cfg) cfg.initial
 
@@ -665,9 +788,20 @@ def committedMatchesStaged (s : SimState) : Bool :=
     let owner := node.worldUp && stored.any fun r => r.lease.owner == node.id && r.lease.epoch == node.epoch
     !owner || (logged.zip node.applied).all fun (committed, staged) => committed == staged
 
+/-- Every client input a committed tick applied is durable: the input the tick's payload names is in
+    the durable input log, due at that tick. Because the input reads the committed tick and is due a
+    fixed delay later, a correctly handled input is durable by its due tick; an owner that applies an
+    input before it has read the commit back as durable breaks this, and a failover owner that
+    replays the durable log would not apply that input, so the two worlds diverge. It is vacuous on a
+    run with no applied inputs. -/
+def inputsDurableWhenApplied (s : SimState) : Bool :=
+  s.log.all fun e => match e.payload.input with
+    | none => true
+    | some (node, seq) => s.inputLog.any fun i => i.node == node && i.seq == seq && i.due == e.tick
+
 def SimState.safe (s : SimState) : Bool :=
   s.errors.isEmpty && atMostOneWriter s.log && noUnknownCountedAsSuccess s && noFalseFence s &&
-    appliedMatchesLog s
+    appliedMatchesLog s && inputsDurableWhenApplied s
 
 /-- The planted-false controls must break the writer property itself, with no evaluation error. -/
 def SimState.splitBrain (s : SimState) : Bool := s.errors.isEmpty && !atMostOneWriter s.log
@@ -685,13 +819,17 @@ def SimState.aheadOfLog (s : SimState) : Bool := s.errors.isEmpty && !appliedMat
     error. -/
 def SimState.restaged (s : SimState) : Bool := s.errors.isEmpty && !committedMatchesStaged s
 
+/-- A committed tick applied an input that is not durable, with no evaluation error. -/
+def SimState.undurableInput (s : SimState) : Bool := s.errors.isEmpty && !inputsDurableWhenApplied s
+
 /-- Some property breaks, with no evaluation error. -/
 def SimState.broken (s : SimState) : Bool := s.errors.isEmpty && !s.safe
 
 /-- The names of the properties a state breaks. -/
 def SimState.brokenProperties (s : SimState) : List String :=
   [("atMostOneWriter", atMostOneWriter s.log), ("noUnknownCountedAsSuccess", noUnknownCountedAsSuccess s),
-   ("noFalseFence", noFalseFence s), ("appliedMatchesLog", appliedMatchesLog s)].filterMap fun (name, holds) =>
+   ("noFalseFence", noFalseFence s), ("appliedMatchesLog", appliedMatchesLog s),
+   ("inputsDurableWhenApplied", inputsDurableWhenApplied s)].filterMap fun (name, holds) =>
     if holds then none else some name
 
 def SimConfig.historyGold (cfg : SimConfig) (s : SimState) : Bool :=
@@ -709,7 +847,11 @@ def digestFacts (acc : UInt64) (facts : List Fact) : UInt64 :=
   facts.foldl (fun a f => f.args.foldl digestText (digestText a f.rel)) (digestNat acc facts.length)
 def digestStore (acc : UInt64) (store : Store) : UInt64 :=
   store.foldl (fun a kv => digestBytes (digestBytes a kv.1) kv.2) (digestNat acc store.length)
-def digestPayload (acc : UInt64) (p : Payload) : UInt64 := digestNat (digestNat acc p.node) p.turn
+def digestPayload (acc : UInt64) (p : Payload) : UInt64 :=
+  let acc := digestNat (digestNat acc p.node) p.turn
+  match p.input with
+  | none => acc
+  | some (client, seq) => digestNat (digestNat (fnvB acc 3) client) seq
 def digestLog (acc : UInt64) (entries : List LogEntry) : UInt64 :=
   entries.foldl (fun a e =>
     digestPayload (digestNat (digestNat (digestNat (digestNat a e.island) e.writer) e.epoch) e.tick) e.payload)
@@ -727,6 +869,12 @@ def digestNode (acc : UInt64) (n : NodeState) : UInt64 :=
   let a := match n.ahead with
     | [] => a
     | ahead => ahead.foldl digestAttempt (digestNat (fnvB a 2) ahead.length)
+  let a := match n.holds with
+    | [] => a
+    | holds => holds.foldl
+        (fun b h => digestBool (digestNat (digestNat b h.seq) h.due) h.durable)
+        (digestNat (fnvB a 3) holds.length)
+  let a := if n.inputSeq == 0 then a else digestNat (fnvB a 4) n.inputSeq
   match n.observed with
   | none => a
   | some (owner, epoch, tick) => digestNat (digestNat (digestNat (digestNat a owner) epoch) tick) n.misses
@@ -754,6 +902,10 @@ def digestVerdicts (acc : UInt64) (verdicts : List FenceVerdict) : UInt64 :=
 def SimState.digest (s : SimState) : UInt64 :=
   let a := s.nodes.foldl digestNode (digestStore fnvOff s.store)
   let a := digestNat (digestLog (s.pending.foldl digestEvent (digestNat a s.pending.length)) s.log) s.errors.length
+  let a := match s.inputLog with
+    | [] => a
+    | entries => entries.foldl (fun b e => digestNat (digestNat (digestNat b e.node) e.seq) e.due)
+        (digestNat (fnvB a 5) entries.length)
   digestVerdicts a s.verdicts
 
 /-- A configuration and the schedule it runs under (the `FlowRVSmp.Harness` pattern). -/
@@ -801,10 +953,13 @@ structure Budget where
   cuts     : Nat
   unknowns : Nat
   releases : Nat
+  /-- Client inputs the search may submit. 0 keeps existing scopes' state spaces unchanged. -/
+  inputs   : Nat := 0
   deriving Repr, DecidableEq
 
 def Budget.digestInto (b : Budget) (acc : UInt64) : UInt64 :=
-  [b.ticks, b.drops, b.crashes, b.cuts, b.unknowns, b.releases].foldl digestNat acc
+  let acc := [b.ticks, b.drops, b.crashes, b.cuts, b.unknowns, b.releases].foldl digestNat acc
+  if b.inputs == 0 then acc else digestNat (fnvB acc 7) b.inputs
 
 /-- The steps worth taking from a state, each with the budget left after it. -/
 def enabledSteps (cfg : SimConfig) (s : SimState) (b : Budget) : List (Step × Budget) :=
@@ -823,7 +978,8 @@ def enabledSteps (cfg : SimConfig) (s : SimState) (b : Budget) : List (Step × B
     (if !node.up then [(Step.recover n, b)] else []) ++
     (if !node.cut && b.cuts > 0 then [(Step.cut n, { b with cuts := b.cuts - 1 })] else []) ++
     (if node.cut then [(Step.heal n, b)] else []) ++
-    (if b.releases > 0 then [(Step.release n, { b with releases := b.releases - 1 })] else []))
+    (if b.releases > 0 then [(Step.release n, { b with releases := b.releases - 1 })] else [])) ++
+  (if b.inputs > 0 then [(Step.input 1, { b with inputs := b.inputs - 1 })] else [])
 
 structure SearchResult where
   found      : Option (List Step)
