@@ -19,10 +19,13 @@ const UM_PER_M = 1000000;
 // rest: no extrapolation, snap to the authoritative pose, hold still. 24 codes ≈ 0.024 m/s, well under
 // any real grab/throw (~0.1 m/s ≈ 100 codes), so moving cubes still dead-reckon normally.
 const REST_VEL_CODE = 24;
-// Datagrams reorder, so a packet whose hlc is behind the newest accepted one is stale and dropped. A run
-// this long of them in a row is not reordering but the authority's clock restarting (a world reset);
-// the newest of the run is taken as the start of a new epoch so the cube is never frozen out.
+// Datagrams reorder, so a packet whose hlc is behind the newest accepted one is stale and dropped. A world
+// reset restarts the clock and sends older clocks a frame a tick for at least the 50 ticks its cubes take
+// to settle, while reordered frames land within the path's jitter or as one burst. So a run of older
+// clocks STALE_RUN_LIMIT long that has lasted RESTART_AFTER_MS starts a new epoch. The island tick on the
+// wire will order frames and retire this rule.
 const STALE_RUN_LIMIT = 8;
+export const RESTART_AFTER_MS = 250;
 const maxAbs3 = (v) => Math.max(Math.abs(v[0]), Math.abs(v[1]), Math.abs(v[2]));
 
 // A rolling view of one cube from the feed: the last acked position plus the code history the
@@ -38,11 +41,15 @@ class CubeTrack {
 		this.hlc = 0n;
 		this.seen = false;
 		this.staleRun = 0;
+		this.staleSinceMs = 0;
 	}
 
-	// Returns false when the packet was stale and left the track untouched.
-	ingest(packet) {
-		if (this.seen && BigInt(packet.hlc) < this.hlc && ++this.staleRun < STALE_RUN_LIMIT) return false;
+	// Returns false when the packet was stale and left the track untouched. `nowMs` is when it arrived.
+	ingest(packet, nowMs = 0) {
+		if (this.seen && BigInt(packet.hlc) < this.hlc) {
+			if (this.staleRun++ === 0) this.staleSinceMs = nowMs;
+			if (this.staleRun < STALE_RUN_LIMIT || nowMs - this.staleSinceMs < RESTART_AFTER_MS) return false;
+		}
 		this.staleRun = 0;
 		this.posUm = [BigInt(packet.posUm[0]), BigInt(packet.posUm[1]), BigInt(packet.posUm[2])];
 		this.velHist = [this.velHist[1], this.velHist[2], packet.vel.slice(0, 3)];
@@ -99,7 +106,7 @@ export class SandboxState {
 		return t;
 	}
 
-	ingest(packet) { return this.track(packet.subIndex, packet.gid).ingest(packet); }
+	ingest(packet, nowMs) { return this.track(packet.subIndex, packet.gid).ingest(packet, nowMs); }
 
 	// The track for one island's cube, or undefined if unseen.
 	get(zone, gid) { return this.tracks.get(SandboxState.key(zone, gid)); }

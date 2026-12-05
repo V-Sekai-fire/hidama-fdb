@@ -103,6 +103,14 @@ A STATE packet's `subIndex` is its island's zone, and gids repeat across islands
 every cube by (zone, gid). A request names its cube's island. A reply names no island, so the client
 pairs it with the island and action of the oldest open request for that gid.
 
+A STATE frame carries no tick, so the client orders a cube's frames by its clock, the `hlc` that
+netphysd bumps on every committed GRAB, TAKE, push and RELEASE, and drops a frame whose clock is behind.
+A RESET restarts the clocks, so a run of older clocks starts a new epoch once it is `STALE_RUN_LIMIT`
+(8) frames long and has lasted `RESTART_AFTER_MS` (250 ms). Frames reordered across a push land within
+the path's jitter of each other, or as one burst after a stall, and a reset sends frames for at least
+781 ms while its cubes settle, so neither is taken for the other. Other viewers see a RESET up to
+250 ms late. The island tick in STATE frames will order frames and retire the rule.
+
 The page tells the authority's datagrams apart by exact size, then by class byte (byte 51, the top
 of `classOwner`). A 100-byte datagram is an EntityPacket. If its class is `command` (128) and its
 type (the low 16 bits of `subIndex`) is 1, it is a node's heartbeat. A command of any other type, or
@@ -171,6 +179,10 @@ hold never carries the velocity of the hold before it. The look follows the
   offline (the spec vectors, a round-trip, predictor odd-symmetry). `net/space-view.mjs` checks that
   requests and replies name their island, and `net/datagram-gate.mjs` that each datagram reaches its
   handler, or none.
+- **Bad internet** — `net/bad-internet-gate.mjs` drives a held cube's loop over seeded paths that
+  lose, copy, jitter and stall datagrams. It holds netphysd's wire to the bounds that the island tick,
+  the push's tick and the hand's velocity in frames will remove. `net/ghost-bound.mjs` ports the
+  PredictiveBvh ghost bound.
 - **Rotation predictor** — `net/entity_predict_rot.mjs` and `net/predict_rot_golden.csv`, emitted by
   contract-entity-packet and copied unchanged (2f942af). Update them by copying again, never by
   editing; `net/rotation-gate.mjs` holds the copy to the golden rows.
