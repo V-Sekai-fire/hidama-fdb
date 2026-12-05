@@ -86,6 +86,36 @@ jobs:
           [ "$(gap | tail -n 1)" = "3515.6 false" ]
           # A window that ends 4469 ms after the last advance, with no tick since, ends inside a longer stall.
           [ "$(gap --to 9000 | tail -n 1)" = "4469 true" ]
+      - name: Measure an island's work per tick across an owner change
+        run: |
+          # Island 7777 ticks 8 times in one second: every 100 ms on node ID 1, then 300 ms later on node ID 3,
+          # which took it over. Pages A and B are on the first owner and see its broadcasts, so the page that saw
+          # more of them counts (A: 6); N2 is on the second owner (4). One throw succeeded, and its GRAB and
+          # RELEASE each published a snapshot: the island broadcast 8 times, 1 per tick. The cube clocks moved
+          # 24 times, 2 of them for that GRAB and RELEASE: 22 committed pushes, 2.75 per tick.
+          dir="$(mktemp -d)"
+          printf 'T\t%s\t%s\t7777\t%s\t%s\t0\t%s\td\t16\t0\n' 0 0 1 1 0 100000 100 1 1 1 200000 200 1 1 2 \
+            300000 300 1 1 3 400000 400 1 1 4 500000 500 1 1 5 800000 800 3 2 6 900000 900 3 2 7 \
+            1000000 1000 3 2 8 >"$dir/observe.tsv"
+          node lab/ticks.mjs "$dir/observe.tsv" --from 0 --to 1000 >"$dir/ticks.json"
+          cat >"$dir/raw.json" <<'EOF'
+          {"data": {
+            "A": {"frames": [], "datagrams": [-100, 7777, 1, 0, 10, 0, 0, 0, 100, 7777, 1, 0, 12, 0, 0, 0,
+              200, 7777, 1, 0, 14, 0, 0, 0, 300, 7777, 2, 0, 5, 0, 0, 0, 400, 7777, 1, 0, 16, 0, 0, 0,
+              500, 7777, 2, 0, 6, 0, 0, 0, 600, 7778, 1, 0, 40, 0, 0, 0, 700, 7777, 1, 0, 18, 0, 0, 0]},
+            "B": {"frames": [], "datagrams": [100, 7777, 1, 0, 12, 0, 0, 0, 200, 7777, 1, 0, 14, 0, 0, 0,
+              400, 7777, 1, 0, 16, 0, 0, 0, 500, 7777, 2, 0, 6, 0, 0, 0, 700, 7777, 1, 0, 18, 0, 0, 0]},
+            "N2": {"frames": [], "datagrams": [850, 7777, 1, 0, 25, 0, 0, 0, 900, 7777, 1, 0, 28, 0, 0, 0,
+              950, 7777, 2, 0, 9, 0, 0, 0, 1000, 7777, 1, 0, 30, 0, 0, 0]}},
+           "throws": [{"at": 50, "player": "A", "zone": 7777, "gid": 1, "ok": true},
+            {"at": 600, "player": "B", "zone": 7777, "gid": 2, "ok": false},
+            {"at": 400, "player": "N2", "zone": 7778, "gid": 1, "ok": true}]}
+          EOF
+          work() { node lab/page-metrics.mjs work "$dir/raw.json" "$dir/ticks.json" 7777 --from 0 --to 1000 | node -e '
+            const w = JSON.parse(require("fs").readFileSync(0, "utf8")); console.log(JSON.stringify(w));
+            console.log(w.ticksPerS, w.tickMs.p50, w.tickMs.p90, w.tickMs.max, w.broadcastsPerTick, w.committedPushesPerTick,
+            w.committedGrabReleasePerS, w.packetsFrom.join())'; }
+          [ "$(work | tail -n 1)" = "8 100 300 300 1 2.75 2 A,N2" ]
       - name: Measure what a page drew of an island through a fault
         run: |
           # Page A draws cube 1 of island 7777 at 10 fps. The cube rests for 3 frames (300 ms), then jumps 1.9 m
