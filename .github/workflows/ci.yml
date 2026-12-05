@@ -55,12 +55,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Keep Windows account names out of the lab
+      - name: Keep Windows account names out of the repository
         run: |
-          # The repository is public and a Windows profile path names an account, so the lab finds such
-          # paths at run time. Only file:line is printed, so the log does not repeat the name.
-          if git grep -n -I -i -E '([a-z]:|/mnt/[a-z])[\\/]+users[\\/]+[a-z0-9_]' -- lab | cut -d: -f1,2 | grep .; then
-            echo "::error::a Windows profile path is in lab/ (see the lines above)"
+          # The repository is public and a Windows profile path names an account, so scripts find such
+          # paths at run time and docs write a placeholder. Only file:line is printed, so the log does not
+          # repeat the name.
+          if git grep -n -I -i -E '([a-z]:|/mnt/[a-z])[\\/]+users[\\/]+[a-z0-9_]' -- . | cut -d: -f1,2 | grep .; then
+            echo "::error::a Windows profile path is in the repository (see the lines above)"
             exit 1
           fi
       - name: Shellcheck the lab scripts

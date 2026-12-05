@@ -39,7 +39,7 @@ x86 `-fzero-call-used-regs` flag that riscv64 rejects):
 ## Resume notes
 - Long builds run as systemd user oneshots; this desk's shell kills foreground commands at 120 s.
 - **GitHub push:** via the OpenBao `github/` engine — cert login on `:8200` (client cert and key at
-  `/mnt/c/Users/ernest.lee/.bao-creds/windows-c793aa/`), then
+  `%USERPROFILE%\.bao-creds\<machine>\` on the Windows side), then
   `bao-fdb read github/token org_name=V-Sekai-fire`. Push via plain git, not the rfds `mix` tooling (it
   auto-stamps attribution). `main` is protected — land through a pull request.
 - The fork's CI runs `format.yml` (clang-format, `UseTab: ForIndentation`, 120 columns) and `tidy.yml`
