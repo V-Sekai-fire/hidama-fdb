@@ -112,9 +112,12 @@ handler.
 
 A node sends a heartbeat for each island it hosts every 125 ms: the zone, the node, the lease epoch
 and the tick. `net/authority-gaps.mjs` reads them. Trust is per island: the highest epoch wins, and a
-lower epoch comes from a fenced node, so it neither takes the island nor keeps it out of a gap. Lower
-epochs that keep coming through a whole gap mean that the epochs started again (a new cluster, or a
-restart without a lease), and they take the island. The timer is per node: an island is in an
+lower epoch from another node comes from a fenced node, so it neither takes the island nor keeps it out
+of a gap. A node never fences itself, so a lower epoch from the node the island trusts means that its
+epochs started again (a new cluster, or a restart without a lease), and the island takes it at once.
+Under a lease a fenced node stops beating, so another node's lower epochs that keep coming for 375 ms,
+with no heartbeat taken for the island between them, also mean the epochs started again, and they take
+the island, even while its old node beats for its other islands. The timer is per node: an island is in an
 authority gap once the node it trusts has sent no heartbeat for 375 ms, so a heartbeat for any of the
 node's islands keeps all of them out of a gap. One lost heartbeat is no gap, and an island that never
 sends one never shows a gap. A dropped session does not reset the timer, so a gap across a reconnect
