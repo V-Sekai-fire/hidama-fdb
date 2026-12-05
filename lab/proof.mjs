@@ -344,16 +344,16 @@ async function throwLoop(player, zones, state) { // grab, push, release through 
 	while (!state.stop) {
 		const started = Date.now();
 		const velocity = [Math.random() * 4 - 2, 6 + Math.random() * 2, Math.random() * 4 - 2].map((v) => +v.toFixed(2));
-		let outcome;
+		let outcome, cube;
 		try {
-			const free = (await getSpace(player)).cubes.filter((cube) => cube.heldBy === null && zones.includes(cube.zone));
-			const cube = free[Math.floor(Math.random() * free.length)];
+			const free = (await getSpace(player)).cubes.filter((candidate) => candidate.heldBy === null && zones.includes(candidate.zone));
+			cube = free[Math.floor(Math.random() * free.length)];
 			outcome = cube ? (await callTool(player.page, "throw_cube", { cube: cube.index, velocity })) : { isError: true, value: "no free cube" };
 		} catch (error) {
 			outcome = { isError: true, value: `exception: ${error.message}` };
 		}
-		state.throws.push({ at: started, player: player.label, ok: !outcome.isError, ms: Date.now() - started,
-			outcome: String(outcome.value).slice(0, 70) });
+		state.throws.push({ at: started, player: player.label, zone: cube?.zone ?? null, gid: cube?.gid ?? null, ok: !outcome.isError,
+			ms: Date.now() - started, outcome: String(outcome.value).slice(0, 70) });
 		await sleep(outcome.isError ? 400 : 600);
 	}
 }
