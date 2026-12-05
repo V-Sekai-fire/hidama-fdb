@@ -160,6 +160,7 @@ def traceLines (trace : Array TraceEvent) : Except String (List String) := do
     | .world node true epoch applied =>
       lines := lines.push s!"world\t{node}\ttake\tepoch={epoch}\tapplied={",".intercalate (applied.map payloadText)}"
     | .world node false _ _ => lines := lines.push s!"world\t{node}\tdrop"
+    | .stage .. => pure ()
   return lines.toList
 
 /-! ## Blocks and the file -/

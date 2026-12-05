@@ -135,6 +135,9 @@ structure SimConfig where
   /-- Ghosts: a node without a world reads the island on each of its ticks and takes a live lease
       over after this many misses. 0 is no ghost: a standby waits for the TTL. -/
   missThreshold   : Nat := 0
+  /-- The speculative chain: how many staged ticks an owner may hold that the store has not
+      resolved. 1 is no speculation: the world waits for each commit. -/
+  chainDepth      : Nat := 1
   /-- Whether a run records its trace (`SimState.trace`), for the schedules file. Searches never do. -/
   record          : Bool := false
 
@@ -196,6 +199,7 @@ inductive TraceEvent where
   | timeout (node sequence : Nat)
   | verdict (node : Nat) (fenced leaseHeld : Bool)
   | world (node : Nat) (up : Bool) (epoch : Nat) (applied : List Payload)
+  | stage (node tick : Nat) (payload : Payload) (unresolved : Nat)
 
 structure SimState where
   store    : Store
@@ -375,6 +379,7 @@ def ownerTurn (cfg : SimConfig) (s : SimState) (index : Nat) (node : NodeState) 
         let attempt : Attempt := { epoch, prevTick, payload }
         let s := s.setNode index { node with turns := payload.turn, applied := node.applied ++ [payload],
                                              attempt := some attempt }
+        let s := s.note cfg fun _ => .stage node.id (prevTick + 1) payload 0
         sendAttempt cfg s index attempt
       | _, _ => s.addError "send_commit decode"
     | some _ => s.addError "a world whose view does not hold the lease"
@@ -621,6 +626,16 @@ def appliedMatchesLog (s : SimState) : Bool :=
       let owner := node.worldUp && stored.any fun r => r.lease.owner == node.id && r.lease.epoch == node.epoch
       !owner || node.applied == logged || node.attempt.any fun a => node.applied == logged ++ [a.payload]
 
+/-- The k-th committed tick is the k-th tick the owner's world staged: each logged payload is the
+    payload the owner's world stepped at that position. `appliedMatchesLog` implies it; it is the
+    narrower property a speculative owner that re-stages a tick breaks. -/
+def committedMatchesStaged (s : SimState) : Bool :=
+  let logged := s.log.map (·.payload)
+  let stored := recordOfStore s.store s.island
+  s.nodes.all fun node =>
+    let owner := node.worldUp && stored.any fun r => r.lease.owner == node.id && r.lease.epoch == node.epoch
+    !owner || (logged.zip node.applied).all fun (committed, staged) => committed == staged
+
 def SimState.safe (s : SimState) : Bool :=
   s.errors.isEmpty && atMostOneWriter s.log && noUnknownCountedAsSuccess s && noFalseFence s &&
     appliedMatchesLog s
@@ -636,6 +651,10 @@ def SimState.falseFence (s : SimState) : Bool := s.errors.isEmpty && !noFalseFen
 
 /-- The owner's world runs ahead of the durable log, with no evaluation error. -/
 def SimState.aheadOfLog (s : SimState) : Bool := s.errors.isEmpty && !appliedMatchesLog s
+
+/-- A committed tick differs from the tick the owner staged at its position, with no evaluation
+    error. -/
+def SimState.restaged (s : SimState) : Bool := s.errors.isEmpty && !committedMatchesStaged s
 
 /-- Some property breaks, with no evaluation error. -/
 def SimState.broken (s : SimState) : Bool := s.errors.isEmpty && !s.safe
