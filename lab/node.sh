@@ -17,7 +17,7 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=lab.env
+# shellcheck source-path=SCRIPTDIR source=lab.env
 source "$here/lab.env"
 
 usage="usage: node.sh <role> <node> [args...]"
