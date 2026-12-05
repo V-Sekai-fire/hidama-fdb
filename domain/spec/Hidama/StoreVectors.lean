@@ -4,15 +4,16 @@ import Hidama.RelationalStore
 # hidama — known vectors of the relational store v1 format (`lake exe store-vectors`)
 
 The gate every codec of the store meets, over the cases of `Hidama/StoreCases.lean`. The known bytes
-are `design/tuple.md`'s test cases and encodings that FDB's Python binding gave locally, except at
-±(2^64 − 1): there they are the bytes Java, Go and Ruby write, and Python's spellings are rejected.
-CI runs no Python yet, so the corpus carries the spec's own bytes, not these.
+are `design/tuple.md`'s test cases and encodings that follow its rules; at ±(2^64 − 1) they are the
+eight-byte forms that Java, Go and Ruby write. The corpus carries the spec's own bytes, not these.
 
 * **Encodings** pack to their known bytes and unpack back; integers at every width boundary
   round-trip.
-* **Order**: `fdbOrder` lists tuples in `fdb.tuple.compare` order, so their bytes must ascend.
+* **Order**: `fdbOrder` lists tuples in the order `design/tuple.md` defines, so their bytes must
+  ascend.
 * **Rejected**: bytes no key or value may hold. Raw bytes typed `0x02` are the planted control.
-  The integer decoder, not only `unpack`, must reject Python's spellings of ±(2^64 − 1).
+  The integer decoder, not only `unpack`, must reject the arbitrary-precision spellings of
+  ±(2^64 − 1).
 * **Refused**: tuples outside the store's domain, ±2^64.
 * **Rows**: catalog and row bytes, decoded through the catalog. A string in a bytes column is the
   planted control.
@@ -145,7 +146,7 @@ def run : IO UInt32 := do
       IO.println s!"store-vectors FAIL reject {vector.name}: {hexOf vector.bytes} unpacks to {repr tuple}"
       failures := failures + 1
   -- A codec that routes 0x0B/0x1D to its integer decoder must still get no value from them.
-  for vector in pythonEdgeSpellings do
+  for vector in arbitraryPrecisionEdgeSpellings do
     match vector.bytes with
     | code :: payload =>
         if let some (value, _) := parseInteger code.toNat payload then
@@ -167,7 +168,7 @@ def run : IO UInt32 := do
   if failures > 0 then
     IO.println s!"store-vectors: {failures} failures"
     return 1
-  IO.println s!"store-vectors PASS: {encodings.length} encodings pack and unpack, {fdbOrder.length} tuples ascend in FDB order, {integerWidthCases.length} width boundaries round-trip, {rejected.length} non-store encodings rejected (planted raw bytes typed 0x02 caught), {pythonEdgeSpellings.length} Python edge spellings rejected by the integer decoder, {refused.length} tuples outside the domain refused, {rowChecks.length} row and catalog checks hold (planted string in a bytes column caught)"
+  IO.println s!"store-vectors PASS: {encodings.length} encodings pack and unpack, {fdbOrder.length} tuples ascend in FDB order, {integerWidthCases.length} width boundaries round-trip, {rejected.length} non-store encodings rejected (planted raw bytes typed 0x02 caught), {arbitraryPrecisionEdgeSpellings.length} arbitrary-precision edge spellings rejected by the integer decoder, {refused.length} tuples outside the domain refused, {rowChecks.length} row and catalog checks hold (planted string in a bytes column caught)"
   return 0
 
 end Hidama.StoreVectors

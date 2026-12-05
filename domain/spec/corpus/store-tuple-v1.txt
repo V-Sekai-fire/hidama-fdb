@@ -6,8 +6,9 @@
 # A tuple is (element ...), elements separated by one space. An element is b:<hex> bytes,
 # s:<hex> UTF-8 string, i:<decimal> integer, d:<hex> binary64 bit pattern, false, true, or a tuple.
 # Fields are separated by tabs.
-# Integers span -(2^64 - 1) to 2^64 - 1 in codes 0C-1C, as Java, Go and Ruby write them. Python's
-# spellings of the two ends, 1D 08 FF.. and 0B F7 00.., are reject lines.
+# Integers span -(2^64 - 1) to 2^64 - 1 in codes 0c-1c, as design/tuple.md assigns magnitudes of up
+# to eight bytes. The arbitrary-precision spellings of the two ends, 1d 08 ff.. and 0b f7 00.., are
+# reject lines.
 pack	(b:666f6f00626172)	01666f6f00ff62617200
 pack	(s:46c3944f00626172)	0246c3944f00ff62617200
 pack	((b:666f6f00626172 ()))	0501666f6f00ff62617200050000
@@ -1146,12 +1147,12 @@ reject	028000	string with a lone continuation byte
 reject	00	null (no NULLs in the store)
 reject	0500ff00	null inside a nested tuple
 reject	0501666f6f00ff6261720000ff050000	tuple.md nested test case, with its null
-reject	1d08ffffffffffffffff	u64 max as Python writes it: arbitrary-precision 0x1D
-reject	0bf70000000000000000	minus u64 max as Python writes it: arbitrary-precision 0x0B
-reject	051d08ffffffffffffffff00	u64 max as Python writes it: arbitrary-precision 0x1D, inside a nested tuple
-reject	1415071d08ffffffffffffffff	u64 max as Python writes it: arbitrary-precision 0x1D, as a key column
-reject	050bf7000000000000000000	minus u64 max as Python writes it: arbitrary-precision 0x0B, inside a nested tuple
-reject	1415070bf70000000000000000	minus u64 max as Python writes it: arbitrary-precision 0x0B, as a key column
+reject	1d08ffffffffffffffff	u64 max in the arbitrary-precision code 0x1D
+reject	0bf70000000000000000	minus u64 max in the arbitrary-precision code 0x0B
+reject	051d08ffffffffffffffff00	u64 max in the arbitrary-precision code 0x1D, inside a nested tuple
+reject	1415071d08ffffffffffffffff	u64 max in the arbitrary-precision code 0x1D, as a key column
+reject	050bf7000000000000000000	minus u64 max in the arbitrary-precision code 0x0B, inside a nested tuple
+reject	1415070bf70000000000000000	minus u64 max in the arbitrary-precision code 0x0B, as a key column
 reject	1500	zero in one byte (not minimal)
 reject	160001	one in two bytes (not minimal)
 reject	13ff	negative zero in one byte (not minimal)

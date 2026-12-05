@@ -7,7 +7,7 @@ Writes `corpus/store-tuple-v1.txt`: the spec's answers on the cases of `Hidama/S
 the C++ codec and any other codec read instead of copying bytes by hand. Each case lands where the
 spec puts it, so CI regenerates the file and fails on any difference: the file cannot drift from the
 spec. Every byte comes from the spec's `pack` and `unpack`, never from a binding, so ±(2^64 − 1) come
-out as Java, Go and Ruby write them and Python's spellings as `reject` lines.
+out in their eight-byte forms and their arbitrary-precision spellings as `reject` lines.
 -/
 namespace Hidama.StoreCorpus
 
@@ -60,8 +60,9 @@ def header : List String := [
   "# A tuple is (element ...), elements separated by one space. An element is b:<hex> bytes,",
   "# s:<hex> UTF-8 string, i:<decimal> integer, d:<hex> binary64 bit pattern, false, true, or a tuple.",
   "# Fields are separated by tabs.",
-  "# Integers span -(2^64 - 1) to 2^64 - 1 in codes 0C-1C, as Java, Go and Ruby write them. Python's",
-  "# spellings of the two ends, 1D 08 FF.. and 0B F7 00.., are reject lines."
+  "# Integers span -(2^64 - 1) to 2^64 - 1 in codes 0c-1c, as design/tuple.md assigns magnitudes of up",
+  "# to eight bytes. The arbitrary-precision spellings of the two ends, 1d 08 ff.. and 0b f7 00.., are",
+  "# reject lines."
 ]
 
 def lines : List String :=

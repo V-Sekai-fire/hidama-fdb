@@ -4,8 +4,7 @@ import Hidama.Storage
 # hidama — FDB's standard tuple layer, the store's key and value codec (spec)
 
 Every key and value of the relational store is a tuple in FDB's tuple layer (`design/tuple.md` in
-apple/foundationdb), the encoding the Python, Java, Go and Ruby bindings and fdbclient's C++ `Tuple`
-share. Any FDB client unpacks the store with its own tuple layer. The store uses six type families,
+apple/foundationdb), the encoding the Java, Go and Ruby bindings and fdbclient's C++ `Tuple` share. Any FDB client unpacks the store with its own tuple layer. The store uses six type families,
 each named by the type code FDB's Java binding (`TupleUtil.getCodeFor`) gives it:
 
 | family  | codes         | why the store needs it                                                 |
@@ -26,15 +25,13 @@ Byte strings and strings are not byte-prefix-free (`01 61 00` begins `01 61 00 F
 four families are. Decoding stays unambiguous, and a subspace `[pack p, pack p ++ [0xFF])` holds
 exactly the tuples that extend `p`, because no type code is `0xFF`.
 
-At ±(2^64 − 1) the bindings disagree, and the store takes the eight-byte form. `design/tuple.md` gives
-`0x0C`–`0x1C` to every magnitude of up to eight bytes and keeps `0x0B`/`0x1D` for 9 to 255 bytes. Java
-(`TupleUtil.java:330,343`), Go (`tuple.go:261,291,306`) and Ruby (`fdbtuple.rb:205,217`) follow it:
-2^64 − 1 is `1C FF…` and −(2^64 − 1) is `0C 00…`. Python tests `>=` where Ruby tests `>`
-(`tuple.py:392,402`), so it writes `1D 08 FF…` and `0B F7 00…`. A decoder that took both forms would
-give one tuple two keys, so the store rejects Python's (`integer_edge`). Python reads the eight-byte
-form (`tuple.py:275-286`), so only a Python writer of exactly ±(2^64 − 1) makes a key the store
-rejects. The paths are under `bindings/` in the fork, `V-Sekai-fire/datasource-foundationdb` at
-`594c0e7392`.
+At ±(2^64 − 1) the store takes the eight-byte form. `design/tuple.md` gives `0x0C`–`0x1C` to every
+magnitude of up to eight bytes and reserves `0x0B`/`0x1D` for 9 to 255 bytes, so 2^64 − 1 is `1C FF…`
+and −(2^64 − 1) is `0C 00…`, as Java (`TupleUtil.java:330,343`), Go (`tuple.go:261,291,306`) and Ruby
+(`fdbtuple.rb:205,217`) write them; the paths are under `bindings/` in the fork,
+`V-Sekai-fire/datasource-foundationdb` at `594c0e7392`. A decoder that also took the
+arbitrary-precision spellings `1D 08 FF…` and `0B F7 00…` would give one tuple two keys, so the store
+rejects them (`integer_edge`).
 -/
 namespace Hidama.TupleCodec
 
@@ -148,9 +145,9 @@ def integerPayload (value : Int) : Nat :=
 def encodeInteger (value : Int) : List UInt8 :=
   UInt8.ofNat (integerCode value) :: bigEndian (integerWidth value) (integerPayload value)
 
-/-- Outside `0x0C`–`0x1C` the code would name a magnitude of nine or more bytes, as Python's `0x1D` and
-    `0x0B` spellings of ±(2^64 − 1) do, so it is rejected here and not only by `familyOfCode`. A
-    magnitude with a spare leading byte is not canonical, so it is rejected too. -/
+/-- Outside `0x0C`–`0x1C` the code would name a magnitude of nine or more bytes, as the
+    arbitrary-precision spellings `0x1D`/`0x0B` of ±(2^64 − 1) do, so it is rejected here and not only
+    by `familyOfCode`. A magnitude with a spare leading byte is not canonical, so it is rejected too. -/
 def parseInteger (code : Nat) (input : List UInt8) : Option (Int × List UInt8) :=
   if code < TypeFamily.integer.codeRange.1 ∨ TypeFamily.integer.codeRange.2 < code then none
   else
@@ -1152,7 +1149,8 @@ theorem pack_injective {left right : List Element} (hleft : validElements left)
   exact (Option.some.inj this).symm
 
 /-- The edge has one spelling: ±(2^64 − 1) are in the store and pack to the eight-byte forms Java, Go
-    and Ruby write; Python's forms decode neither as a tuple nor as an integer; ±2^64 are outside. -/
+    and Ruby write; the arbitrary-precision forms decode neither as a tuple nor as an integer; ±2^64
+    are outside. -/
 theorem integer_edge :
     (Element.integer 18446744073709551615).valid ∧ (Element.integer (-18446744073709551615)).valid ∧
       pack [.integer 18446744073709551615] = 0x1C :: List.replicate 8 0xFF ∧

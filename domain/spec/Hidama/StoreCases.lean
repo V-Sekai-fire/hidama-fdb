@@ -104,18 +104,18 @@ structure Rejected where
   name : String
   bytes : List UInt8
 
-/-- ±(2^64 − 1) as Python's `fdb.tuple` writes them, in the codes `design/tuple.md` keeps for 9 to 255
-    bytes. Neither the tuple decoder nor the integer decoder may take them. -/
-def pythonEdgeSpellings : List Rejected := [
-  ⟨"u64 max as Python writes it: arbitrary-precision 0x1D",
+/-- ±(2^64 − 1) in the arbitrary-precision codes, which `design/tuple.md` reserves for magnitudes of 9
+    to 255 bytes. Neither the tuple decoder nor the integer decoder may take them. -/
+def arbitraryPrecisionEdgeSpellings : List Rejected := [
+  ⟨"u64 max in the arbitrary-precision code 0x1D",
     [0x1D, 0x08, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]⟩,
-  ⟨"minus u64 max as Python writes it: arbitrary-precision 0x0B",
+  ⟨"minus u64 max in the arbitrary-precision code 0x0B",
     [0x0B, 0xF7, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]⟩
 ]
 
-/-- Where a Python client's key would carry them: in a nested tuple, and after space 0 and relation 7. -/
-def pythonEdgeInContext : List Rejected :=
-  pythonEdgeSpellings.flatMap fun case => [
+/-- Where a key would carry them: in a nested tuple, and after space 0 and relation 7. -/
+def arbitraryPrecisionEdgeInContext : List Rejected :=
+  arbitraryPrecisionEdgeSpellings.flatMap fun case => [
     ⟨case.name ++ ", inside a nested tuple", 0x05 :: case.bytes ++ [0x00]⟩,
     ⟨case.name ++ ", as a key column", [0x14, 0x15, 0x07] ++ case.bytes⟩ ]
 
@@ -132,7 +132,7 @@ def rejected : List Rejected := [
   ⟨"null inside a nested tuple", [0x05, 0x00, 0xFF, 0x00]⟩,
   ⟨"tuple.md nested test case, with its null",
     [0x05, 0x01, 0x66, 0x6F, 0x6F, 0x00, 0xFF, 0x62, 0x61, 0x72, 0x00, 0x00, 0xFF, 0x05, 0x00, 0x00]⟩
-] ++ pythonEdgeSpellings ++ pythonEdgeInContext ++ [
+] ++ arbitraryPrecisionEdgeSpellings ++ arbitraryPrecisionEdgeInContext ++ [
   ⟨"zero in one byte (not minimal)", [0x15, 0x00]⟩,
   ⟨"one in two bytes (not minimal)", [0x16, 0x00, 0x01]⟩,
   ⟨"negative zero in one byte (not minimal)", [0x13, 0xFF]⟩,
