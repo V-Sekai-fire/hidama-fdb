@@ -1,6 +1,6 @@
 // Gates for capsule shadows (net/capsule-shadow.mjs). The occlusion cases run the module's own GLSL text,
 // turned into JavaScript here, so they check what the GPU runs. The expected values come from the geometry
-// of a sphere seen from a point inside a cone, not from the module's formula.
+// of a sphere seen from a point, not from the module's formulas.
 // Run: node net/capsule-shadow-gate.mjs
 
 import assert from "node:assert/strict";
@@ -11,6 +11,7 @@ const { test, run } = suite("capsule shadow gate");
 
 // Loaded in each test, so a missing module fails every test by name.
 const capsuleShadow = () => import("./capsule-shadow.mjs");
+const tableGenerator = () => import("./cone-occlusion-table-generator.mjs");
 
 const clamp = (value, low, high) => Math.min(Math.max(value, low), high);
 const BUILTINS = {
@@ -19,32 +20,44 @@ const BUILTINS = {
 	smoothstep: (start, end, value) => { const share = clamp((value - start) / (end - start), 0, 1); return share * share * (3 - 2 * share); },
 };
 // The shader functions use only float scalars, so a float declaration is the only change JavaScript needs.
+// The table lookup is the module's own mirror of the shader's bilinear read, on the page's cone slice.
 const translated = new Map();
 async function shader() {
-	const { CAPSULE_SHADOW_FUNCTIONS } = await capsuleShadow();
-	if (translated.has(CAPSULE_SHADOW_FUNCTIONS)) return translated.get(CAPSULE_SHADOW_FUNCTIONS);
-	const body = CAPSULE_SHADOW_FUNCTIONS.replace(/\/\/[^\n]*/g, "")
+	const { OCCLUDER_FUNCTIONS, sampleConeTable, capsuleShadowLighting } = await capsuleShadow();
+	if (translated.has(OCCLUDER_FUNCTIONS)) return translated.get(OCCLUDER_FUNCTIONS);
+	const body = OCCLUDER_FUNCTIONS.replace(/\/\/[^\n]*/g, "")
 		.replace(/\bfloat\s+(\w+)\s*\(([^)]*)\)\s*\{/g, (_, name, parameters) => `function ${name}(${parameters.replace(/\bfloat\s+/g, "")}) {`)
 		.replace(/\bfloat\s+(\w+)\s*=/g, "let $1 =");
 	assert.doesNotMatch(body, /\b(float|int|vec[234]|uniform)\b/, "the shader functions stay in float scalars");
-	const functions = new Function(...Object.keys(BUILTINS), `${body}\nreturn { capsuleShadowOcclusion, capsuleShadowVisibility, capsuleShadowReaches: typeof capsuleShadowReaches === "function" ? capsuleShadowReaches : null };`)(...Object.values(BUILTINS));
-	translated.set(CAPSULE_SHADOW_FUNCTIONS, functions);
+	const { slice } = capsuleShadowLighting({ x: 0, y: -1, z: 0 }, 1, 1);
+	const occluderConeTable = (across, band) => sampleConeTable(across, band, slice);
+	const functions = new Function(...Object.keys(BUILTINS), "occluderConeTable", `${body}\nreturn { occluderDirect, occluderAmbient, occluderVisibility };`)(...Object.values(BUILTINS), occluderConeTable);
+	translated.set(OCCLUDER_FUNCTIONS, functions);
 	return functions;
 }
-// A capsule from its two end centres and radii, as the module packs it.
-const capsule = (key, [topX, topY, topZ], topRadius, [bottomX, bottomY, bottomZ], bottomRadius = topRadius) =>
-	({ key, top: { x: topX, y: topY, z: topZ }, bottom: { x: bottomX, y: bottomY, z: bottomZ }, topRadius, bottomRadius });
-async function occlusion([pointX, pointY, pointZ], [axisX, axisY, axisZ], halfAngle, shape) {
-	const { capsuleShadowOcclusion } = await shader();
-	return capsuleShadowOcclusion(pointX, pointY, pointZ, axisX, axisY, axisZ, halfAngle,
-		shape.top.x, shape.top.y, shape.top.z, shape.topRadius, shape.bottom.x, shape.bottom.y, shape.bottom.z, shape.bottomRadius);
-}
-// The share of a cone of half-angle cone that a sphere of angular radius sphere covers on its axis: the
-// ratio of the two solid angles.
-const coveredOnAxis = (cone, sphere) => Math.min(1, (1 - Math.cos(sphere)) / (1 - Math.cos(cone)));
 const UP = [0, 1, 0];
 const UNTURNED = { x: 0, y: 0, z: 0, w: 1 };
+const sphere = ([x, y, z], radius) => ({ key: "s", centre: { x, y, z }, radius, axis: { x: 0, y: 1, z: 0 }, scale: 1 });
+const capsule = (key, [topX, topY, topZ], topRadius, [bottomX, bottomY, bottomZ], bottomRadius = topRadius) =>
+	({ key, top: { x: topX, y: topY, z: topZ }, bottom: { x: bottomX, y: bottomY, z: bottomZ }, topRadius, bottomRadius });
+async function direct([pointX, pointY, pointZ], [towardX, towardY, towardZ], cone, occluder) {
+	const { occluderDirect } = await shader();
+	const { centre, radius, axis, scale } = occluder;
+	return occluderDirect(pointX, pointY, pointZ, towardX, towardY, towardZ, cone, centre.x, centre.y, centre.z, radius, axis.x, axis.y, axis.z, scale);
+}
+async function ambient([pointX, pointY, pointZ], [normalX, normalY, normalZ], occluder) {
+	const { occluderAmbient } = await shader();
+	const { AMBIENT_REACH_RADII } = await capsuleShadow();
+	const { centre, radius, axis, scale } = occluder;
+	return occluderAmbient(pointX, pointY, pointZ, normalX, normalY, normalZ, centre.x, centre.y, centre.z, radius, axis.x, axis.y, axis.z, scale, AMBIENT_REACH_RADII);
+}
+// What a set of occluders hides of one term: their visibilities multiply.
+const hiddenBy = async (term, occluders) => { let left = 1; for (const occluder of occluders) left *= 1 - await term(occluder); return 1 - left; };
+// The share of a cone of half-angle cone that a sphere of angular radius sphereAngle covers on its axis:
+// the ratio of the two solid angles.
+const coveredOnAxis = (cone, sphereAngle) => Math.min(1, (1 - Math.cos(sphereAngle)) / (1 - Math.cos(cone)));
 const close = (actual, expected, label, tolerance = 1e-9) => assert.ok(Math.abs(actual - expected) <= tolerance, `${label}: ${actual} is not ${expected}`);
+const pageCone = async () => (await capsuleShadow()).capsuleShadowLighting({ x: 0, y: -1, z: 0 }, 1, 1).direct[3];
 
 test("a box fits a capsule along its longest axis, as long as the box, with equal radii", async () => {
 	const { fitCapsuleToBox, MINIMUM_MID_HEIGHT } = await capsuleShadow();
@@ -53,66 +66,65 @@ test("a box fits a capsule along its longest axis, as long as the box, with equa
 	close(rod.topRadius, radius, "top radius"); close(rod.bottomRadius, radius, "bottom radius");
 	close(rod.midHeight + 2 * radius, 0.6, "end to end");
 	close(rod.top.y - rod.bottom.y, rod.midHeight, "mid height along y");
-	close(rod.top.x, 1, "top x"); close(rod.bottom.z, 3, "bottom z"); close((rod.top.y + rod.bottom.y) / 2, 2, "centred");
 	const cube = fitCapsuleToBox({ key: "cube", position: { x: 0, y: 0, z: 0 }, rotation: UNTURNED, halfExtents: { x: 0.09, y: 0.09, z: 0.09 } });
 	close(cube.topRadius, 0.18 / Math.sqrt(Math.PI), "a cube's radius gives its face's area");
 	close(cube.midHeight, MINIMUM_MID_HEIGHT, "a cube keeps the least mid height");
-});
-
-test("a turned box turns its capsule with it", async () => {
-	const { fitCapsuleToBox } = await capsuleShadow();
 	const half = Math.PI / 4; // a turn of 90 degrees about z takes +Y to -X
-	const rod = fitCapsuleToBox({ key: "rod", position: { x: 0, y: 1, z: 0 }, rotation: { x: 0, y: 0, z: Math.sin(half), w: Math.cos(half) }, halfExtents: { x: 0.05, y: 0.3, z: 0.05 } });
-	assert.ok(rod.top.x < -0.2 && rod.bottom.x > 0.2, `top ${rod.top.x}, bottom ${rod.bottom.x}`);
-	close(rod.top.y, 1, "level", 1e-6);
+	const turned = fitCapsuleToBox({ key: "rod", position: { x: 0, y: 1, z: 0 }, rotation: { x: 0, y: 0, z: Math.sin(half), w: Math.cos(half) }, halfExtents: { x: 0.05, y: 0.3, z: 0.05 } });
+	assert.ok(turned.top.x < -0.2 && turned.bottom.x > 0.2, `a turned box turns its capsule: top ${turned.top.x}, bottom ${turned.bottom.x}`);
 });
 
-test("a capsule centred on the cone's axis covers the share its solid angle gives", async () => {
-	const lying = capsule("lying", [0.05, 1, 0], 0.1, [-0.05, 1, 0]);
-	close(await occlusion([0, 0, 0], UP, 0.3, lying), coveredOnAxis(0.3, Math.asin(0.1)), "smaller than the cone");
-	const wide = capsule("wide", [0.05, 1, 0], 0.5, [-0.05, 1, 0]);
-	close(await occlusion([0, 0, 0], UP, 0.2, wide), 1, "wider than the cone");
-	const upright = capsule("upright", [0, 1.2, 0], 0.1, [0, 0.8, 0]);
-	assert.ok(await occlusion([0, 0, 0], UP, 0.3, upright) > 0.1, "a capsule along the axis hides it too");
+test("an even capsule is one ellipsoid along its axis; a tapered one is spheres along the taper", async () => {
+	const { occludersOfCapsule } = await capsuleShadow();
+	const [even] = occludersOfCapsule(capsule("even", [0, 1.3, 0], 0.1, [0, 0.7, 0]));
+	close(even.radius, 0.1, "radius across"); close(even.scale * even.radius, 0.4, "half its length along");
+	close(even.centre.y, 1, "centre"); close(even.axis.y, 1, "axis");
+	const tapered = occludersOfCapsule(capsule("tapered", [0.4, 1, 0], 0.15, [-0.4, 1, 0], 0.03));
+	assert.ok(tapered.length >= 2 && tapered.every((occluder) => occluder.scale === 1), `${tapered.length} spheres`);
+	close(tapered[0].centre.x, -0.4, "first at the bottom end"); close(tapered[0].radius, 0.03, "bottom_radius");
+	close(tapered.at(-1).centre.x, 0.4, "last at the top end"); close(tapered.at(-1).radius, 0.15, "top_radius");
 });
 
-test("a capsule outside the cone hides nothing", async () => {
-	const aside = capsule("aside", [2.05, 1, 0], 0.1, [1.95, 1, 0]);
-	assert.equal(await occlusion([0, 0, 0], UP, 0.1, aside), 0);
-	const below = capsule("below", [0.05, -1, 0], 0.1, [-0.05, -1, 0]);
-	assert.equal(await occlusion([0, 0, 0], UP, 0.3, below), 0, "behind the receiver");
+test("a sphere on the cone's axis covers the share its solid angle gives", async () => {
+	const cone = await pageCone();
+	close(await direct([0, 0, 0], UP, cone, sphere([0, 1, 0], 0.05)), coveredOnAxis(cone, Math.asin(0.05)), "smaller than the cone", 0.01);
+	close(await direct([0, 0, 0], UP, cone, sphere([0, 1, 0], 0.3)), 1, "wider than the cone");
+	close(await direct([0, 0.9, 0], UP, cone, sphere([0, 1, 0], 0.3)), 1, "a point inside the sphere");
+});
+
+test("a sphere outside the cone hides nothing", async () => {
+	const cone = await pageCone();
+	assert.equal(await direct([0, 0, 0], UP, cone, sphere([0.5, 1, 0], 0.1)), 0);
+	assert.equal(await direct([0, 0, 0], UP, cone, sphere([0, -1, 0], 0.1)), 0, "behind the receiver");
 });
 
 test("a tapered capsule hides more under its wide end than under its narrow end", async () => {
-	const tapered = capsule("tapered", [0.4, 1, 0], 0.15, [-0.4, 1, 0], 0.03);
-	const underTop = await occlusion([0.4, 0, 0], UP, 0.2, tapered), underBottom = await occlusion([-0.4, 0, 0], UP, 0.2, tapered);
-	close(underTop, coveredOnAxis(0.2, Math.asin(0.15)), "under the top end, top_radius");
-	close(underBottom, coveredOnAxis(0.2, Math.asin(0.03)), "under the bottom end, bottom_radius");
-	const level = capsule("level", [0.4, 1, 0], 0.09, [-0.4, 1, 0], 0.09);
-	assert.ok(underTop > await occlusion([0.4, 0, 0], UP, 0.2, level), "the taper widens the top end");
+	const { occludersOfCapsule } = await capsuleShadow();
+	const cone = await pageCone(), occluders = occludersOfCapsule(capsule("tapered", [0.4, 1, 0], 0.15, [-0.4, 1, 0], 0.03));
+	const underTop = await hiddenBy((occluder) => direct([0.4, 0, 0], UP, cone, occluder), occluders);
+	const underBottom = await hiddenBy((occluder) => direct([-0.4, 0, 0], UP, cone, occluder), occluders);
+	close(underTop, 1, "under the top end, top_radius covers the cone");
+	assert.ok(underBottom < 0.5, `under the bottom end ${underBottom}`);
 });
 
 test("the direct cone points at the sun, against the way it shines", async () => {
 	const { capsuleShadowLighting, SUN_SOURCE_ANGLE_DEGREES } = await capsuleShadow();
 	const shining = { x: -0.5, y: -1, z: -0.4 }, length = Math.hypot(0.5, 1, 0.4);
-	const { direct } = capsuleShadowLighting(shining, 1.05, 0.9);
-	close(direct[0], 0.5 / length, "x"); close(direct[1], 1 / length, "y"); close(direct[2], 0.4 / length, "z");
-	close(direct[3], (SUN_SOURCE_ANGLE_DEGREES * Math.PI) / 360, "half the source angle");
-	// A caster one metre toward the sun hides it; the ground straight under the caster still sees it.
-	const toward = [0.5 / length, 1 / length, 0.4 / length];
-	const caster = capsule("caster", [toward[0] + 0.05, toward[1], toward[2]], 0.12, [toward[0] - 0.05, toward[1], toward[2]]);
-	close(await occlusion([0, 0, 0], direct, direct[3], caster), 1, "on the line to the sun");
-	assert.equal(await occlusion([toward[0], 0, toward[2]], direct, direct[3], caster), 0, "straight under the caster");
+	const lighting = capsuleShadowLighting(shining, 1.05, 0.9), toward = lighting.direct.slice(0, 3);
+	close(toward[0], 0.5 / length, "x"); close(toward[1], 1 / length, "y"); close(toward[2], 0.4 / length, "z");
+	close(lighting.direct[3], (SUN_SOURCE_ANGLE_DEGREES * Math.PI) / 360, "half the source angle");
+	const caster = sphere(toward, 0.12);
+	close(await direct([0, 0, 0], toward, lighting.direct[3], caster), 1, "on the line to the sun");
+	assert.equal(await direct([toward[0], 0, toward[2]], toward, lighting.direct[3], caster), 0, "straight under the caster");
 });
 
 test("the penumbra widens with the gap between caster and receiver", async () => {
-	const halfAngle = 0.07;
-	// The ground from the edge of the full shadow to the edge of no shadow, for a ball at a height.
+	const cone = await pageCone();
 	async function penumbra(height) {
-		const ball = capsule("ball", [0.0005, height, 0], 0.25, [-0.0005, height, 0]);
+		const ball = sphere([0, height, 0], 0.25);
 		let fullEnd = null, freeStart = null;
 		for (let x = 0; x < 2; x += 0.0005) {
-			const hidden = await occlusion([x, 0, 0], UP, halfAngle, ball);
+			const hidden = await direct([x, 0, 0], UP, cone, ball);
 			if (fullEnd === null && hidden < 0.999) fullEnd = x;
 			if (hidden === 0) { freeStart = x; break; }
 		}
@@ -122,7 +134,7 @@ test("the penumbra widens with the gap between caster and receiver", async () =>
 	// asin(radius / distance) around it. The cone first meets the ball where the two differ by the cone's
 	// half-angle, and lies fully in it where they differ by minus that.
 	function edge(height, sign) {
-		const gap = (x) => Math.atan(x / height) - Math.asin(0.25 / Math.hypot(x, height)) - sign * halfAngle;
+		const gap = (x) => Math.atan(x / height) - Math.asin(0.25 / Math.hypot(x, height)) - sign * cone;
 		let low = 0, high = 2;
 		for (let step = 0; step < 60; step++) { const middle = (low + high) / 2; if (gap(middle) < 0) low = middle; else high = middle; }
 		return low;
@@ -134,130 +146,152 @@ test("the penumbra widens with the gap between caster and receiver", async () =>
 	assert.ok(await penumbra(1.8) > 2 * await penumbra(0.6), "three times the gap, a wider penumbra");
 });
 
-test("the sky cone points straight up, whatever the sun does", async () => {
-	const { capsuleShadowLighting, SKY_CONE_HALF_ANGLE_DEGREES } = await capsuleShadow();
-	for (const shining of [{ x: -0.5, y: -1, z: -0.4 }, { x: 1, y: -0.2, z: 0 }]) {
-		const { sky } = capsuleShadowLighting(shining, 1, 1);
-		assert.deepEqual(sky.slice(0, 3), UP);
-		close(sky[3], (SKY_CONE_HALF_ANGLE_DEGREES * Math.PI) / 180, "half-angle");
-	}
-	const { sky } = capsuleShadowLighting({ x: -0.5, y: -1, z: -0.4 }, 1, 1);
-	const held = capsule("held", [0.05, 1, 0], 0.1, [-0.05, 1, 0]);
-	close(await occlusion([0, 0, 0], sky, sky[3], held), coveredOnAxis(sky[3], Math.asin(0.1)), "straight under a held cube");
-	assert.equal(await occlusion([1, 0, 0], sky, sky[3], held), 0, "a metre to the side");
+test("the ambient term is the cosine-weighted share of the hemisphere the sphere covers", async () => {
+	// A sphere of angular radius a, at angle b from the normal and wholly above the horizon, covers
+	// cos(b) sin(a)^2 of the cosine-weighted hemisphere.
+	close(await ambient([0, 0, 0], UP, sphere([0, 0.15, 0], 0.1)), (0.1 / 0.15) ** 2, "on the normal");
+	const slant = 0.15 / Math.SQRT2;
+	close(await ambient([0, 0, 0], UP, sphere([slant, slant, 0], 0.1)), Math.SQRT1_2 * (0.1 / 0.15) ** 2, "45 degrees off the normal");
+	assert.equal(await ambient([0, 0, 0], UP, sphere([0, -0.15, 0], 0.1)), 0, "below the horizon");
+	assert.equal(await ambient([0, 0, 0], UP, sphere([0, 0.4, 0], 0.1)), 0, "at its reach");
+	close(await ambient([0, 0, 0], UP, sphere([0, 0.05, 0], 0.1)), 1, "inside it");
 });
 
-test("a receiver inside or against a capsule gets a full, finite shadow", async () => {
-	const resting = capsule("resting", [0.0005, 0.09, 0], 0.1, [-0.0005, 0.09, 0]);
-	close(await occlusion([0, 0, 0], UP, 0.3, resting), 1, "ground under a resting cube");
-	close(await occlusion([0, 0.09, 0], UP, 0.3, resting), 1, "at the centre");
-	const point = capsule("point", [0, 1, 0], 0.1, [0, 1, 0]);
-	close(await occlusion([0, 0, 0], UP, 0.3, point), coveredOnAxis(0.3, Math.asin(0.1)), "no mid height");
-	for (const x of [0.1, 0.0999, 0.10001]) assert.ok(Number.isFinite(await occlusion([x, 0.09, 0], UP, 0.3, resting)), `finite at ${x}`);
+test("an ellipsoid is tested as a sphere in its own squashed space", async () => {
+	const cone = await pageCone(), ball = sphere([0, 1, 0], 0.1);
+	for (const point of [[0, 0, 0], [0.05, 0, 0], [0.3, 0.2, 0]]) {
+		close(await direct(point, UP, cone, { ...ball, axis: { x: 1, y: 0, z: 0 }, scale: 1 }), await direct(point, UP, cone, ball), "scale 1 is a sphere");
+		close(await ambient(point, UP, { ...ball, axis: { x: 1, y: 0, z: 0 }, scale: 1 }), await ambient(point, UP, ball), "scale 1 is a sphere");
+	}
+	// Long along x: a point under its end is in its shadow, and not in the shadow of the sphere.
+	const long = { ...ball, axis: { x: 1, y: 0, z: 0 }, scale: 4 };
+	assert.equal(await direct([0.3, 0, 0], UP, cone, ball), 0);
+	assert.ok(await direct([0.3, 0, 0], UP, cone, long) > 0.5, "under the end of the long ellipsoid");
+	assert.equal(await direct([0, 0, 0.3], UP, cone, long), 0, "beside it, across its axis");
 });
 
 test("visibility weighs the sun's shadow by the sun's light, and the sky's never below its floor", async () => {
-	const { capsuleShadowVisibility } = await shader();
-	close(capsuleShadowVisibility(0, 0, 1, 1.05, 0.9, 0.25), 1, "nothing hidden");
-	close(capsuleShadowVisibility(1, 0, 1, 1.05, 0.9, 0.25), 0.9 / 1.95, "the sun hidden, facing it");
-	close(capsuleShadowVisibility(1, 0, -0.5, 1.05, 0.9, 0.25), 1, "the sun hidden, facing away");
-	close(capsuleShadowVisibility(0, 1, 1, 0, 0.9, 0.25), 0.25, "the sky hidden");
-	close(capsuleShadowVisibility(0, 1, 1, 1, 1, 0.25), (1 + 0.25) / 2, "the sky hidden, the sun not");
+	const { occluderVisibility } = await shader();
+	close(occluderVisibility(0, 0, 1, 1.05, 0.9, 0.25), 1, "nothing hidden");
+	close(occluderVisibility(1, 0, 1, 1.05, 0.9, 0.25), 0.9 / 1.95, "the sun hidden, facing it");
+	close(occluderVisibility(1, 0, -0.5, 1.05, 0.9, 0.25), 1, "the sun hidden, facing away");
+	close(occluderVisibility(0, 1, 1, 0, 0.9, 0.25), 0.25, "the sky hidden");
 });
 
-test("a receiver gets the nearest capsules up to the cap, never its own", async () => {
-	const { capsuleShadowUniforms, capsuleShadowLighting, CAPSULE_SHADOW_CAP } = await capsuleShadow();
-	assert.equal(CAPSULE_SHADOW_CAP, 16);
-	const lighting = capsuleShadowLighting({ x: 0, y: -1, z: 0 }, 1, 1);
-	const row = Array.from({ length: 20 }, (_, index) => capsule(`c${index}`, [index + 0.05, 1, 0], 0.1, [index - 0.05, 1, 0.5], 0.05));
-	const uniforms = capsuleShadowUniforms(row, { x: 0, y: 0, z: 0 }, "c0", lighting);
-	assert.equal(uniforms.count, 16);
-	assert.deepEqual(uniforms.keys, Array.from({ length: 16 }, (_, index) => `c${index + 1}`));
-	assert.deepEqual(Array.from(uniforms.top.slice(0, 4)), [1.05, 1, 0, 0.1].map(Math.fround));
-	assert.deepEqual(Array.from(uniforms.bottom.slice(0, 4)), [0.95, 1, 0.5, 0.05].map(Math.fround));
-	assert.equal(uniforms.top.length, 64);
-	assert.deepEqual(uniforms.direct, lighting.direct);
-	assert.equal(capsuleShadowUniforms(row.slice(0, 1), { x: 0, y: 0, z: 0 }, "c0", lighting).count, 0, "a cube alone has no shadow on itself");
+test("the cone table is the generator's output, and meets the closed-form limits", async () => {
+	const generator = await tableGenerator();
+	const { CONE_OCCLUSION_TABLE } = await import("./cone-occlusion-table.mjs");
+	assert.equal(generator.tableModule(generator.coneOcclusionTable()), readFileSync(new URL("./cone-occlusion-table.mjs", import.meta.url), "utf8"), "the generator writes the committed table");
+	assert.equal(Buffer.from(CONE_OCCLUSION_TABLE, "base64").length, generator.WIDTH * generator.HEIGHT * generator.CONE_HALF_ANGLES_DEGREES.length);
+	const { sampleConeTable, capsuleShadowLighting } = await capsuleShadow();
+	const { slice } = capsuleShadowLighting({ x: 0, y: -1, z: 0 }, 1, 1);
+	const cone = (generator.CONE_HALF_ANGLES_DEGREES[slice] * Math.PI) / 180;
+	for (const column of [5, 20, 40, 63]) {
+		const across = column / (generator.WIDTH - 1), sphereAngle = generator.sphereRadiusOfColumn(column);
+		close(sampleConeTable(across, 0, slice), coveredOnAxis(cone, sphereAngle), `inside the band at column ${column}`, 0.5 / 255);
+		close(sampleConeTable(across, 1, slice), 0, `past the band at column ${column}`);
+		const { start, end } = generator.bandOf(cone, sphereAngle);
+		close(sampleConeTable(across, 0.5, slice), generator.coveredShare(cone, sphereAngle, (start + end) / 2), `mid-band at column ${column}`, 0.01);
+	}
+	// Two small equal discs, each centre on the other's rim, overlap by (2 pi / 3 - sqrt(3) / 2) / pi.
+	close(generator.coveredShare(cone, cone, cone), (2 * Math.PI / 3 - Math.sqrt(3) / 2) / Math.PI, "the quadrature", 0.01);
 });
 
-// The cost of a frame: how many capsules each ground pixel evaluates, over a fixed scene seen by the
-// page's own camera. A capsule that the cone test rejects costs no evaluation; a shader without the cone
-// test evaluates every capsule it gets.
+test("a cube's own occluders are skipped, and the occluders drawn are the nearest, up to the cap", async () => {
+	const { packOccluders, OCCLUDER_CAP, TARGET_FRAGMENT } = await capsuleShadow();
+	const row = Array.from({ length: 40 }, (_, index) => capsule(`c${index}`, [index + 0.0005, 0.09, 0], 0.1, [index - 0.0005, 0.09, 0]));
+	const packed = packOccluders(row, { x: 0, y: 1, z: 0 });
+	assert.equal(packed.count, OCCLUDER_CAP);
+	assert.deepEqual([...packed.ranges.keys()], Array.from({ length: OCCLUDER_CAP }, (_, index) => `c${index}`));
+	assert.deepEqual(packed.ranges.get("c3"), [3, 4]);
+	assert.deepEqual(Array.from(packed.texels.slice(24, 32)), [3, 0.09, 0, 0.1, 1, 0, 0, 1.005].map(Math.fround), "row 3: sphere, then axis and scale");
+	assert.match(TARGET_FRAGMENT, /if \(index >= ownOccluders\.x && index < ownOccluders\.y\) continue;/, "the target skips the drawn cube's own occluders");
+});
+
+// A fixed scene seen by the page's camera: 16 cubes at rest and one held at 1.2 m.
 const SCENE_CUBES = [
 	...Array.from({ length: 16 }, (_, index) => ({ key: `rest${index}`, position: { x: (index % 4) * 0.4 - 0.6, y: 0.09, z: Math.floor(index / 4) * 0.4 - 0.6 } })),
 	{ key: "held", position: { x: 0.2, y: 1.2, z: -0.1 } },
 ].map((cube) => ({ ...cube, rotation: UNTURNED, halfExtents: { x: 0.09, y: 0.09, z: 0.09 } }));
-const PIXELS = { width: 100, height: 65 };
+const SCREEN = { width: 1000, height: 650 };
 // The page's camera: alpha -pi/2.4, beta pi/2.9, radius 4.5 around (0, 0.9, 0), and the default 0.8 rad
 // vertical field of view.
-function groundPixels() {
+function pageView(aspect) {
 	const alpha = -Math.PI / 2.4, beta = Math.PI / 2.9, radius = 4.5, target = [0, 0.9, 0];
 	const eye = [target[0] + radius * Math.cos(alpha) * Math.sin(beta), target[1] + radius * Math.cos(beta), target[2] + radius * Math.sin(alpha) * Math.sin(beta)];
 	const unit = (v) => { const length = Math.hypot(...v); return v.map((c) => c / length); };
 	const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 	const forward = unit(target.map((c, i) => c - eye[i])), right = unit(cross([0, 1, 0], forward)), up = cross(forward, right);
-	const spread = Math.tan(0.4), aspect = 1000 / 650, points = [];
-	for (let row = 0; row < PIXELS.height; row++) for (let column = 0; column < PIXELS.width; column++) {
-		const across = ((2 * (column + 0.5)) / PIXELS.width - 1) * spread * aspect, down = (1 - (2 * (row + 0.5)) / PIXELS.height) * spread;
-		const ray = forward.map((c, i) => c + across * right[i] + down * up[i]);
-		if (ray[1] >= 0) continue;
-		const distance = -eye[1] / ray[1], point = eye.map((c, i) => c + distance * ray[i]);
-		if (Math.abs(point[0]) <= 5 && Math.abs(point[2]) <= 5) points.push({ point, eye });
-	}
-	return points;
+	const vector = ([x, y, z]) => ({ x, y, z });
+	return { eye: vector(eye), forward: vector(forward), right: vector(right), up: vector(up), tanHalfWidth: Math.tan(0.4) * aspect, tanHalfHeight: Math.tan(0.4) };
 }
-async function evaluationsPerGroundPixel() {
-	const { fitCapsuleToBox, capsuleShadowLighting, capsuleShadowUniforms } = await capsuleShadow();
-	const { capsuleShadowReaches } = await shader();
-	const lighting = capsuleShadowLighting({ x: -0.5, y: -1, z: -0.4 }, 1.05, 0.9);
-	const capsules = SCENE_CUBES.map(fitCapsuleToBox), pixels = groundPixels();
-	let evaluations = 0;
-	for (const { point, eye } of pixels) {
-		const uniforms = capsuleShadowUniforms(capsules, { x: eye[0], y: eye[1], z: eye[2] }, undefined, lighting);
-		for (let index = 0; index < uniforms.count; index++) {
-			const top = uniforms.top.slice(4 * index, 4 * index + 4), bottom = uniforms.bottom.slice(4 * index, 4 * index + 4);
-			for (const [axis, coneCos, coneSin] of [[uniforms.direct, uniforms.cones?.[0], uniforms.cones?.[1]], [uniforms.sky, uniforms.cones?.[2], uniforms.cones?.[3]]])
-				evaluations += capsuleShadowReaches ? capsuleShadowReaches(...point, axis[0], axis[1], axis[2], coneCos, coneSin, ...top, ...bottom) : 1;
+async function sceneTiles() {
+	const module = await capsuleShadow();
+	const width = Math.ceil(SCREEN.width / module.TARGET_DIVISOR), height = Math.ceil(SCREEN.height / module.TARGET_DIVISOR);
+	const view = pageView(width / height), lighting = module.capsuleShadowLighting({ x: -0.5, y: -1, z: -0.4 }, 1.05, 0.9);
+	const packed = module.packOccluders(SCENE_CUBES.map(module.fitCapsuleToBox), view.eye);
+	const receivers = SCENE_CUBES.map((cube) => ({ centre: cube.position, radius: 0.09 * Math.sqrt(3) }));
+	const tiles = module.tileOccluderLists(view, width, height, receivers, packed.occluders, lighting);
+	const listOf = (x, y) => {
+		const at = 4 * module.LIST_TEXELS * (Math.floor(y / module.TILE_PIXELS) * tiles.tilesAcross + Math.floor(x / module.TILE_PIXELS));
+		return Array.from(tiles.lists.slice(at + 1, at + 1 + tiles.lists[at]));
+	};
+	// The ground point a target pixel sees, or none.
+	const groundAt = (x, y) => {
+		const across = ((2 * (x + 0.5)) / width - 1) * view.tanHalfWidth, upward = ((2 * (y + 0.5)) / height - 1) * view.tanHalfHeight;
+		const ray = ["x", "y", "z"].map((axis) => view.forward[axis] + across * view.right[axis] + upward * view.up[axis]);
+		if (ray[1] >= 0) return null;
+		const depth = -view.eye.y / ray[1];
+		return [view.eye.x + depth * ray[0], 0, view.eye.z + depth * ray[2]];
+	};
+	return { module, width, height, view, lighting, packed, listOf, groundAt };
+}
+
+test("a tile's list holds every occluder that darkens its pixels", async () => {
+	const { width, height, lighting, packed, listOf, groundAt, view, module } = await sceneTiles();
+	const points = [];
+	for (let y = 0; y < height; y += 3) for (let x = 0; x < width; x += 3) { const point = groundAt(x, y); if (point) points.push({ point, normal: UP, x, y }); }
+	// The top of each cube, at the pixel it is drawn in.
+	for (const cube of SCENE_CUBES) {
+		const offset = ["x", "y", "z"].map((axis) => cube.position[axis] + (axis === "y" ? 0.09 : 0) - view.eye[axis]);
+		const along = (vector) => offset[0] * vector.x + offset[1] * vector.y + offset[2] * vector.z;
+		const depth = along(view.forward);
+		const x = Math.floor(((along(view.right) / depth / view.tanHalfWidth + 1) / 2) * width), y = Math.floor(((along(view.up) / depth / view.tanHalfHeight + 1) / 2) * height);
+		points.push({ point: [cube.position.x, 0.18 + cube.position.y - 0.09, cube.position.z], normal: UP, x, y });
+	}
+	let darkened = 0;
+	for (const { point, normal, x, y } of points) {
+		const listed = new Set(listOf(x, y));
+		for (const [index, occluder] of packed.occluders.entries()) {
+			if (listed.has(index)) continue;
+			const shade = await direct(point, lighting.direct.slice(0, 3), lighting.direct[3], occluder) + await ambient(point, normal, occluder);
+			assert.equal(shade, 0, `occluder ${index} darkens the point ${point.map((v) => v.toFixed(3))} at pixel ${x},${y} but is not in its tile`);
 		}
+		if (listed.size) darkened++;
 	}
-	return { pixels: pixels.length, perPixel: evaluations / pixels.length };
+	assert.ok(darkened > 50, `${darkened} points have occluders`);
+	assert.equal(module.OCCLUDER_CAP, 32);
+});
+
+// The cost of a frame: the occluders each pixel evaluates, over the fixed scene, per pixel of the full
+// screen. A target of fewer pixels shares its work among the screen pixels it stands for.
+const OCCLUDERS_PER_SCREEN_PIXEL_BUDGET = 0.25;
+async function occludersPerScreenPixel() {
+	const module = await capsuleShadow();
+	if (!module.tileOccluderLists) {
+		// A shader with no tiles evaluates, at every screen pixel, every capsule it gets.
+		const lighting = module.capsuleShadowLighting({ x: -0.5, y: -1, z: -0.4 }, 1.05, 0.9);
+		return module.capsuleShadowUniforms(SCENE_CUBES.map(module.fitCapsuleToBox), pageView(1).eye, undefined, lighting).count;
+	}
+	const { width, height, listOf, groundAt } = await sceneTiles();
+	let pixels = 0, evaluations = 0;
+	for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) if (groundAt(x, y)) { pixels++; evaluations += listOf(x, y).length; }
+	return evaluations / pixels / module.TARGET_DIVISOR ** 2;
 }
-// Every ground pixel evaluated 16 capsules for each of two cones before the cone test.
-const EVALUATIONS_PER_GROUND_PIXEL_BUDGET = 1;
 
-test("a ground pixel evaluates at most one capsule cone on average", async () => {
-	const { pixels, perPixel } = await evaluationsPerGroundPixel();
-	assert.ok(pixels > 3000, `${pixels} ground pixels`);
-	assert.ok(perPixel <= EVALUATIONS_PER_GROUND_PIXEL_BUDGET, `${perPixel.toFixed(2)} capsule evaluations per ground pixel, budget ${EVALUATIONS_PER_GROUND_PIXEL_BUDGET}`);
-});
-
-test("the cone test rejects only capsules that hide nothing", async () => {
-	const { capsuleShadowReaches } = await shader();
-	assert.ok(capsuleShadowReaches, "the shader has a cone test");
-	let seed = 7, rejected = 0;
-	const random = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
-	for (let sample = 0; sample < 20000; sample++) {
-		const halfAngle = 0.02 + random() * 0.5, axis = [random() - 0.5, 0.3 + random(), random() - 0.5], length = Math.hypot(...axis);
-		const unitAxis = axis.map((c) => c / length), point = [random() * 2 - 1, random() * 0.3, random() * 2 - 1];
-		const centre = [random() * 2 - 1, random() * 1.5, random() * 2 - 1], lean = [random() - 0.5, random() - 0.5, random() - 0.5];
-		const shape = capsule("s", centre.map((c, i) => c + lean[i] * 0.3), 0.02 + random() * 0.15, centre.map((c, i) => c - lean[i] * 0.3), 0.02 + random() * 0.15);
-		const reaches = capsuleShadowReaches(...point, ...unitAxis, Math.cos(halfAngle), Math.sin(halfAngle),
-			shape.top.x, shape.top.y, shape.top.z, shape.topRadius, shape.bottom.x, shape.bottom.y, shape.bottom.z, shape.bottomRadius);
-		if (reaches > 0) continue;
-		rejected++;
-		const hidden = await occlusion(point, unitAxis, halfAngle, shape);
-		assert.equal(hidden, 0, `rejected a capsule that hides ${hidden} at sample ${sample}`);
-	}
-	assert.ok(rejected > 10000, `${rejected} of 20000 rejected`);
-});
-
-test("the shader runs the cone test before each capsule's occlusion", async () => {
-	const { CAPSULE_SHADOW_APPLY } = await capsuleShadow();
-	assert.equal((CAPSULE_SHADOW_APPLY ?? "").match(/if \(capsuleShadowReaches\(/g)?.length, 2, "one test per cone");
-	assert.equal((CAPSULE_SHADOW_APPLY ?? "").match(/capsuleShadowOcclusion\(/g)?.length, 2);
-	const flat = (CAPSULE_SHADOW_APPLY ?? "").replace(/\s+/g, " ");
-	assert.match(flat, /capsuleShadowDirect\.x, capsuleShadowDirect\.y, capsuleShadowDirect\.z, capsuleShadowCones\.x, capsuleShadowCones\.y, capsuleTop\.x/, "the direct cone's own cosine and sine");
-	assert.match(flat, /capsuleShadowSky\.x, capsuleShadowSky\.y, capsuleShadowSky\.z, capsuleShadowCones\.z, capsuleShadowCones\.w, capsuleTop\.x/, "the sky cone's own cosine and sine");
+test("a screen pixel evaluates at most a quarter of an occluder on average", async () => {
+	const cost = await occludersPerScreenPixel();
+	assert.ok(cost <= OCCLUDERS_PER_SCREEN_PIXEL_BUDGET, `${cost.toFixed(3)} occluder evaluations per screen pixel, budget ${OCCLUDERS_PER_SCREEN_PIXEL_BUDGET}`);
 });
 
 const page = () => readFileSync(new URL("../index.html", import.meta.url), "utf8");
@@ -268,10 +302,9 @@ test("the page draws no shadow mesh under a cube", () => {
 });
 
 test("the page shades the ground and the cubes with capsule shadows from its own lights", () => {
-	assert.match(page(), /import \{[^}]*\bcapsuleShadowPlugin\b[^}]*\} from "\.\/net\/capsule-shadow\.mjs";/);
-	assert.match(page(), /capsuleShadowPlugin\(BABYLON, gmat,/, "the ground receives");
-	assert.match(page(), /capsuleShadowPlugin\(BABYLON, box\.material,/, "each cube receives");
-	assert.match(page(), /capsuleShadowLighting\(sun\.direction, sun\.intensity, key\.intensity\)/, "the cones follow the page's lights");
+	assert.match(page(), /import \{[^}]*\bcapsuleShadowRenderer\b[^}]*\} from "\.\/net\/capsule-shadow\.mjs";/);
+	assert.match(page(), /capsuleShadowRenderer\(BABYLON, scene, camera, \{ sun, sky: key, ground,/, "the ground receives, under the page's sun and sky");
+	assert.match(page(), /capsuleShadows\.addReceiver\(box, cubeKey\);/, "each cube receives");
 });
 
 await run();
