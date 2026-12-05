@@ -359,6 +359,7 @@ page() { # copy a page tree into the lab state; fill vendor/ from the cache, off
 	fi
 	rm -rf "$LAB_STATE/page"
 	mv "$LAB_STATE/page.new" "$LAB_STATE/page"
+	units try-restart hidama-lab-page.service || true # its sandbox binds the directory, not the path
 	event "page from $source"
 }
 
