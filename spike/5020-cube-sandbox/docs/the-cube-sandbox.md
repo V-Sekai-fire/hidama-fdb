@@ -101,7 +101,9 @@ or gets no reply in time, when a COMMITTED arrives after the page gave up, when 
 reply (up to 3 more times), after a dropped session comes back, and on `pagehide`. Pairing a reply
 with the oldest open request can name the wrong action after a lost datagram, or after a reply later
 than `REPLY_TIMEOUT_MS`, so the cube's state decides: any COMMITTED confirms an open grab, and a later
-GRAB reply that is not COMMITTED takes it back. Requests on their own reliable streams will end the
+GRAB reply that is not COMMITTED takes it back. A grab resolves with what Holds decided (COMMITTED,
+the outcome it let the grab go with, or `NO_REPLY`), and the WebMCP `grab_cube` tool reports that, so
+the tool never contradicts what the page shows. Requests on their own reliable streams will end the
 pairing. If every RELEASE is lost, only a hold lease on the server can free the cube.
 
 ## Rendering and VR

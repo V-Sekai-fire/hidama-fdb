@@ -7,8 +7,9 @@
 // datagram, or a reply later than REPLY_TIMEOUT_MS, the action it names can be wrong. The cube's state
 // decides instead: any COMMITTED confirms an open grab, a GRAB reply that is not COMMITTED takes that
 // back, and every grab the page lets go of is released, since the authority may hold it all the same.
+// A grab tells its caller what Holds decided, so a WebMCP grab reports what the page shows.
 
-import { Op, Outcome } from "./entity-packet.mjs";
+import { Op, Outcome, outcomeName } from "./entity-packet.mjs";
 import { REPLY_TIMEOUT_MS } from "./transport.mjs";
 
 export const RELEASE_RETRIES = 3;
@@ -17,6 +18,10 @@ export const RELEASE_RETRY_MS = 500;
 export const ABANDONED_GRAB_MS = 10000;
 
 const Hold = Object.freeze({ grabbing: "grabbing", holding: "holding", releasing: "releasing", orphaned: "orphaned" });
+// What a grab tells its caller besides the reply outcomes: no reply came in time or the session dropped,
+// or the page let go before the authority answered.
+const NO_REPLY = "NO_REPLY";
+const RELEASED = "RELEASED";
 const keyOf = (zone, gid) => `${zone >>> 0}:${gid >>> 0}`;
 
 export class Holds {
@@ -29,17 +34,19 @@ export class Holds {
 		this.onGrabLost = onGrabLost;
 		this.timers = timers;
 		this.now = now;
-		this.cubes = new Map(); // cube key -> { zone, gid, state, timer, retriesLeft }
+		this.cubes = new Map(); // cube key -> { zone, gid, state, timer, retriesLeft, deciders }
 		this.abandoned = new Map(); // gid -> [{ zone, atMs }]: grabs the page let go of
 		this.online = false;
 	}
 
+	// Resolves with what Holds decided: COMMITTED, the outcome it let the grab go with, NO_REPLY or RELEASED.
 	grab(zone, gid) {
 		const cube = this.track(zone, gid);
 		this.stopTimer(cube);
 		cube.state = Hold.grabbing;
 		this.send(Op.GRAB, zone, gid);
-		cube.timer = this.timers.setTimeout(() => { cube.timer = null; this.letGo(cube); }, REPLY_TIMEOUT_MS);
+		cube.timer = this.timers.setTimeout(() => { cube.timer = null; this.letGo(cube, NO_REPLY); }, REPLY_TIMEOUT_MS);
+		return new Promise((resolve) => cube.deciders.push(resolve));
 	}
 
 	release(zone, gid) {
@@ -63,10 +70,10 @@ export class Holds {
 		switch (cube?.state) {
 			case Hold.grabbing:
 				if (outcome === Outcome.COMMITTED) this.confirmGrab(cube);
-				else if (action === Op.GRAB) this.letGo(cube);
+				else if (action === Op.GRAB) this.letGo(cube, outcomeName(outcome));
 				break; // a RELEASE answered otherwise is an older one: the grab's own reply or timeout decides
 			case Hold.holding: // a GRAB reply after the confirming COMMITTED: that COMMITTED was not the grab's
-				if (action === Op.GRAB && outcome !== Outcome.COMMITTED) this.letGo(cube);
+				if (action === Op.GRAB && outcome !== Outcome.COMMITTED) this.letGo(cube, outcomeName(outcome));
 				break;
 			case Hold.releasing:
 				if (action === Op.RELEASE) this.releaseAnswered(cube, outcome);
@@ -84,6 +91,7 @@ export class Holds {
 		this.online = false;
 		for (const cube of this.cubes.values()) {
 			this.stopTimer(cube);
+			this.decide(cube, NO_REPLY);
 			cube.state = Hold.orphaned;
 		}
 	}
@@ -99,6 +107,7 @@ export class Holds {
 	releaseAll() {
 		for (const cube of this.cubes.values()) {
 			this.stopTimer(cube);
+			this.decide(cube, RELEASED);
 			this.send(Op.RELEASE, cube.zone, cube.gid);
 		}
 		this.cubes.clear();
@@ -108,7 +117,7 @@ export class Holds {
 		const key = keyOf(zone, gid);
 		let cube = this.cubes.get(key);
 		if (!cube) {
-			cube = { zone, gid, state: null, timer: null, retriesLeft: 0 };
+			cube = { zone, gid, state: null, timer: null, retriesLeft: 0, deciders: [] };
 			this.cubes.set(key, cube);
 		}
 		return cube;
@@ -124,14 +133,22 @@ export class Holds {
 		cube.timer = null;
 	}
 
+	// Tell every caller still waiting on this cube's grab; once told, a caller is not told again.
+	decide(cube, outcome) {
+		for (const resolve of cube.deciders) resolve(outcome);
+		cube.deciders = [];
+	}
+
 	confirmGrab(cube) {
 		this.stopTimer(cube);
 		cube.state = Hold.holding;
+		this.decide(cube, outcomeName(Outcome.COMMITTED));
 	}
 
 	// The page lets go of a grab, whatever the reply said: release it, and remember it so a COMMITTED that
 	// arrives later is released too.
-	letGo(cube) {
+	letGo(cube, outcome) {
+		this.decide(cube, outcome);
 		this.abandoned.set(cube.gid, [...this.abandonedGrabs(cube.gid), { zone: cube.zone, atMs: this.now() }]);
 		this.onGrabLost(cube.zone, cube.gid);
 		this.startRelease(cube);
@@ -171,6 +188,7 @@ export class Holds {
 
 	startRelease(cube) {
 		this.stopTimer(cube);
+		this.decide(cube, RELEASED); // the page let go before the authority answered the grab
 		if (!this.online) {
 			cube.state = Hold.orphaned;
 			return;

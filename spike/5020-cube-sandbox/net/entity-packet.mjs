@@ -112,6 +112,8 @@ export const Op = Object.freeze({ GRAB: 0, TAKE: 1, STATE: 2, RELEASE: 3, RESET:
 // REDIRECT (5) is a netphysd-level outcome above the carved 0..3 space: the node reached is not this
 // island's owner, so the client re-resolves the owner endpoint from discovery and reconnects there.
 export const Outcome = Object.freeze({ COMMITTED: 0, DENIED: 1, CONFLICT: 2, ERR: 3, REDIRECT: 5 });
+/** An outcome's name, e.g. "DENIED"; "?" for a code the wire does not define. */
+export const outcomeName = (outcome) => Object.keys(Outcome).find((name) => Outcome[name] === outcome) ?? "?";
 
 /** 13-byte request: action u8, then zone/gid/player as big-endian u32. */
 export function encodeRequest(action, zone, gid, player) {

@@ -119,9 +119,9 @@
   // held cube's transform is streamed upstream. There is NO local physics simulation and NO offline
   // fallback: when the authority is unreachable or fails, the scene freezes, greys, and shows a loud
   // error banner, so a dead connection can never look like a working world.
-  import { V_MAX_UM_PER_TICK, Op } from "./net/entity-packet.mjs";
+  import { V_MAX_UM_PER_TICK, Op, outcomeName } from "./net/entity-packet.mjs";
   import { CONFIG } from "./net/config.mjs";
-  import { NetphysClient, REPLY_TIMEOUT_MS, Status } from "./net/transport.mjs";
+  import { NetphysClient, Status } from "./net/transport.mjs";
   import { SandboxState } from "./net/reconcile.mjs";
   import { SampleClock } from "./net/sample-clock.mjs";
   import { quatToCodes } from "./net/rot.mjs";
@@ -245,7 +245,6 @@
   const feed = new SandboxState(); // authoritative STATE packets, keyed by (island zone, gid)
   const sampleClock = new SampleClock(); // when each cube last got a feed sample (predictor lag)
   const mine = new Map(); // cube key -> box: cubes this tab holds and streams upstream
-  const outcomeWaiters = new Map(); // cube key -> resolver of a WebMCP grab waiting for its reply
   // Every grab and release goes through here, so the authority never keeps a hold the page let go of.
   const holds = new Holds({
     send: (action, zone, gid) => client.send(action, gid, PLAYER, zone),
@@ -305,9 +304,8 @@
       } catch (e) { console.error("dropping malformed STATE packet:", e.message); } // one bad packet ≠ a dead link
     },
     onReply: (r) => {
-      lastOutcome = ["COMMITTED", "DENIED", "CONFLICT", "ERR"][r.outcome] ?? "?";
+      lastOutcome = outcomeName(r.outcome);
       holds.onReply(r); // a grab that did not take lets the cube go through onGrabLost
-      if (r.zone !== undefined && r.action === Op.GRAB) outcomeWaiters.get(cubeKeyOf(r.zone, r.gid))?.(lastOutcome);
     },
   });
   showBanner(); // connecting/error from the first frame; never a silent local world
@@ -324,8 +322,7 @@
     const { zone, gid, cubeKey } = box.metadata;
     box.metadata.held = "me"; box.material.emissiveColor = color3("--color-good", "#5fc2b6").scale(0.5);
     mine.set(cubeKey, box);
-    holds.grab(zone, gid); // no reply in REPLY_TIMEOUT_MS: the grab is let go here and released there
-    return true;
+    return holds.grab(zone, gid); // resolves with what Holds decided, as the WebMCP grab reports it
   }
   function release(box) {
     const { zone, gid, cubeKey } = box.metadata;
@@ -489,14 +486,10 @@
       positionMetres: babylonToWire(box.position, BABYLON.Quaternion.Identity()).posAxes,
       heldBy: { me: "you", remote: "other" }[box.metadata.held] ?? null,
     }]),
-    grab: (index) => new Promise((resolve) => {
+    grab: async (index) => {
       const box = cubeAt(index);
-      if (!box || !grab(box)) return resolve("UNAVAILABLE");
-      const { cubeKey } = box.metadata;
-      const finish = (outcome) => { outcomeWaiters.delete(cubeKey); clearTimeout(timer); resolve(outcome); };
-      const timer = setTimeout(() => finish("NO_REPLY"), REPLY_TIMEOUT_MS);
-      outcomeWaiters.set(cubeKey, finish);
-    }),
+      return (box && grab(box)) || "UNAVAILABLE";
+    },
     pushHeld: (index, velocity) => { // one tick of the drag, in the Babylon frame like the pointer path
       const box = cubeAt(index), v = basisVec(...velocity);
       box.metadata.vel = v; box.position.addInPlace(v.scale(DT));
