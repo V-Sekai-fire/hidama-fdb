@@ -27,7 +27,7 @@ const ok = (c, m) => { assert.ok(c, m); console.log("  ok:", m); pass++; };
 		gid: 42, posUm: [1234567890123n, -9999n, 1n],
 		vel: [100, -200, 32767], accel: [-1, 2, -1000],
 		hlc: (123456n << 16n) | 7n, classOwner: (EP.Class.node << 24) | 0x010203,
-		subIndex: 9, rot: [10, -20, 30], angVel: [1024, -2048, 32767],
+		subIndex: 9, rot: [10, -20, 30],
 		payload: new Uint8Array(EP.PAYLOAD_LEN).fill(0xab),
 	};
 	const b = EP.encode(p);
@@ -37,12 +37,8 @@ const ok = (c, m) => { assert.ok(c, m); console.log("  ok:", m); pass++; };
 		q.gid === p.gid && q.posUm[0] === p.posUm[0] && q.posUm[1] === p.posUm[1] && q.posUm[2] === p.posUm[2] &&
 		q.vel[2] === 32767 && q.accel[2] === -1000 && q.hlc === p.hlc &&
 		q.classOwner === (p.classOwner >>> 0) && q.subIndex === 9 && q.rot[1] === -20 &&
-		q.payload[6] === 0xab && q.payload.length === EP.PAYLOAD_LEN,
-		"decode(encode(p)) == p (payload past the angVel slot intact)",
-	);
-	ok(
-		q.angVel[0] === 1024 && q.angVel[1] === -2048 && q.angVel[2] === 32767,
-		"angVel survives the codec round-trip (payload bytes 62..67)",
+		q.payload.every((value) => value === 0xab) && q.payload.length === EP.PAYLOAD_LEN,
+		"decode(encode(p)) == p (a node's payload intact; net/prop-payload-gate.mjs holds a prop's)",
 	);
 	ok(b[98] === 0 && b[99] === 0, "reserved tail bytes zeroed");
 }
