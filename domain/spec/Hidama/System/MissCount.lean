@@ -22,6 +22,8 @@ Node `miss-count`, with gold, invariant, planted-false control and seeded fuzz:
   gives the shortest one.
 * fuzz — on the seeded corpus replicas' reads fail, some while every node is cut, islands are still
   taken over, and the control takes over early.
+
+Node `miss-count-pins` pins the shortest counterexample of the replica that counts its failed reads.
 -/
 namespace Hidama.System
 
@@ -120,5 +122,21 @@ def missCountNode (countsFailedVerdict : Verdict) : SysNode :=
       require (takeovers > 0) "no island was taken over under the miss count"
       require (early > 0) "the replica that counts its failed reads never took over early on the corpus"
       pure s!"{scheduleCorpus.length} schedules, {failed} replica reads failed ({outage} while every node was cut); {takeovers} takeovers committed; the control takes over early on {early}" } }
+
+/-! ## miss-count-pins -/
+
+/-- The shortest counterexample of the replica that counts its failed reads, from the breadth-first
+    search of the miss scope; Plausible's shrink at seed 0x5EED is also 7 steps. A claims the island;
+    B reads A's live lease and starts its count at 0; B is cut and its failed read counts as a miss;
+    once B heals, one read that sees the island unchanged brings the count to 2 and B begins a
+    takeover after a single unchanged read. -/
+def pinnedCountsFailedReads : String :=
+  "[tick(A) deliver(0) tick(B) cut(B) tick(B) heal(B) tick(B)]"
+
+def missCountPins : List Pin := [
+  { name := "replica that counts its failed reads", config := countsFailedReadsConfig,
+    violated := (·.earlyTakeover), schedule := pinnedCountsFailedReads, correct := missCountConfig }]
+
+def missCountPinsNode : SysNode := pinsNode "miss-count-pins" ["miss-count"] missCountPins
 
 end Hidama.System
