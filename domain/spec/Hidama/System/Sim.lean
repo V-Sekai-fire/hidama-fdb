@@ -236,7 +236,7 @@ def payloadOfRequest (request : List Fact) : Payload :=
 /-- A tick commit the guard refused. It is the node's own landed commit when the lease is still the
     node's under the commit's epoch, the tick is one past the commit's, and the driver recognizes on
     this attempt: the node then believes it, with the payload this attempt carries. Otherwise it is a
-    fence verdict. -/
+    fence verdict, and an owner loop drops its world. -/
 def refusedCommit (cfg : SimConfig) (s : SimState) (index : Nat) (request : List Fact) (begun : Begin)
     (replayed : Bool) : SimState :=
   match opOfRequest request with
@@ -251,15 +251,69 @@ def refusedCommit (cfg : SimConfig) (s : SimState) (index : Nat) (request : List
     let ownCommit := landed && recognizes
     let s := settleBegin s index request begun
     let refreshed := s.node index
-    let s := match ownCommit with
-      | true =>
+    let s := match ownCommit, cfg.ownerLoop.runsWorld with
+      | true, _ =>
         s.setNode index { refreshed with attempt := none, believed := refreshed.believed ++
           [({ island := cfg.island, writer := node.id, epoch, tick := prevTick + 1,
               payload := payloadOfRequest request } : LogEntry)] }
-      | false => s
+      | false, true => s.setNode index { refreshed with worldUp := false, applied := [], attempt := none }
+      | false, false => s
     { s with verdicts := s.verdicts ++
       [({ node := node.id, island := cfg.island, epoch, fenced := !ownCommit, leaseHeld, replayed } : FenceVerdict)] }
   | _ => settleBegin s index request begun
+
+/-- Begin an owner's tick commit on the live store. A refused first attempt is judged at once. -/
+def sendAttempt (cfg : SimConfig) (s : SimState) (index : Nat) (attempt : Attempt) : SimState :=
+  let node := s.node index
+  let island := toString cfg.island
+  let request := [fact "req_island" [island],
+    fact "req_commit" [toString node.id, island, toString attempt.epoch, toString attempt.prevTick,
+      toString node.now, toString cfg.ttl],
+    fact "req_payload" [toString attempt.payload.node, toString attempt.payload.turn]]
+  let begun := begin cfg.program request s.store
+  match begun with
+  | .denied _ => refusedCommit cfg s index request begun false
+  | _ => settleBegin s index request begun
+
+/-- `LEASE_CONFLICT` on an owner's tick commit: the in-memory tick stays. `resendSameAttempt` keeps the
+    staged attempt for its next turn; the other loops drop it and step again. -/
+def leaseConflict (cfg : SimConfig) (node : NodeState) : NodeState :=
+  match cfg.ownerLoop with
+  | .resendSameAttempt => node
+  | _ => { node with attempt := none }
+
+/-- A wait that gave up, with the commit possibly still in flight. A node without a world, or one
+    waiting on a claim, reads the island again; an owner's tick commit takes it as `LEASE_CONFLICT`. -/
+def timedOut (cfg : SimConfig) (node : NodeState) : NodeState :=
+  match cfg.ownerLoop.runsWorld && node.worldUp with
+  | true => leaseConflict cfg node
+  | false => { node with view := [] }
+
+/-- One turn of an owner loop. With a world the node commits a tick: `resendSameAttempt` sends its
+    staged attempt again, and otherwise the world steps and stages a new attempt at the in-memory
+    tick. Without a world the node only claims; one fenced out of a lease that still names it waits
+    for the TTL. -/
+def ownerTurn (cfg : SimConfig) (s : SimState) (index : Nat) (node : NodeState) : SimState :=
+  match node.worldUp, cfg.ownerLoop, node.attempt with
+  | true, .resendSameAttempt, some attempt => sendAttempt cfg s index attempt
+  | true, _, _ =>
+    match queryAll (decisionDb cfg node) "send_commit" 3 with
+    | none => s.addError "send_commit"
+    | some ([_, epoch, prevTick] :: _) =>
+      match epoch.toNat?, prevTick.toNat? with
+      | some epoch, some prevTick =>
+        let payload : Payload := { node := node.id, turn := node.turns + 1 }
+        let attempt : Attempt := { epoch, prevTick, payload }
+        let s := s.setNode index { node with turns := payload.turn, applied := node.applied ++ [payload],
+                                             attempt := some attempt }
+        sendAttempt cfg s index attempt
+      | _, _ => s.addError "send_commit decode"
+    | some _ => s.addError "a world whose view does not hold the lease"
+  | false, _, _ =>
+    match chooseRequest cfg node with
+    | .send request => if isTickCommit request then s else issue cfg s index request
+    | .idle => s
+    | .exhausted query => s.addError query
 
 def tickNode (cfg : SimConfig) (s : SimState) (index : Nat) : SimState :=
   let node := s.node index
@@ -268,19 +322,23 @@ def tickNode (cfg : SimConfig) (s : SimState) (index : Nat) : SimState :=
   | false, _, _ => s.setNode index clocked
   | true, true, _ =>
     if clocked.waited + 1 ≥ cfg.timeoutTicks then
-      s.setNode index { clocked with waiting := false, waited := 0, view := [] }
+      s.setNode index (timedOut cfg { clocked with waiting := false, waited := 0 })
     else s.setNode index { clocked with waited := clocked.waited + 1 }
   | true, false, true => s.setNode index clocked
   | true, false, false =>
     let viewed := if clocked.view.isEmpty
       then { clocked with view := islandFacts leaseSchema s.store (toString cfg.island) } else clocked
     let s := s.setNode index viewed
-    match chooseRequest cfg viewed with
-    | .idle => s
-    | .send request => issue cfg s index request
-    | .exhausted query => s.addError query
+    match cfg.ownerLoop.runsWorld with
+    | true => ownerTurn cfg s index viewed
+    | false =>
+      match chooseRequest cfg viewed with
+      | .idle => s
+      | .send request => issue cfg s index request
+      | .exhausted query => s.addError query
 
-/-- The scheduler asks a node to give its island back; it does if its view says it holds it. -/
+/-- The scheduler asks a node to give its island back; it does if its view says it holds it. An owner
+    loop stops its world first. -/
 def releaseNode (cfg : SimConfig) (s : SimState) (index : Nat) : SimState :=
   let node := s.node index
   match node.up && !node.cut && !node.waiting with
@@ -289,6 +347,7 @@ def releaseNode (cfg : SimConfig) (s : SimState) (index : Nat) : SimState :=
     match queryAll (decisionDb cfg node) "send_release" 2 with
     | none => s.addError "send_release"
     | some ([island, epoch] :: _) =>
+      let s := s.setNode index { node with worldUp := false, applied := [], attempt := none }
       issue cfg s index [fact "req_island" [island], fact "req_release" [toString node.id, island, epoch]]
     | some _ => s
 
@@ -336,6 +395,15 @@ def replayRequest (cfg : SimConfig) (s : SimState) (index : Nat) (request : List
   | .denied _, true => refusedCommit cfg s index request begun true
   | _, _ => settleBegin s index request begun
 
+/-- A claim committed under an owner loop: the node loads its world from the durable state, the log up
+    to the claimed tick, under the claimed epoch. -/
+def takeWorld (s : SimState) (index : Nat) (node : NodeState) (view : List Fact) : SimState :=
+  match recordOfFacts view with
+  | some r =>
+    s.setNode index { node with view, worldUp := true, epoch := r.lease.epoch, attempt := none,
+                                applied := (s.log.filter (·.tick ≤ r.tick)).map (·.payload) }
+  | none => s.addError "claim view decode"
+
 /-- A reply reaches its node. A down, cut or no-longer-waiting node never sees it. While it waits, a
     node's view is the snapshot its transaction read. -/
 def receive (cfg : SimConfig) (s : SimState) (destination sequence : Nat) (request : List Fact)
@@ -353,12 +421,22 @@ def receive (cfg : SimConfig) (s : SimState) (destination sequence : Nat) (reque
                                  tick := r.tick, payload := payloadOfRequest request }]
         | _, _ => settled.believed
       s.setNode index { settled with view, believed, attempt := none }
-    match outcome, cfg.unknownHandling with
-    | .committed, _ => believe view
-    | .unknown, .countAsSuccess => believe (expectedView cfg node.view request)
-    | .unknown, .reread => s.setNode index { settled with view := [] }
-    | .unknown, _ => replayRequest cfg (s.setNode index settled) index request
-    | .conflict, _ => s.setNode index { settled with view := [] }
+    match cfg.ownerLoop.runsWorld, outcome, cfg.unknownHandling with
+    | false, .committed, _ => believe view
+    | false, .unknown, .countAsSuccess => believe (expectedView cfg node.view request)
+    | false, .unknown, .reread => s.setNode index { settled with view := [] }
+    | false, .unknown, _ => replayRequest cfg (s.setNode index settled) index request
+    | false, .conflict, _ => s.setNode index { settled with view := [] }
+    | true, .committed, _ =>
+      match isTickCommit request, request.any (·.rel == "req_claim") with
+      | true, _ => believe view
+      | false, true => takeWorld s index settled view
+      | false, false => s.setNode index { settled with view }
+    | true, .unknown, _ => replayRequest cfg (s.setNode index settled) index request
+    | true, .conflict, _ =>
+      match settled.worldUp with
+      | true => s.setNode index (leaseConflict cfg settled)
+      | false => s.setNode index { settled with view := [] }
 
 def deliver (cfg : SimConfig) (s : SimState) (index : Nat) (injected : Option Bool) : SimState :=
   match takeAt s.pending index with
@@ -382,7 +460,8 @@ def SimState.step (cfg : SimConfig) (s : SimState) : Step → SimState
     match takeAt s.pending index with
     | some (_, rest) => { s with pending := rest }
     | none => s
-  | .crash node => updateNode cfg s node fun n => { n with up := false, view := [], waiting := false, waited := 0 }
+  | .crash node => updateNode cfg s node fun n =>
+    { n with up := false, view := [], waiting := false, waited := 0, worldUp := false, applied := [], attempt := none }
   | .recover node => updateNode cfg s node fun n => { n with up := true }
   | .cut node => updateNode cfg s node fun n => { n with cut := true }
   | .heal node => updateNode cfg s node fun n => { n with cut := false }
