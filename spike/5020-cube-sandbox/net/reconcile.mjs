@@ -2,12 +2,14 @@
 // same in the browser render loop and in net/selftest.mjs under Node. Each cube keeps a short history
 // of the integer velocity and rotation codes carried by its EntityPackets; between feed samples the
 // position is dead-reckoned with the SAME integer Makima predictor the authority uses (predict.mjs
-// dispUm) and the orientation with the spherical Makima ghost (rot.mjs predictRotCodes), so a viewer
-// sees smooth motion that lands exactly on the next authoritative packet.
+// dispUm) and the orientation with contract-entity-packet's integer spherical Makima
+// (entity_predict_rot.mjs), so a viewer sees smooth motion that lands exactly on the next authoritative
+// packet. No float predictor runs on the page.
 
 import { V_MAX_UM_PER_TICK, splitClassOwner } from "./entity-packet.mjs";
 import { predictPosUm } from "./predict.mjs";
-import { predictRotCodes, codesToQuat } from "./rot.mjs";
+import { predictRotCodes } from "./entity_predict_rot.mjs";
+import { codesToQuat } from "./rot.mjs";
 
 const UM_PER_M = 1000000;
 
@@ -24,12 +26,14 @@ const STALE_RUN_LIMIT = 8;
 const maxAbs3 = (v) => Math.max(Math.abs(v[0]), Math.abs(v[1]), Math.abs(v[2]));
 
 // A rolling view of one cube from the feed: the last acked position plus the code history the
-// predictor needs (three velocity triples for dispUm, four rotation triples for predictRotCodes).
+// predictors need (three velocity triples for dispUm, four rotation triples for predictRotCodes).
 class CubeTrack {
 	constructor() {
 		this.posUm = [0n, 0n, 0n];
 		this.velHist = [[0, 0, 0], [0, 0, 0], [0, 0, 0]]; // L-2, L-1, L
 		this.rotHist = [[0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0]]; // L-3..L
+		this.rotSamples = 0; // how many of rotHist, counted from the newest, are real samples
+		this.rotPrediction = null; // { lag, codes }, until the next sample
 		this.ownerId = 0; // controlling player from classOwner; 0 == free
 		this.hlc = 0n;
 		this.seen = false;
@@ -43,6 +47,8 @@ class CubeTrack {
 		this.posUm = [BigInt(packet.posUm[0]), BigInt(packet.posUm[1]), BigInt(packet.posUm[2])];
 		this.velHist = [this.velHist[1], this.velHist[2], packet.vel.slice(0, 3)];
 		this.rotHist = [this.rotHist[1], this.rotHist[2], this.rotHist[3], packet.rot.slice(0, 3)];
+		this.rotSamples = Math.min(4, this.rotSamples + 1);
+		this.rotPrediction = null;
 		const co = splitClassOwner(packet.classOwner);
 		this.ownerId = co ? co.owner : this.ownerId;
 		this.hlc = BigInt(packet.hlc);
@@ -62,9 +68,18 @@ class CubeTrack {
 		const [a, b, c] = this.velHist;
 		const posM = [0, 1, 2].map((ax) =>
 			Number(predictPosUm(this.posUm[ax], a[ax], b[ax], c[ax], c[ax], n, V_MAX_UM_PER_TICK)) / UM_PER_M);
-		const [r0, r1, r2, r3] = this.rotHist;
-		const rotCodes = n === 0 ? r3 : predictRotCodes(r0, r1, r2, r3, n);
+		const rotCodes = this.predictedRotCodes(n);
 		return { posM, quat: codesToQuat(rotCodes[0], rotCodes[1], rotCodes[2]), atRest: rest };
+	}
+
+	// Rotation codes `lag` ticks past the last sample. Feed samples are one tick apart; a spacing of 0 is a
+	// sample the track does not have yet. The BigInt kernel is slow, so it runs once per sample and lag.
+	predictedRotCodes(lag) {
+		if (this.rotPrediction?.lag !== lag) {
+			const spacing = (newer) => (this.rotSamples > newer ? 1 : 0);
+			this.rotPrediction = { lag, codes: predictRotCodes(...this.rotHist, spacing(3), spacing(2), spacing(1), lag) };
+		}
+		return this.rotPrediction.codes;
 	}
 }
 
