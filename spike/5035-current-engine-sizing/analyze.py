@@ -23,6 +23,11 @@ FLY_BUDGET_MS = TICK_BUDGET_MS * 0.0625
 TARGET_PLAYERS = 156_716
 TARGET_ENTITIES = 20
 TARGET_HERTZ = 15
+TARGET_HELD = TARGET_PLAYERS * TARGET_ENTITIES
+SIM_HERTZ = 1e6 / 15625
+TICK_FLOOR_FRACTION = 0.97
+FEED_KEEPS_UP_FRACTION = 0.9
+TICK_SOURCE_MARKS = {"window": "", "last two lines": "*", "held feed": "†"}
 LABEL = "FlowRV, desk core (Ryzen 7 3800X, WSL2), current engine"
 HELD_STEADY_FROM_TICK = 64
 TICK_LINE = re.compile(r"^(\d+\.\d+) .*island zone=(\d+) sim tick (\d+)\s+awake=(\d+)")
@@ -157,6 +162,10 @@ def players():
             end = run["ended"]
             start = end - run["seconds"]
             tick_rate, awake, tick_source = window_ticks(folder / f"{tag}.journal", run["zone"], start, end)
+            if tick_rate is None and client.get("held_feed_hz_mean"):
+                # Fewer than 64 ticks in the whole run: each awake held cube is sent once per tick, so its
+                # feed rate is the tick rate (a lower bound if the feed drops packets).
+                tick_rate, tick_source = client["held_feed_hz_mean"], "held feed"
             cpu = window_cpu(folder / f"{tag}.cpu.tsv", start, end, run["clk_tck"])
             workload = [json.loads(entry) for entry in (folder / f"{tag}.fdb.jsonl").read_text().splitlines() if entry]
             committed = [entry.get("committed_hz") for entry in workload if entry.get("committed_hz") is not None]
@@ -171,6 +180,11 @@ def players():
                     "zone_commits_per_second": None
                     if tick_rate is None
                     else tick_rate + (client.get("held_committed_per_second") or 0.0),
+                    "loop_ms_per_tick": None if not tick_rate else 1000.0 / tick_rate,
+                    "cpu_ms_per_tick": None if not tick_rate or cpu is None else 1000.0 * cpu / tick_rate,
+                    "commits_per_zone_tick": None
+                    if not tick_rate
+                    else 1.0 + (client.get("held_committed_per_second") or 0.0) / tick_rate,
                     "awake_median": awake,
                     "netphysd_cores": cpu,
                     "sessions_up": client.get("sessions_up"),
@@ -189,52 +203,125 @@ def players():
 
 
 def commit_ceiling():
+    """One row per (shape, threads per process, processes): the sum of the processes' rates and the worst
+    process's latencies."""
     path = DATA / "commit-ceiling.jsonl"
     if not path.exists():
         return []
-    return [json.loads(line) for line in path.read_text().splitlines() if line.startswith("{")]
+    groups = defaultdict(list)
+    for line in path.read_text().splitlines():
+        row = json.loads(line) if line.startswith("{") else {}
+        if row.get("tool") == "commit_ceiling":
+            groups[(row["shape"], row["threads"], row.get("processes", 1))].append(row)
+    table = []
+    for (shape, threads, processes), rows in sorted(groups.items()):
+        table.append(
+            {
+                "shape": shape,
+                "threads": threads,
+                "processes": processes,
+                "clients": threads * processes,
+                "per_second": sum(row["per_second"] for row in rows),
+                "retries": sum(row["retries"] for row in rows),
+                "latency_ms_p50": max(row["latency_ms_p50"] for row in rows),
+                "latency_ms_p99": max(row["latency_ms_p99"] for row in rows),
+            }
+        )
+    return table
 
 
-def node_counts(player_runs, ceiling):
+def marginal_costs(player_runs, body_fits):
+    """Loop wall time a zone tick gains per held entity (one session, entity ramp) and per 20-entity player
+    (player ramp), over the runs where the loop sets the tick rate and the feed still keeps up with it."""
+    costs = {}
+    for size, runs in player_runs.items():
+        loop_bound = [
+            run
+            for run in runs
+            if run["sessions"] > 0
+            and run["loop_ms_per_tick"]
+            and (run["held_feed_hz"] or 0.0) >= FEED_KEEPS_UP_FRACTION * run["tick_hz"]
+        ]
+        entity_points = [(run["entities"], run["loop_ms_per_tick"]) for run in loop_bound if run["sessions"] == 1]
+        player_points = [
+            (run["sessions"], run["loop_ms_per_tick"]) for run in loop_bound if run["entities"] == TARGET_ENTITIES
+        ]
+        entry = {}
+        if len(entity_points) >= 2:
+            intercept, slope = linear_fit(entity_points)
+            entry["loop_ms_per_entity_tick"] = slope
+            entry["loop_ms_fixed_with_one_session"] = intercept
+            entry["entity_ramp_points"] = sorted(entity_points)
+        if len(player_points) >= 2:
+            intercept, slope = linear_fit(player_points)
+            entry["loop_ms_per_player_tick"] = slope
+            entry["player_ramp_points"] = sorted(player_points)
+        costs[size] = entry
+    costs["flowrv_ms_per_held_body_tick"] = body_fits.get("held", {}).get("marginal_us_per_body_tick", 0.0) / 1000.0
+    costs["flowrv_ms_per_resting_body_tick"] = body_fits.get("rest", {}).get("marginal_us_per_body_tick", 0.0) / 1000.0
+    return costs
+
+
+def largest_fitting(runs, floor_hz, key):
+    fitting = [run[key] for run in runs if run["tick_hz"] and run["tick_hz"] >= floor_hz]
+    return max(fitting) if fitting else 0
+
+
+def node_counts(player_runs, ceiling, body_summary):
+    """Zones (one netphysd per node) a 156,716-player space needs: strictly at the 64 Hz tick, relaxed to a
+    tick that keeps the 15 Hz STATE rate, and the FlowRV-only floor (FDB off the tick path)."""
     counts = {}
+    fits = body_summary.get("fits", {})
+    fly_bodies = [row["bodies"] for row in body_summary.get("fly", []) if row["late_fraction"] <= 0.02]
+    flowrv_bodies = {
+        "one": fits.get("held_largest_measured_within_budget_p95", 0),
+        "two": fits.get("held_largest_measured_within_budget_p95", 0),
+        "fly": max(fly_bodies) if fly_bodies else 0,
+    }
     for size, runs in player_runs.items():
         baseline = [run for run in runs if run["sessions"] == 0]
-        baseline_hz = baseline[0]["tick_hz"] if baseline and baseline[0]["tick_hz"] else 64.0
-        floor_hz = 0.97 * baseline_hz
+        baseline_hz = baseline[0]["tick_hz"] if baseline and baseline[0]["tick_hz"] else SIM_HERTZ
+        floor_hz = TICK_FLOOR_FRACTION * baseline_hz
         full = [run for run in runs if run["entities"] == TARGET_ENTITIES and run["sessions"] > 0]
-        fitting = [run["sessions"] for run in full if run["tick_hz"] and run["tick_hz"] >= floor_hz]
-        players_per_zone = max(fitting) if fitting else 0
-        entity_runs = [run for run in runs if run["sessions"] == 1]
-        fitting_entities = [run["entities"] for run in entity_runs if run["tick_hz"] and run["tick_hz"] >= floor_hz]
-        entities_per_zone = max(fitting_entities) if fitting_entities else 0
-        if players_per_zone > 0:
-            nodes = math.ceil(TARGET_PLAYERS / players_per_zone)
-        elif entities_per_zone > 0:
-            nodes = math.ceil(TARGET_PLAYERS * TARGET_ENTITIES / entities_per_zone)
-        else:
-            nodes = None
+        single = [run for run in runs if run["sessions"] == 1]
+        strict_players = largest_fitting(full, floor_hz, "sessions")
+        strict_entities = largest_fitting(single, floor_hz, "entities")
+        relaxed_entities = largest_fitting(single, TARGET_HERTZ, "entities")
+        relaxed_players = largest_fitting(full, TARGET_HERTZ, "sessions")
+        held = flowrv_bodies.get(size, 0)
         counts[size] = {
-            "baseline_tick_hz": baseline_hz,
-            "tick_floor_hz": floor_hz,
-            "players_per_zone": players_per_zone,
-            "entities_per_zone_at_one_session": entities_per_zone,
-            "netphysd_nodes": nodes,
+            "idle_tick_hz": baseline_hz,
+            "idle_netphysd_cores": baseline[0]["netphysd_cores"] if baseline else None,
+            "strict_tick_floor_hz": floor_hz,
+            "strict_players_per_zone": strict_players,
+            "strict_held_entities_per_zone": strict_entities,
+            "strict_nodes": math.ceil(TARGET_HELD / strict_entities) if strict_entities else None,
+            "relaxed_tick_floor_hz": TARGET_HERTZ,
+            "relaxed_players_per_zone": relaxed_players,
+            "relaxed_held_entities_per_zone": relaxed_entities,
+            "relaxed_nodes": math.ceil(TARGET_HELD / relaxed_entities) if relaxed_entities else None,
+            "flowrv_held_bodies_per_zone": held,
+            "flowrv_floor_nodes": math.ceil(TARGET_HELD / held) if held else None,
         }
-    writes = [row for row in ceiling if row.get("shape") == "readwrite"]
-    best = max((row["per_second"] for row in writes), default=None)
-    state_commits = TARGET_PLAYERS * TARGET_ENTITIES * TARGET_HERTZ
+    best = {}
+    for row in ceiling:
+        best[row["shape"]] = max(best.get(row["shape"], 0.0), row["per_second"])
+    state_commits = TARGET_HELD * TARGET_HERTZ
     counts["fdb"] = {
+        "held_entities": TARGET_HELD,
         "state_commits_per_second_needed": state_commits,
-        "snapshot_reads_per_second_needed": TARGET_PLAYERS * TARGET_ENTITIES * 64,
-        "lab_readwrite_ceiling_per_second": best,
-        "lab_clusters_needed": math.ceil(state_commits / best) if best else None,
+        "snapshot_reads_per_second_needed_at_64_hz": TARGET_HELD * SIM_HERTZ,
+        "lab_ceiling_per_second": best,
+        "lab_clusters_for_state_commits": math.ceil(state_commits / best["readwrite"]) if best.get("readwrite") else None,
+        "lab_clusters_for_snapshot_reads": math.ceil(TARGET_HELD * SIM_HERTZ / best["read"]) if best.get("read") else None,
     }
     return counts
 
 
 def main():
     summary = {"label": LABEL, "bodies": bodies(), "players": players(), "commit_ceiling": commit_ceiling()}
-    summary["node_counts"] = node_counts(summary["players"], summary["commit_ceiling"])
+    summary["marginal_costs"] = marginal_costs(summary["players"], summary["bodies"].get("fits", {}))
+    summary["node_counts"] = node_counts(summary["players"], summary["commit_ceiling"], summary["bodies"])
     (DATA / "summary.json").write_text(json.dumps(summary, indent=1, sort_keys=True) + "\n")
     print(f"label: {LABEL}")
     print("\n## bodies (tick ms; held = steady from tick 64, rest/pile = all ticks after the RESET)")
@@ -249,23 +336,30 @@ def main():
     print("fly quota:", json.dumps(summary["bodies"].get("fly", []), indent=1))
     for size, runs in summary["players"].items():
         print(f"\n## players, size {size}")
-        print("| sessions | entities | cubes | tick Hz | netphysd cores | STATE sent/s | STATE committed/s | held feed Hz | zone commits/s | lab commits/s |")
-        print("|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
-        for run in sorted(runs, key=lambda item: (item["entities"], item["sessions"])):
+        print(
+            "| sessions | entities | held | tick Hz | loop ms/tick | netphysd cores | STATE sent/s "
+            "| STATE committed/s | held feed Hz | commits/zone-tick | lab commits/s |"
+        )
+        print("|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+        for run in sorted(runs, key=lambda item: (item["entities"] != TARGET_ENTITIES, item["sessions"], item["entities"])):
             def show(value, digits=1):
                 return "-" if value is None else f"{value:.{digits}f}"
             print(
-                f"| {run['sessions']} | {run['entities']} | {run['cubes']} | {show(run['tick_hz'])} "
+                f"| {run['sessions']} | {run['entities']} | {run['grabs_committed'] or 0} | {show(run['tick_hz'])}"
+                f"{TICK_SOURCE_MARKS.get(run['tick_source'], '')} | {show(run['loop_ms_per_tick'])} "
                 f"| {show(run['netphysd_cores'], 2)} | {show(run['state_sent_per_second'])} "
                 f"| {show(run['state_committed_per_second'])} | {show(run['held_feed_hz'])} "
-                f"| {show(run['zone_commits_per_second'])} | {show(run['lab_committed_hz_end'])} |"
+                f"| {show(run['commits_per_zone_tick'], 2)} | {show(run['lab_committed_hz_end'])} |"
             )
-    print("\ncommit ceiling:")
+    print("\n## commit ceiling")
+    print("| shape | processes | threads each | transactions/s | retries | p50 ms | p99 ms |")
+    print("|---|---:|---:|---:|---:|---:|---:|")
     for row in summary["commit_ceiling"]:
         print(
-            f"  {row['shape']:9s} threads {row['threads']:3d}: {row['per_second']:8.1f}/s  "
-            f"p50 {row['latency_ms_p50']:.2f} ms  p99 {row['latency_ms_p99']:.2f} ms"
+            f"| {row['shape']} | {row['processes']} | {row['threads']} | {row['per_second']:.0f} | {row['retries']} "
+            f"| {row['latency_ms_p50']:.2f} | {row['latency_ms_p99']:.2f} |"
         )
+    print("\nmarginal costs:", json.dumps(summary["marginal_costs"], indent=1))
     print("\nnode counts:", json.dumps(summary["node_counts"], indent=1))
 
 
