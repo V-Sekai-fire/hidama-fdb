@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# node_under_test.sh start <zone> <cubes> <one|two|fly> | stop | pid
+# node_under_test.sh start <zone> <cubes> <one|two|shared> | stop | pid
 # One netphysd (the lab's pinned binary, fork 9bae96a) on 127.0.0.1:7483 (WebTransport) and :7484
 # (discovery), serving one zone against the lab's FDB, with netphysd's lab environment (lease, ghost op
-# log, debug log) as lab/node.sh sets it. Sizes: one = taskset to one core, two = two cores, fly = one
-# core under CPUQuota=6.25% with CPUQuotaPeriodSec=80ms (Fly shared-cpu-1x; its burst is not emulated).
+# log, debug log) as lab/node.sh sets it. Sizes: one = taskset to one core, two = two cores, shared = one
+# core under CPUQuota=6.25% with CPUQuotaPeriodSec=80ms (models the host's shared-cpu-1x; its burst is not emulated).
 # Runs as the user unit t5-netphysd; its stderr is in the journal.
 set -euo pipefail
 state="${T5_STATE:-$HOME/.local/state/t5-sizing}"
@@ -14,7 +14,7 @@ unit=t5-netphysd
 one_core="${T5_ONE_CORE:-7}"
 two_cores="${T5_TWO_CORES:-6,7}"
 
-case "${1:?usage: node_under_test.sh start <zone> <cubes> <one|two|fly> | stop | pid}" in
+case "${1:?usage: node_under_test.sh start <zone> <cubes> <one|two|shared> | stop | pid}" in
 start)
 	zone="${2:?zone}"
 	cubes="${3:?cubes}"
@@ -28,12 +28,12 @@ start)
 	case "$size" in
 	one) cpus="$one_core" ;;
 	two) cpus="$two_cores" ;;
-	fly)
+	shared)
 		cpus="$one_core"
 		properties+=(-p CPUQuota=6.25% -p CPUQuotaPeriodSec=80ms)
 		;;
 	*)
-		echo "node_under_test.sh: size must be one, two or fly" >&2
+		echo "node_under_test.sh: size must be one, two or shared" >&2
 		exit 64
 		;;
 	esac

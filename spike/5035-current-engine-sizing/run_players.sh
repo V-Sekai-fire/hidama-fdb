@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# run_players.sh <loadclient> <one|two|fly> <entities> <hertz> <sessions...>
+# run_players.sh <loadclient> <one|two|shared> <entities> <hertz> <sessions...>
 # One locked run per session count: a fresh zone on a fresh t5-netphysd (node_under_test.sh), the load
 # client on cores 4-5, the lab's fdbservers moved off cores 4-7 for the run. Sessions 0 is the idle
 # baseline (no client). Per run it keeps, under data/players/<size>/ (or $T5_PLAYERS_OUT/<size>/): the
@@ -8,7 +8,7 @@
 # T5_DESK_LOCK_HELD set, the caller holds the desk lock and the runs do not take it again.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-usage="usage: run_players.sh <loadclient> <one|two|fly> <entities> <hertz> <sessions...>"
+usage="usage: run_players.sh <loadclient> <one|two|shared> <entities> <hertz> <sessions...>"
 loadclient="${1:?$usage}"
 size="${2:?$usage}"
 entities="${3:?$usage}"

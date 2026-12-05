@@ -19,7 +19,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 DATA = HERE / "data"
 TICK_BUDGET_MS = 15.625
-FLY_BUDGET_MS = TICK_BUDGET_MS * 0.0625
+SHARED_BUDGET_MS = TICK_BUDGET_MS * 0.0625
 TARGET_PLAYERS = 156_716
 TARGET_ENTITIES = 20
 TARGET_HERTZ = 15
@@ -89,7 +89,7 @@ def bodies():
                 "fixed_ms": intercept,
                 "marginal_us_per_body_tick": slope * 1000.0,
                 "bodies_at_budget": (TICK_BUDGET_MS - intercept) / slope,
-                "bodies_at_fly_budget": (FLY_BUDGET_MS - intercept) / slope,
+                "bodies_at_shared_budget": (SHARED_BUDGET_MS - intercept) / slope,
             }
     settle = [row for row in table if row["scene"] in ("rest", "pile")]
     fits["settle_peak_us_per_body_tick"] = statistics.median(1000.0 * row["max_ms"] / row["bodies"] for row in settle)
@@ -97,16 +97,16 @@ def bodies():
     fits["held_largest_measured_within_budget_p95"] = max(within) if within else 0
     resting = [row["bodies"] for row in table if row["scene"] == "rest" and row["median_ms"] <= TICK_BUDGET_MS]
     fits["rest_largest_measured_within_budget_median"] = max(resting) if resting else 0
-    return {"table": table, "fits": fits, "fly": fly_quota()}
+    return {"table": table, "fits": fits, "shared": shared_quota()}
 
 
-def fly_quota():
-    log = DATA / "bodies-fly-quota.log"
+def shared_quota():
+    log = DATA / "bodies-shared-quota.log"
     if not log.exists():
         return []
     overruns = [tuple(map(int, match)) for match in re.findall(r"(\d+) of (\d+) ticks ended after", log.read_text())]
     table = []
-    path = DATA / "bodies-fly-quota.tsv"
+    path = DATA / "bodies-shared-quota.tsv"
     counts = []
     if path.exists():
         with path.open() as handle:
@@ -306,7 +306,7 @@ def serial_fdb_split(run, costs):
 
 
 def serial_fdb_fractions(player_runs, interleaved_runs, costs):
-    """The split for every loaded run on one or two cores. Under the Fly quota the loop is CPU-throttled
+    """The split for every loaded run on one or two cores. Under the shared-CPU quota the loop is CPU-throttled
     instead: it spins while it waits on FDB, and the spin spends the quota."""
     rows = []
     for source, runs_by_size in (("ramp", player_runs), ("in turn", interleaved_runs)):
@@ -328,11 +328,11 @@ def node_counts(player_runs, ceiling, body_summary):
     tick that keeps the 15 Hz STATE rate, and the FlowRV-only floor (FDB off the tick path)."""
     counts = {}
     fits = body_summary.get("fits", {})
-    fly_bodies = [row["bodies"] for row in body_summary.get("fly", []) if row["late_fraction"] <= 0.02]
+    shared_bodies = [row["bodies"] for row in body_summary.get("shared", []) if row["late_fraction"] <= 0.02]
     flowrv_bodies = {
         "one": fits.get("held_largest_measured_within_budget_p95", 0),
         "two": fits.get("held_largest_measured_within_budget_p95", 0),
-        "fly": max(fly_bodies) if fly_bodies else 0,
+        "shared": max(shared_bodies) if shared_bodies else 0,
     }
     for size, runs in player_runs.items():
         baseline = [run for run in runs if run["sessions"] == 0]
@@ -414,7 +414,7 @@ def main():
             f"| {row['instructions_median'] / 1e3:.0f}k | {row['ns_per_instruction']:.1f} |"
         )
     print("\nfits:", json.dumps(summary["bodies"].get("fits", {}), indent=1))
-    print("fly quota:", json.dumps(summary["bodies"].get("fly", []), indent=1))
+    print("shared quota:", json.dumps(summary["bodies"].get("shared", []), indent=1))
     for size, runs in summary["players"].items():
         print(f"\n## players, size {size}")
         print(
