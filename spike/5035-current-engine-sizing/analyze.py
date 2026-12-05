@@ -272,6 +272,52 @@ def marginal_costs(player_runs, body_fits):
     return costs
 
 
+def serial_fdb_split(run, costs):
+    """A loaded tick's loop time, split into FlowRV compute (the tick_cost fits over the zone's held and
+    resting cubes) and the rest: the loop's serial FDB waits and its packet work. With the lab's probe,
+    also the FDB round trips the code makes per tick at those latencies: a snapshot (read version + 3
+    reads) per awake cube, a STATE transaction (read version + 3 reads + commit) per committed push, and
+    the fenced tick commit (read version + 2 reads + commit)."""
+    held = run["grabs_committed"] or 0
+    resting = max(run["cubes"] - held, 0)
+    flowrv = held * costs["flowrv_ms_per_held_body_tick"] + resting * costs["flowrv_ms_per_resting_body_tick"]
+    loop = run["loop_ms_per_tick"]
+    serial = loop - flowrv
+    split = {
+        "held": held,
+        "awake": run["awake_median"],
+        "loop_ms_per_tick": loop,
+        "flowrv_ms_per_tick": flowrv,
+        "fdb_wait_and_rest_ms_per_tick": serial,
+        "serial_fdb_fraction": serial / loop,
+        "amdahl_speedup_bound": loop / serial,
+        "fdb_round_trips_ms_per_tick_at_probe": None,
+    }
+    probe = run["lab_probe_ms"]
+    if all(probe.get(name) is not None for name in ("grv", "read", "commit")):
+        awake = run["awake_median"] if run["awake_median"] is not None else held
+        state_per_tick = (run["state_committed_per_second"] or 0.0) / run["tick_hz"]
+        split["fdb_round_trips_ms_per_tick_at_probe"] = (
+            awake * (probe["grv"] + 3 * probe["read"])
+            + state_per_tick * (probe["grv"] + 3 * probe["read"] + probe["commit"])
+            + probe["grv"] + 2 * probe["read"] + probe["commit"]
+        )
+    return split
+
+
+def serial_fdb_fractions(player_runs, interleaved_runs, costs):
+    """The split for every loaded run on one or two cores. Under the Fly quota the loop is CPU-throttled
+    instead: it spins while it waits on FDB, and the spin spends the quota."""
+    rows = []
+    for source, runs_by_size in (("ramp", player_runs), ("in turn", interleaved_runs)):
+        for size in ("one", "two"):
+            for run in runs_by_size.get(size, []):
+                if run["sessions"] > 0 and run["loop_ms_per_tick"]:
+                    point = {"source": source, "size": size, "sessions": run["sessions"], "entities": run["entities"]}
+                    rows.append(point | serial_fdb_split(run, costs))
+    return rows
+
+
 def largest_fitting(runs, floor_hz, key):
     fitting = [run[key] for run in runs if run["tick_hz"] and run["tick_hz"] >= floor_hz]
     return max(fitting) if fitting else 0
@@ -337,6 +383,26 @@ def main():
     summary["one_and_two_cores_interleaved"] = players("players-ab/*/runs.jsonl")
     summary["marginal_costs"] = marginal_costs(summary["players"], summary["bodies"].get("fits", {}))
     summary["node_counts"] = node_counts(summary["players"], summary["commit_ceiling"], summary["bodies"])
+    summary["serial_fdb_fraction"] = serial_fdb_fractions(
+        summary["players"], summary["one_and_two_cores_interleaved"], summary["marginal_costs"]
+    )
+    probed = [row for row in summary["serial_fdb_fraction"] if row["source"] == "in turn"]
+    snapshots_at_probe = [
+        run["lab_probe_ms"]["grv"] + 3 * run["lab_probe_ms"]["read"]
+        for runs in summary["one_and_two_cores_interleaved"].values()
+        for run in runs
+        if run["lab_probe_ms"]["grv"] is not None
+    ]
+    per_entity = summary["marginal_costs"].get("one", {}).get("loop_ms_per_entity_tick")
+    if per_entity and snapshots_at_probe:
+        summary["marginal_costs"]["one_entity_tick_split"] = {
+            "loop_ms": per_entity,
+            "flowrv_ms": summary["marginal_costs"]["flowrv_ms_per_held_body_tick"],
+            "fdb_and_rest_ms": per_entity - summary["marginal_costs"]["flowrv_ms_per_held_body_tick"],
+            "snapshot_ms_at_probe_median": statistics.median(snapshots_at_probe),
+            "snapshot_ms_at_probe_range": [min(snapshots_at_probe), max(snapshots_at_probe)],
+            "probed_runs": len(probed),
+        }
     (DATA / "summary.json").write_text(json.dumps(summary, indent=1, sort_keys=True) + "\n")
     print(f"label: {LABEL}")
     print("\n## bodies (tick ms; held = steady from tick 64, rest/pile = all ticks after the RESET)")
@@ -378,6 +444,20 @@ def main():
                 f"| {order} | {run['size']} | {run['entities']} | {show(run['tick_hz'])} | {show(run['loop_ms_per_tick'])} "
                 f"| {show(run['netphysd_cores'], 2)} | {show(run['state_committed_per_second'])} | {probe} | {run['load']} |"
             )
+    print("\n## serial FDB fraction of a loaded tick (one and two cores)")
+    print(
+        "| runs | size | sessions | entities | awake | loop ms/tick | FlowRV ms/tick | FDB waits and the rest, ms/tick "
+        "| serial fraction | Amdahl bound | FDB round trips at the probe, ms/tick |"
+    )
+    print("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+    for row in summary["serial_fdb_fraction"]:
+        print(
+            f"| {row['source']} | {row['size']} | {row['sessions']} | {row['entities']} | {show(row['awake'], 0)} "
+            f"| {show(row['loop_ms_per_tick'])} | {show(row['flowrv_ms_per_tick'])} "
+            f"| {show(row['fdb_wait_and_rest_ms_per_tick'])} | {show(row['serial_fdb_fraction'], 2)} "
+            f"| {show(row['amdahl_speedup_bound'], 2)}× | {show(row['fdb_round_trips_ms_per_tick_at_probe'])} |"
+        )
+    print("\none entity-tick:", json.dumps(summary["marginal_costs"].get("one_entity_tick_split"), indent=1))
     print("\n## commit ceiling")
     print("| shape | processes | threads each | transactions/s | retries | p50 ms | p99 ms |")
     print("|---|---:|---:|---:|---:|---:|---:|")
