@@ -11,6 +11,18 @@ export const Status = Object.freeze({ down: "down", connecting: "connecting", re
 // A request with no reply this long is lost: the page lets the grab go, and the transport forgets it.
 export const REPLY_TIMEOUT_MS = 1500;
 
+// The browser drops a datagram it could not send in this long (three 64 Hz ticks), so a stale pose never
+// delays what is queued behind it. Requests share the queue: Holds lets a dropped GRAB go after
+// REPLY_TIMEOUT_MS and sends RELEASE, and sends a dropped RELEASE again.
+export const DATAGRAM_MAX_AGE_MS = 47;
+
+// Ask the browser to drop stale datagrams where it can; a browser that refuses keeps its own limit.
+function limitDatagramAge(datagrams) {
+	try {
+		if ("outgoingMaxAge" in datagrams) datagrams.outgoingMaxAge = DATAGRAM_MAX_AGE_MS;
+	} catch (_e) { /* refused: the session works without it */ }
+}
+
 // Sort an incoming datagram to the right handler purely by its length (the wire has no tag byte).
 export function routeDatagram(bytes, handlers) {
 	if (bytes.length >= SIZE) handlers.onState?.(decode(bytes));
@@ -110,6 +122,7 @@ export class NetphysClient {
 			const opts = hashes ? { serverCertificateHashes: hashes } : {};
 			const wt = new WebTransport(this.target.url, opts);
 			await wt.ready;
+			limitDatagramAge(wt.datagrams);
 			this.transport = wt;
 			this.writer = wt.datagrams.writable.getWriter();
 			this.attempt = 0; // success: reset the backoff to base

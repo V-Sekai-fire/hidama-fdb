@@ -126,6 +126,7 @@
   import { SampleClock } from "./net/sample-clock.mjs";
   import { quatToCodes } from "./net/rot.mjs";
   import { Holds } from "./net/holds.mjs";
+  import { PosePacer } from "./net/pose-pacer.mjs";
   import { registerWebMcpTools } from "./net/webmcp.mjs";
 
   const GRAB_RANGE = 0.28, CUBE = 0.18;
@@ -392,10 +393,9 @@
     }
   }
 
-  let acc = 0;
+  const posePacer = new PosePacer(DT);
   scene.onBeforeRenderObservable.add(() => {
-    acc += Math.min(engine.getDeltaTime() / 1000, 0.1);
-    let n = 0; while (acc >= DT && n++ < 8) { streamMine(); acc -= DT; }
+    if (posePacer.due(engine.getDeltaTime() / 1000)) streamMine(); // newest pose, once per frame and tick
     applyFeed();
   });
 

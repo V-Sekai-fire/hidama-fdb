@@ -106,6 +106,13 @@ the outcome it let the grab go with, or `NO_REPLY`), and the WebMCP `grab_cube` 
 the tool never contradicts what the page shows. Requests on their own reliable streams will end the
 pairing. If every RELEASE is lost, only a hold lease on the server can free the cube.
 
+To keep the browser's send queue short, a held cube's pose goes up at most once per frame and once per
+tick, and only the newest pose (`net/pose-pacer.mjs`). Where the browser has `outgoingMaxAge`, the
+session sets it to `DATAGRAM_MAX_AGE_MS` (three ticks), so a datagram the browser could not send in
+time is dropped rather than delaying the ones behind it. Requests share that queue. A GRAB is not
+sent again: a dropped GRAB is let go after `REPLY_TIMEOUT_MS` and released, and a dropped RELEASE is
+sent again.
+
 ## Rendering and VR
 
 Babylon.js draws the cubes posed from the decoded state each frame. It draws every island the
