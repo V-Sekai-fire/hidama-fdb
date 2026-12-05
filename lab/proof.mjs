@@ -7,12 +7,14 @@
 //
 // Options: --url <page url> (required), --out <dir> for screenshots and the JSON result,
 //          --headless to run Edge headless (the proof), --keep to leave the windows open.
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const EDGE = "/mnt/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe";
-const PROFILE_ROOT = "C:\\Users\\ernest.lee\\AppData\\Local\\Temp\\hidama-lab-edge";
+// Edge keeps its profiles in the Windows temp dir, read at run time so that no account name is written here.
+const edgeProfile = (name) => `${execFileSync("/mnt/c/Windows/System32/cmd.exe", ["/d", "/c", "echo", "%TEMP%"],
+	{ cwd: "/mnt/c", encoding: "utf8" }).trim()}\\hidama-lab-edge-${name}`;
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const stamp = () => new Date().toISOString().slice(11, 23);
 const log = (...parts) => console.error(stamp(), ...parts);
@@ -74,7 +76,7 @@ const PROBE = `(() => {
 })()`;
 
 async function launch(name, port, url, headless) {
-	const args = [`--remote-debugging-port=${port}`, `--user-data-dir=${PROFILE_ROOT}-${name}`, "--no-first-run",
+	const args = [`--remote-debugging-port=${port}`, `--user-data-dir=${edgeProfile(name)}`, "--no-first-run",
 		"--no-default-browser-check", "--disable-features=msEdgeSidebarV2", "--window-size=960,760", "--new-window",
 		// Both windows must keep rendering and sending: an occluded or background window is throttled.
 		"--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding",

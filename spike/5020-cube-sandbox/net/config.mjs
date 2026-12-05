@@ -15,9 +15,6 @@ export const CONFIG = Object.freeze({
 	// Optional manual pin; wins over discovery when set. Empty => fetch from discoveryUrl.
 	certHashB64Url: params.get("cert") ?? "",
 	zone: Number(params.get("zone") ?? 7777) >>> 0,
-	// A cube maps 1:1 to a global id; gid 0 is reserved, so cube index i is gid i+1.
-	gidOfCube: (i) => i + 1,
-	cubeOfGid: (gid) => gid - 1,
 	// Honor the island-owner routing (discovery /owner + WT redirect). On by default when a discovery
 	// endpoint is configured; ?route=0 pins the client to the baked gateway (dev / single node).
 	route: (params.get("route") ?? "1") !== "0",

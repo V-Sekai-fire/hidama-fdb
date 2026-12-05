@@ -55,8 +55,28 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Keep Windows account names out of the lab
+        run: |
+          # The repository is public and a Windows profile path names an account, so the lab finds such
+          # paths at run time. Only file:line is printed, so the log does not repeat the name.
+          if git grep -n -I -i -E '([a-z]:|/mnt/[a-z])[\\/]+users[\\/]+[a-z0-9_]' -- lab | cut -d: -f1,2 | grep .; then
+            echo "::error::a Windows profile path is in lab/ (see the lines above)"
+            exit 1
+          fi
       - name: Shellcheck the lab scripts
         run: shellcheck -x lab/*.sh
+      - name: Measure a stall across an owner change and to the window's end
+        run: |
+          # Island 7777 stops at tick 11 for 3.5 s; the adopter takes it at epoch 2, still at tick 11, then
+          # goes on. The stall runs from the owner's last advance to the adopter's first one: 3515.6 ms.
+          trace="$(mktemp)"
+          printf 'T\t%s\t%s\t7777\t%s\t%s\t0\t%s\td\t16\t0\n' 1000000 1000 1 1 10 1015625 1015 1 1 11 \
+            4515625 4515 3 2 11 4531250 4531 3 2 12 >"$trace"
+          gap() { node lab/ticks.mjs "$trace" "$@" | node -e 'const s = JSON.parse(require("fs").readFileSync(0, "utf8"));
+            const g = s.islands["7777"].longestGap; console.log(JSON.stringify(g)); console.log(g.ms, !!g.untilWindowEnd)'; }
+          [ "$(gap | tail -n 1)" = "3515.6 false" ]
+          # A window that ends 4469 ms after the last advance, with no tick since, ends inside a longer stall.
+          [ "$(gap --to 9000 | tail -n 1)" = "4469 true" ]
       - name: Lay out the netphysd slots of each lab mode
         run: |
           # one: one netphysd hosts every island. four: four netphysd, one island each, slot 3 on node 1, no ghosts.
