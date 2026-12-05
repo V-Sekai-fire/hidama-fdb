@@ -160,5 +160,16 @@ private def s0 : Store := EntityEtnf.assert [] 1 5 (mkCube SERVER)
           && (match releaseTxn s1 s1 1 5 7 1000 with
               | .committed s2 => readHolds s2 1 5 == none | _ => false)
         | _ => false)
+-- Release hands `controls` back to the server with `holds`: the server simulates the thrown cube, so
+-- the thrower keeps no authority over it, and its next state commit (a hand-pose push) is denied.
+#guard (match grabTxn s0 s0 1 5 7 1000 with
+        | .committed s1 =>
+          (match releaseTxn s1 s1 1 5 7 1000 with
+           | .committed s2 =>
+             (match EntityEtnf.read s2 1 5 with | some e => e.owner == SERVER | none => false)
+             && (match CommitTxn.commitTickTxn s2 s2 1 5 7 (200, 200, 200) (0, 0, 0) (0, 0, 0) (0, 0, 0) 1001 with
+                 | .denied => true | _ => false)
+           | _ => false)
+        | _ => false)
 
 end Hidama.Authority
