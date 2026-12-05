@@ -2,6 +2,8 @@
 // spec/Hidama/EntityPacket.lean (contract-entity-packet, RFD 2442/2443). Little-endian; nothing
 // on the wire is a float. pos (Int64) and hlc (UInt64) are BigInt so the wire stays exact.
 
+import { readPropPayload } from "./entity_prop_payload.mjs";
+
 export const SIZE = 100;
 export const PAYLOAD_OFFSET = 62;
 export const RESERVED_LEN = 2;
@@ -55,6 +57,8 @@ export function decode(bytes) {
 		rot: [i16(OFF.ROT), i16(OFF.ROT + 2), i16(OFF.ROT + 4)],
 		angVel: [i16(OFF.ANGVEL), i16(OFF.ANGVEL + 2), i16(OFF.ANGVEL + 4)],
 		payload: bytes.slice(PAYLOAD_OFFSET, PAYLOAD_OFFSET + PAYLOAD_LEN),
+		// A prop's island tick (net/entity_prop_payload.mjs); 0 when the sender does not stamp it.
+		tick: readPropPayload(bytes.subarray(0, SIZE))?.tick ?? 0n,
 	};
 }
 

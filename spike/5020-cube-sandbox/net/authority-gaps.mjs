@@ -8,9 +8,11 @@ export const HEARTBEAT_PERIOD_MS = 125;
 export const AUTHORITY_GAP_MS = 3 * HEARTBEAT_PERIOD_MS;
 
 export class AuthorityGaps {
-	constructor() {
+	// `onEpochWentDown(zone)` hears each lower epoch the island takes: its ticks started again too.
+	constructor({ onEpochWentDown = () => {} } = {}) {
 		this.nodeHeardAtMs = new Map();
 		this.islands = new Map();
+		this.onEpochWentDown = onEpochWentDown;
 	}
 
 	receive(heartbeat, nowMs) {
@@ -19,6 +21,7 @@ export class AuthorityGaps {
 			island.fenced++;
 			return false;
 		}
+		if (island && heartbeat.epoch < island.epoch) this.onEpochWentDown(heartbeat.zone);
 		this.recordSilences(heartbeat, nowMs);
 		const trusted = island ?? this.addIsland(heartbeat.zone);
 		trusted.owner = heartbeat.owner;

@@ -62,4 +62,6 @@ export class FeedView {
 
 	// The session came back: every cube fades from where the frozen scene drew it, uncounted.
 	handOverAll() { for (const drawnCube of this.drawnCubes.values()) drawnCube.handOver(); }
+
+	forgetTicks(zone) { this.feed.forgetTicks(zone); }
 }

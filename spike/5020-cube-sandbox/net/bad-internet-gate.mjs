@@ -415,7 +415,7 @@ test("F2, once STATE frames carry the island tick: a reordered or copied frame n
 	console.log(`    measured: ${taken} frames taken, none behind the newest`);
 });
 
-test("F3a, until a push carries the page's tick: a late or copied push re-bases the hold at most the reorder window back", () => {
+test("F3a, until netphysd orders pushes by the page's tick: a late or copied push re-bases the hold at most the reorder window back", () => {
 	const windowTicks = ticksOf(reorderWindowMs(BAD)) + 1; // a push lands in the tick after it arrives
 	let latePushes = 0, worstTicks = 0, worstUm = 0;
 	for (let seed = 1; seed <= FUZZ_SEEDS; seed++) {
@@ -440,7 +440,7 @@ test("F3a, until a push carries the page's tick: a late or copied push re-bases 
 	console.log(`    measured: ${latePushes} late or copied pushes, at most ${worstTicks} ticks (bound ${windowTicks}) and ${Math.round(worstUm)} µm back`);
 });
 
-test("F3b, until a push carries the page's tick: pushes bunched by jitter put the hold off the page's model by at most the tangent bound", () => {
+test("F3b, until netphysd orders pushes by the page's tick: pushes bunched by jitter put the hold off the page's model by at most the tangent bound", () => {
 	const bunching = { baseDelayMs: 20, jitterMs: 64, inOrder: true };
 	let mismatches = 0, worstUm = 0, worstBoundUm = 0;
 	for (let seed = 1; seed <= FUZZ_SEEDS; seed++) {

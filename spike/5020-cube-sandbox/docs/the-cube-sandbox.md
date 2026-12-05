@@ -65,8 +65,9 @@ The EntityPacket is 100 little-endian bytes (`spec/Hidama/EntityPacket.lean`):
 | 48 | `classOwner` | UInt32 (`class << 24 \| owner`) |
 | 52 | `subIndex` | UInt32 |
 | 56 | `rot` | 3 × Int16 swing-twist codes (swing rotation-vector X, swing rotation-vector Z, twist about +Y) |
-| 62 | `angVel` (x,y,z) | 3 × Int16 code: rotation-vector rate, rad/s × 1024, the payload's first slot |
-| 68 | `payload` | 30 remaining bytes |
+| 62 | `angVel` (x,y,z) | 3 × Int16 code: a prop's rotation-vector rate, rad/s × 1024 |
+| 68 | `tick` | UInt64: a prop's tick, 0 when the sender does not stamp it |
+| 76 | reserved | the prop payload's other 22 bytes: written as 0, ignored on read |
 
 `rot` keeps the fixed swing-twist codec (`domain/rot/HidamaRot.lean`, ported to `net/rot.mjs`:
 `codesToBasis`/`basisToCodes`, which pivot on the canonical orthonormal 3×3 matrix — the quaternion
@@ -81,9 +82,9 @@ point, CORDIC gives the angles, and the tangent is the position predictor's `tan
 runs on the page. A cube another player holds keeps its last orientation between samples instead: the
 authority keeps the last pushed codes between pushes, so extrapolating the jump at a push would
 overshoot. The float port of the same makima in `net/rot.mjs` is only the reference that
-`net/rotation-gate.mjs` measures the kernel against: within 2 codes at lags up to 16. The
-authoritative `EntityPacket.lean` spec models the same packet and should gain the matching
-angular-velocity payload field to stay in sync.
+`net/rotation-gate.mjs` measures the kernel against: within 2 codes at lags up to 16.
+contract-entity-packet's `EntityPacket/PropPayload.lean` lays out a prop's payload, `angVel` and the
+tick, and emits `net/entity_prop_payload.mjs`.
 
 The page finds an island's owner through discovery. `disc` names a `/cert-hash` URL (Fly's by default),
 and `/owner?zone=N` on the same origin names the owner's `host:port:hashPort`. The page opens
@@ -103,13 +104,19 @@ A STATE packet's `subIndex` is its island's zone, and gids repeat across islands
 every cube by (zone, gid). A request names its cube's island. A reply names no island, so the client
 pairs it with the island and action of the oldest open request for that gid.
 
-A STATE frame carries no tick, so the client orders a cube's frames by its clock, the `hlc` that
-netphysd bumps on every committed GRAB, TAKE, push and RELEASE, and drops a frame whose clock is behind.
-A RESET restarts the clocks, so a run of older clocks starts a new epoch once it is `STALE_RUN_LIMIT`
+A prop's STATE frame carries the island tick of its pose, and 0 is the island's first tick. The client
+keeps the newest tick it took for each (zone, gid) and drops a frame with a lower one, so a frame that
+arrives late or twice never moves a cube back, even in free flight, where the clock does not move. A
+reconnect forgets every cube's tick, and an island that takes a lower epoch (see the heartbeats below)
+forgets its cubes' ticks, because its ticks started again too. Frames with the same tick, as all are
+from a netphysd that does not stamp the tick, are ordered by the cube's clock, the `hlc` that netphysd
+bumps on every committed GRAB, TAKE, push and RELEASE: a frame whose clock is behind is dropped. A
+RESET restarts the clocks, so a run of older clocks starts a new epoch once it is `STALE_RUN_LIMIT`
 (8) frames long and has lasted `RESTART_AFTER_MS` (250 ms). Frames reordered across a push land within
 the path's jitter of each other, or as one burst after a stall, and a reset sends frames for at least
 781 ms while its cubes settle, so neither is taken for the other. Other viewers see a RESET up to
-250 ms late. The island tick in STATE frames will order frames and retire the rule.
+250 ms late. Once netphysd stamps the tick, an older clock at a newer tick will mark a RESET at once
+and retire the rule.
 
 The page dead-reckons a cube at most `PREDICTION_HORIZON_TICKS` (20) past its last sample, then holds
 it. `net/feed-view.mjs` draws the cube at the pose its last sample predicts, plus corrections that
@@ -179,7 +186,9 @@ along the hand's velocity to the tick's start, by less than one tick. Without th
 alone is up to 7.8 mm at 0.5 m/s. A cube held still or moving at a steady velocity then sends a
 keyframe every 250 ms, 4 pushes a second instead of 64; the gates check this at 60 and 120 frames a
 second. A hand that speeds up, slows down or turns pushes more often, because the authority keeps the
-last pushed velocity between pushes.
+last pushed velocity between pushes. A push carries that tick at bytes 68–75, counted from 1 at page
+load, because 0 means a push without a tick. With it the authority can order a session's pushes and
+space them in ticks; netphysd does not read it yet.
 
 To keep the browser's send queue short, a held cube's pose goes up at most once per frame and once per
 tick, and only the newest pose (`net/pose-pacer.mjs`). Where the browser has `outgoingMaxAge`, the
@@ -215,7 +224,8 @@ hold never carries the velocity of the hold before it. The look follows the
   handler, or none.
 - **Bad internet** — `net/bad-internet-gate.mjs` drives a held cube's loop over seeded paths that
   lose, copy, jitter and stall datagrams. It holds netphysd's wire to the bounds that the island tick,
-  the push's tick and the hand's velocity in frames will remove. `net/ghost-bound.mjs` ports the
+  the push's tick and the hand's velocity in frames will remove, and its flights with the island tick
+  check that the page never moves a thrown cube back. `net/ghost-bound.mjs` ports the
   PredictiveBvh ghost bound, and `net/correction-gate.mjs` checks the corrections drawn within it.
 - **Rotation predictor** — `net/entity_predict_rot.mjs` and `net/predict_rot_golden.csv`, emitted by
   contract-entity-packet and copied unchanged (2f942af). Update them by copying again, never by
@@ -224,6 +234,10 @@ hold never carries the velocity of the hold before it. The look follows the
   contract-entity-packet and copied unchanged (85641ab). Update them by copying again, never by
   editing; `net/heartbeat-gate.mjs` holds the copy to the golden rows and checks the authority gaps
   of `net/authority-gaps.mjs`.
+- **Prop payload** — `net/entity_prop_payload.mjs` and `net/prop_payload_golden.csv`, emitted by
+  contract-entity-packet and copied unchanged (59b7c41). Update them by copying again, never by
+  editing; `net/tick-gate.mjs` holds the copy to the golden rows and checks the frames ordered by
+  tick, the forgotten ticks and the push's tick.
 - **Probe** — `net/probe.mjs` puts a read-only `globalThis.cubeSandbox` on the page for tests and
   the lab's per-island counts: `islandAuthority()` is the heartbeat report of each island and
   `freezeMeter()` its corrections. `net/probe-gate.mjs` holds its shape.

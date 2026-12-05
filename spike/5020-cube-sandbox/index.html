@@ -249,7 +249,9 @@
   const PLAYER = (Math.random() * 0xffffff) >>> 0; // this tab's 24-bit id, fits classOwner.owner
   // Authoritative STATE packets keyed by (island zone, gid), when each arrived, and how each cube is drawn.
   const feedView = new FeedView({ tickMs: DT * 1000, deltaFailTicks: CONFIG.deltaFailTicks });
-  const authorityGaps = new AuthorityGaps(); // per island, from its node's heartbeats: has the node gone quiet
+  // Per island, from its node's heartbeats: has the node gone quiet. A lower epoch means the island's ticks
+  // started again, so the feed forgets them.
+  const authorityGaps = new AuthorityGaps({ onEpochWentDown: (zone) => feedView.forgetTicks(zone) });
   globalThis.cubeSandbox = cubeSandboxProbe({ authorityGaps, meter: feedView.meter, now: () => performance.now() });
   const mine = new Map(); // cube key -> box: cubes this tab holds and streams upstream
   // Every grab and release goes through here, so the authority never keeps a hold the page let go of.
@@ -297,7 +299,7 @@
       netStatus = s;
       switch (s) {
         case Status.up: // the island moved on while the session was down: no correction to count
-          feedView.handOverAll();
+          feedView.handOverAll(); feedView.forgetTicks(); // and its ticks may have started again
           setFrozen(false); showBanner(); holds.sessionUp(); break;
         case Status.reconnecting: // transient drop — transport is backing off and retrying
         case Status.down: loseAuthority(); break; // down: WebTransport unsupported (permanent)
@@ -348,8 +350,9 @@
     const { zone, gid, cubeKey } = box.metadata;
     box.metadata.held = null; box.material.emissiveColor = box.material.diffuseColor.scale(0.14);
     if (box.metadata.prediction?.committed && netStatus === Status.up) { // the last pose and throw velocity, before RELEASE
-      const pose = heldPoseOf(box, performance.now());
-      client.sendState(gid, PLAYER, pose.posUm, pose.velCodes, pose.rotCodes, zone);
+      const nowMs = performance.now();
+      const pose = heldPoseOf(box, nowMs);
+      client.sendState(gid, PLAYER, pose.posUm, pose.velCodes, pose.rotCodes, zone, nowMs);
     }
     holds.release(zone, gid); // the authority integrates the throw, or rests the cube
     mine.delete(cubeKey); box.metadata.prediction = null; handBackToFeed(box);
@@ -396,7 +399,7 @@
       const { zone, gid, prediction } = box.metadata;
       const pose = heldPoseOf(box, nowMs);
       if (!prediction.pushDue(tick, pose.posUm, pose.rotCodes)) continue;
-      client.sendState(gid, PLAYER, pose.posUm, pose.velCodes, pose.rotCodes, zone);
+      client.sendState(gid, PLAYER, pose.posUm, pose.velCodes, pose.rotCodes, zone, nowMs);
       prediction.correct(tick, pose.posUm, pose.velCodes, pose.rotCodes);
     }
   }
