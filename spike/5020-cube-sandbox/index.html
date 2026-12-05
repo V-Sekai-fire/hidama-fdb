@@ -125,6 +125,7 @@
   import { NetphysClient, Status } from "./net/transport.mjs";
   import { SandboxState } from "./net/reconcile.mjs";
   import { SampleClock } from "./net/sample-clock.mjs";
+  import { AuthorityGaps } from "./net/authority-gaps.mjs";
   import { quatToCodes } from "./net/rot.mjs";
   import { Holds } from "./net/holds.mjs";
   import { PosePacer } from "./net/pose-pacer.mjs";
@@ -248,6 +249,7 @@
   const PLAYER = (Math.random() * 0xffffff) >>> 0; // this tab's 24-bit id, fits classOwner.owner
   const feed = new SandboxState(); // authoritative STATE packets, keyed by (island zone, gid)
   const sampleClock = new SampleClock(); // when each cube last got a feed sample (predictor lag)
+  const authorityGaps = new AuthorityGaps(); // per island, from its node's heartbeats: has the node gone quiet
   const mine = new Map(); // cube key -> box: cubes this tab holds and streams upstream
   // Every grab and release goes through here, so the authority never keeps a hold the page let go of.
   const holds = new Holds({
@@ -307,6 +309,7 @@
         cubeFor(p.subIndex, p.gid);
       } catch (e) { console.error("dropping malformed STATE packet:", e.message); } // one bad packet ≠ a dead link
     },
+    onHeartbeat: (heartbeat) => authorityGaps.receive(heartbeat, performance.now()),
     onReply: (r) => {
       lastOutcome = outcomeName(r.outcome);
       holds.onReply(r); // a grab that did not take lets the cube go through onGrabLost
@@ -432,8 +435,9 @@
   const statEl = document.getElementById("stat");
   setInterval(() => {
     const held = [...cubes.values()].filter((b) => b.metadata.held).length;
+    const islandsInGap = authorityGaps.zonesInGap(performance.now()); // the page keeps predicting their cubes
     const mode = netStatus === Status.up
-      ? `authority <b>online</b> · you ${PLAYER.toString(16)}${lastOutcome ? " · " + lastOutcome : ""}`
+      ? `authority <b>online</b>${islandsInGap.length ? ` · gap <b>${islandsInGap.join(", ")}</b>` : ""} · you ${PLAYER.toString(16)}${lastOutcome ? " · " + lastOutcome : ""}`
       : netStatus === Status.connecting ? "connecting to authority…"
       : netStatus === Status.reconnecting ? `reconnecting… · attempt ${client.attempt}`
       : "<b>no WebTransport</b> · frozen";
@@ -517,7 +521,7 @@
   const cubeAt = (index) => [...cubes.values()][index];
   if (modelContext) registerWebMcpTools(modelContext, {
     status: () => ({ authorityOnline: netStatus === Status.up, gatewayUrl: CONFIG.url, zone: CONFIG.zone,
-      islands: zonesDrawn(), playerId: PLAYER }),
+      islands: zonesDrawn(), playerId: PLAYER, islandAuthority: authorityGaps.report(performance.now()) }),
     cubes: () => [...cubes.values()].flatMap((box, index) => !box.isVisible ? [] : [{
       index, zone: box.metadata.zone, gid: box.metadata.gid,
       positionMetres: babylonToWire(box.position, BABYLON.Quaternion.Identity()).posAxes,

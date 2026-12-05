@@ -5,9 +5,10 @@
 // serverCertificateHashes, so no public CA is needed.
 
 import {
-	SIZE, OFF, REPLY_SIZE, Class, CommandType, Outcome,
-	decode, decodeReply, encode, encodeRequest, splitClassOwner, splitCommandSubIndex,
+	SIZE, OFF, REPLY_SIZE, Class, Outcome,
+	decode, decodeReply, encode, encodeRequest, splitClassOwner,
 } from "./entity-packet.mjs";
+import { decodeIslandHeartbeat } from "./entity_heartbeat.mjs";
 import { resolveCertHashes, resolveOwner } from "./config.mjs";
 
 export const Status = Object.freeze({ down: "down", connecting: "connecting", reconnecting: "reconnecting", up: "up" });
@@ -48,9 +49,11 @@ function routePacket(bytes, handlers) {
 	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 	switch (splitClassOwner(view.getUint32(OFF.CLASS_OWNER, true))?.cls) {
 		case undefined: break;
-		case Class.command:
-			if (splitCommandSubIndex(view.getUint32(OFF.SUB_INDEX, true))?.type === CommandType.heartbeat) handlers.onHeartbeat?.(bytes);
+		case Class.command: {
+			const heartbeat = decodeIslandHeartbeat(bytes);
+			if (heartbeat) handlers.onHeartbeat?.(heartbeat);
 			break;
+		}
 		default: handlers.onState?.(decode(bytes)); break;
 	}
 }
@@ -75,6 +78,7 @@ export class NetphysClient {
 		// Replies are routed through here so a REDIRECT is handled by the transport, not the app.
 		this.routeHandlers = {
 			onState: (p) => this.handlers.onState?.(p),
+			onHeartbeat: (heartbeat) => this.handlers.onHeartbeat?.(heartbeat),
 			onReply: (r) => this.onReply(r),
 		};
 	}

@@ -105,10 +105,22 @@ pairs it with the island and action of the oldest open request for that gid.
 
 The page tells the authority's datagrams apart by exact size, then by class byte (byte 51, the top
 of `classOwner`). A 100-byte datagram is an EntityPacket. If its class is `command` (128) and its
-type (the low 16 bits of `subIndex`) is 1, it is a node's heartbeat. A command of any other type, or
-an unlisted class byte, reaches no handler, because a command reuses the pose bytes as data. Any other
-class is STATE. A 5-byte datagram is a reply, and a datagram of any other size reaches no handler.
-The page does not read heartbeats yet: the router only keeps them out of the STATE feed.
+`subIndex` is `0x00240001` (type 1, a 36-byte data run), it is a node's heartbeat. Any other command,
+or an unlisted class byte, reaches no handler, because a command reuses the pose bytes as data. Any
+other class is STATE. A 5-byte datagram is a reply, and a datagram of any other size reaches no
+handler.
+
+A node sends a heartbeat for each island it hosts every 125 ms: the zone, the node, the lease epoch
+and the tick. `net/authority-gaps.mjs` reads them. Trust is per island: the highest epoch wins, and a
+lower epoch comes from a fenced node, so it neither takes the island nor keeps it out of a gap. Lower
+epochs that keep coming through a whole gap mean that the epochs started again (a new cluster, or a
+restart without a lease), and they take the island. The timer is per node: an island is in an
+authority gap once the node it trusts has sent no heartbeat for 375 ms, so a heartbeat for any of the
+node's islands keeps all of them out of a gap. One lost heartbeat is no gap, and an island that never
+sends one never shows a gap. A dropped session does not reset the timer, so a gap across a reconnect
+is measured whole. During a gap the page keeps predicting, and the status line names the island.
+The page does not read the tick or the durable tick: without a lease the tick restarts with the
+node, and the durable tick is only the tick whose commit was tried.
 
 netphysd keeps a hold until a RELEASE commits, so every grab and release goes through
 `net/holds.mjs`. It sends RELEASE whenever the page lets go of a cube: when a GRAB is not COMMITTED
@@ -174,6 +186,10 @@ hold never carries the velocity of the hold before it. The look follows the
 - **Rotation predictor** — `net/entity_predict_rot.mjs` and `net/predict_rot_golden.csv`, emitted by
   contract-entity-packet and copied unchanged (2f942af). Update them by copying again, never by
   editing; `net/rotation-gate.mjs` holds the copy to the golden rows.
+- **Island heartbeat** — `net/entity_heartbeat.mjs` and `net/heartbeat_golden.csv`, emitted by
+  contract-entity-packet and copied unchanged (85641ab). Update them by copying again, never by
+  editing; `net/heartbeat-gate.mjs` holds the copy to the golden rows and checks the authority gaps
+  of `net/authority-gaps.mjs`.
 - **Packaging** — `tools/pack-web-assets.py` writes the site into FDB under `("web", …)`.
 - **Server** — the `fdbserver` HTTP/3 GET handler and the WebTransport authority path live in hidama
   (its edge-transport design and the fdbserver data-plane work); the FDB cluster, OpenBao and the fork
