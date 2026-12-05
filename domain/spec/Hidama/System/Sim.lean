@@ -535,9 +535,12 @@ def tickNode (cfg : SimConfig) (s : SimState) (index : Nat) : SimState :=
         .timeout node.id node.sequence
     else s.setNode index { clocked with waited := clocked.waited + 1 }
   | true, false, true =>
-    let s := s.setNode index clocked
+    let counted := match replica && cfg.countsFailedReads, clocked.observed with
+      | true, some _ => { clocked with misses := min (clocked.misses + 1) cfg.missThreshold }
+      | _, _ => clocked
+    let s := s.setNode index counted
     match replica with
-    | true => s.note cfg fun _ => .read node.id none node.misses
+    | true => s.note cfg fun _ => .read node.id none counted.misses
     | false => s
   | true, false, false =>
     let viewed := match replica, clocked.view.isEmpty with
