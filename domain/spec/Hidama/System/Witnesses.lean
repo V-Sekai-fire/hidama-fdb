@@ -6,8 +6,9 @@ Witness-DAG nodes, each with gold, invariant, planted-false controls and seeded 
 
 * `guarded-commit` — the write form over `Storage`: a claim commits, two writers begun on one
   snapshot cannot both commit, and an untracked read (the control) loses an update.
-* `lease-gold` — the rule-evaluated lease matches the `IslandLease` fold op by op; the epoch stays
-  monotone across release. Controls: the fence removed, and a release that restarts the epoch.
+* `lease-gold` — the rule-evaluated lease matches the `IslandLease` fold op by op, the takeover
+  included; the epoch stays monotone across release. Controls: the fence removed, a release that
+  restarts the epoch, and a takeover that keeps the epoch.
 * `at-most-one-writer` — under crash, partition, drop and `commitUnknown` schedules, no two nodes
   commit a tick under one island epoch, no node believes a commit that did not land, and the
   serialized history folds to the store. The same two controls must split the brain, and a driver
@@ -153,6 +154,7 @@ def opKind : Op → String
   | .transfer .. => "transfer"
   | .commit .. => "commit"
   | .release .. => "release"
+  | .takeover .. => "takeover"
 
 def leaseGoldNode : SysNode :=
   { name := "lease-gold", deps := ["guarded-commit"],
@@ -165,19 +167,24 @@ def leaseGoldNode : SysNode :=
         opCorpus.length },
     controls := [opGoldControl "control: fence removed diverges from the fold" (leaseProgram .removed .monotone),
                  opGoldControl "control: release resets the epoch to 1 diverges from the fold"
-                   (leaseProgram .ownerAndEpoch .resetsToOne)],
+                   (leaseProgram .ownerAndEpoch .resetsToOne),
+                 opGoldControl "control: a takeover that keeps the epoch diverges from the fold"
+                   (leaseProgram .ownerAndEpoch .monotone .keepsEpoch)],
     fuzz := { label := "fuzz: seeded op corpus, clean, every op kind both written and refused, controls diverge", run := do
       require (opCorpus.all fun s => opGold leaseProgram s.start s.ops) "a seeded op schedule diverged"
       let outcomes := opCorpus.flatMap foldOutcomes
-      let tally := ["claim", "renew", "transfer", "commit", "release"].map fun kind =>
+      let tally := ["claim", "renew", "transfer", "commit", "release", "takeover"].map fun kind =>
         let ofKind := outcomes.filter (opKind ·.1 == kind)
         (kind, countWhere ofKind (·.2), countWhere ofKind (!·.2))
       let oneSided := tally.filter fun (_, writes, refusals) => writes == 0 || refusals == 0
       let fenceless := countWhere opCorpus fun s => !opGold (leaseProgram .removed .monotone) s.start s.ops
       let resetting := countWhere opCorpus fun s => !opGold (leaseProgram .ownerAndEpoch .resetsToOne) s.start s.ops
+      let keeping := countWhere opCorpus fun s =>
+        !opGold (leaseProgram .ownerAndEpoch .monotone .keepsEpoch) s.start s.ops
       require oneSided.isEmpty s!"op kinds the corpus never both writes and refuses (kind, writes, refusals): {oneSided}"
-      require (fenceless > 0 && resetting > 0) s!"a control never diverged on the corpus ({fenceless}, {resetting})"
-      pure s!"{opCorpus.length} op schedules, (kind, writes, refusals) {tally}; controls diverge on {fenceless} and {resetting}" } }
+      require (fenceless > 0 && resetting > 0 && keeping > 0)
+        s!"a control never diverged on the corpus ({fenceless}, {resetting}, {keeping})"
+      pure s!"{opCorpus.length} op schedules, (kind, writes, refusals) {tally}; controls diverge on {fenceless}, {resetting} and {keeping}" } }
 
 /-! ## at-most-one-writer -/
 
@@ -383,6 +390,8 @@ where
     | .commit me e prevTick now ttl =>
       s!"int o = netphys::leaseCommitTick(tx, ZONE, {me}, {e}, {prevTick}, {now}, {ttl}, \{}).get();"
     | .release me e => s!"bool w = netphys::leaseRelease(tx, ZONE, {me}, {e}).get();"
+    | .takeover me o e t now ttl =>
+      s!"bool w = netphys::leaseTakeover(tx, ZONE, {me}, {o}, {e}, {t}, {now}, {ttl}).get();"
   result : Op → String
     | .claim .. => "c.claimed"
     | .commit .. => "o == netphys::LEASE_COMMITTED"

@@ -132,7 +132,7 @@ structure OpSched where
 /-- Draw bounds: the start record (owner, epoch, expiry, tick), then each op
     (aim, kind, me, other, epoch, prevTick, now, ttl). -/
 def recordDrawBounds : List Nat := [4, 4, 9, 4]
-def opDrawBounds : List Nat := [4, 10, 4, 4, 5, 5, 11, 4]
+def opDrawBounds : List Nat := [4, 11, 4, 4, 5, 5, 11, 4]
 def maximumOps : Nat := 12
 
 def recordOfDraws (draws : List Nat) : Record :=
@@ -141,7 +141,8 @@ def recordOfDraws (draws : List Nat) : Record :=
   | _ => { lease := { island := 0, owner := 0, epoch := 0, expiry := 0 }, tick := 0 }
 
 /-- One op from its draws. Three draws in four aim at the current holder (owner, epoch, tick), so
-    owner writes land and the fence is exercised from both sides. -/
+    owner writes land and the fence is exercised from both sides; a takeover by `other` aims at the
+    holder the same way. -/
 def opOfDraws (r : Record) (draws : List Nat) : Op :=
   match (draws.zip opDrawBounds).map fun (draw, bound) => draw % bound with
   | [aim, kind, me, other, epoch, prevTick, now, ttl] =>
@@ -154,7 +155,8 @@ def opOfDraws (r : Record) (draws : List Nat) : Op :=
     | 2 => .renew me epoch now ttl
     | 3 => .transfer me other epoch now ttl
     | 4 | 5 | 6 | 7 => .commit me epoch prevTick now ttl
-    | _ => .release me epoch
+    | 8 | 9 => .release me epoch
+    | _ => .takeover other me epoch prevTick now ttl
   | _ => .claim 0 0 0
 
 def opSchedOfDraws (startDraws : List Nat) (opDraws : List (List Nat)) : OpSched :=
@@ -170,6 +172,7 @@ def renderOp : Op → String
   | .transfer frm dst e now ttl => s!"transfer({frm},{dst},{e},{now},{ttl})"
   | .commit me e prevTick now ttl => s!"commit({me},{e},{prevTick},{now},{ttl})"
   | .release me e => s!"release({me},{e})"
+  | .takeover me o e t now ttl => s!"takeover({me},{o},{e},{t},{now},{ttl})"
 
 def parseOp (token : String) : Option Op := do
   let (name, args) ← parseCall token
@@ -179,6 +182,7 @@ def parseOp (token : String) : Option Op := do
   | "transfer", [frm, dst, e, now, ttl] => some (.transfer frm dst e now ttl)
   | "commit", [me, e, prevTick, now, ttl] => some (.commit me e prevTick now ttl)
   | "release", [me, e] => some (.release me e)
+  | "takeover", [me, o, e, t, now, ttl] => some (.takeover me o e t now ttl)
   | _, _ => none
 
 def OpSched.render (s : OpSched) : String :=
