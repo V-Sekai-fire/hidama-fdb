@@ -44,7 +44,7 @@ Basis (speculation): creators act as dungeon masters. They make any game with la
 - **Tier 0: fixed for the cluster's life.** A change re-forms FDB or migrates data. Every format carries a version.
   - FDB fork 8.0, `double`, 3 nodes. FDB's serializable commit is the only consensus.
   - The relational store v1. Every piece of state is a fact of a relation in the engine's store: poses, holds, leases, ghost logs, the node directory, accounts, rules, programs and blobs. Every relation's physical layout is a row of the `schema` relation.
-  - Keys and values are FDB standard tuple-layer tuples, the encoding that FDB's language bindings share (Python, Java, Go, Ruby, and the C++ `Tuple` of fdbclient). A key is (space, relation, key columns...). A value is (catalog version, value columns...).
+  - Keys and values are FDB standard tuple-layer tuples, the encoding that `design/tuple.md` defines and that the Java, Go and Ruby bindings and fdbclient's C++ `Tuple` share. A key is (space, relation, key columns...). A value is (catalog version, value columns...).
   - A space is one hosted place that runs one creator's game. Its zones are its islands. A space is one key range. Space 0 holds the platform's own relations (accounts, listings, the shared guests).
   - Any FDB client in any language reads and writes the store with its own tuple layer and the catalog. An absent attribute is a missing satellite fact, never a null.
   - The only fixed storage format is this layout and the meta-schema bootstrap (the catalog root). Ids are wide enough that no relation caps players, objects or islands.
