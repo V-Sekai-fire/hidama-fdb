@@ -18,10 +18,6 @@ export const CONFIG = Object.freeze({
 	// Honor the island-owner routing (discovery /owner + WT redirect). On by default when a discovery
 	// endpoint is configured; ?route=0 pins the client to the baked gateway (dev / single node).
 	route: (params.get("route") ?? "1") !== "0",
-	// The screen order of islands (net/island-layout.mjs), e.g. ?islands=7777,7778; null sorts by zone.
-	islands: params.has("islands")
-		? params.get("islands").split(",").map(Number).filter((zone) => Number.isInteger(zone) && zone > 0)
-		: null,
 });
 
 // The discovery /owner?zone=N URL, derived from the cert-hash discovery endpoint on the same origin.

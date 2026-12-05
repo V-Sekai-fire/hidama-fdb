@@ -1,5 +1,5 @@
-// Gates for the space view: the page draws every island its session receives, each at its own place
-// on screen, and a request or reply for a cube names that cube's island.
+// Gates for the space view: the page draws every island its session receives, so a request or reply
+// for a cube names that cube's island.
 // Run: node net/space-view.mjs
 
 import assert from "node:assert/strict";
@@ -7,25 +7,6 @@ import { suite } from "./check.mjs";
 import { Op, Outcome, decodeReply } from "./entity-packet.mjs";
 
 const { test, run } = suite("space view");
-
-test("every island the session receives gets its own place: a 2×2 grid in zone order", async () => {
-	const { islandLayout, ISLAND_SPACING_M } = await import("./island-layout.mjs");
-	const half = ISLAND_SPACING_M / 2;
-	const layout = islandLayout([7780, 7777, 7779, 7778]);
-	assert.deepEqual(layout.get(7777), [-half, 0, -half]);
-	assert.deepEqual(layout.get(7778), [half, 0, -half]);
-	assert.deepEqual(layout.get(7779), [-half, 0, half]);
-	assert.deepEqual(layout.get(7780), [half, 0, half]);
-	assert.deepEqual(islandLayout([7777]).get(7777), [0, 0, 0]);
-});
-
-test("?islands fixes the order and places islands not yet received", async () => {
-	const { islandLayout, ISLAND_SPACING_M } = await import("./island-layout.mjs");
-	const half = ISLAND_SPACING_M / 2;
-	const layout = islandLayout([7777], [7780, 7777]);
-	assert.deepEqual(layout.get(7780), [-half, 0, 0]);
-	assert.deepEqual(layout.get(7777), [half, 0, 0]);
-});
 
 function clientWithWriter(NetphysClient, handlers = {}) {
 	const client = new NetphysClient({ url: "https://127.0.0.1:7443/zone", discoveryUrl: "", certHashB64Url: "", zone: 7777, route: false }, handlers);

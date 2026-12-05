@@ -126,7 +126,6 @@
   import { SampleClock } from "./net/sample-clock.mjs";
   import { quatToCodes } from "./net/rot.mjs";
   import { registerWebMcpTools } from "./net/webmcp.mjs";
-  import { islandLayout, ISLAND_SPACING_M } from "./net/island-layout.mjs";
 
   const GRAB_RANGE = 0.28, CUBE = 0.18;
   const DT = 1 / 64; // 64 Hz, matching the hidama authoritative tick
@@ -169,7 +168,7 @@
       new BABYLON.Vector3(0, 0.9, 0), scene);
   camera.wheelPrecision = 40; camera.lowerRadiusLimit = 1.5; camera.upperRadiusLimit = 12;
   camera.attachControl(canvas, true);
-  document.getElementById("recenter").onclick = () => frameIslands();
+  document.getElementById("recenter").onclick = () => camera.setTarget(new BABYLON.Vector3(0, 0.9, 0));
 
   const key = new BABYLON.HemisphericLight("key", new BABYLON.Vector3(0.3, 1, 0.2), scene);
   key.intensity = 0.9;
@@ -184,9 +183,12 @@
   gridMat.wireframe = true; gridMat.disableLighting = true; gridMat.alpha = 0.5; grid.material = gridMat;
 
   // One box per cube of every island the session receives, keyed by (island zone, gid) because gids
-  // repeat across islands. Each box appears with its island's first authoritative frame.
+  // repeat across islands. Each box appears with its island's first authoritative frame, at its wire
+  // position. The guest builds every island at the sim origin today, so islands overlap until it
+  // places each one at its own position.
   const cubes = new Map();
   const cubeKeyOf = (zone, gid) => `${zone >>> 0}:${gid >>> 0}`;
+  const zonesDrawn = () => [...new Set([...cubes.values()].map((box) => box.metadata.zone))].sort((a, b) => a - b);
   function cubeFor(zone, gid) {
     const cubeKey = cubeKeyOf(zone, gid);
     let box = cubes.get(cubeKey);
@@ -197,25 +199,8 @@
     box.rotationQuaternion = BABYLON.Quaternion.Identity();
     box.isVisible = false; // hidden until its first authoritative STATE frame — no placeholder flash
     cubes.set(cubeKey, box);
-    if (!islandOffsets.has(zone)) placeIslands([...islandOffsets.keys(), zone]);
     applyScheme();
     return box;
-  }
-
-  // Where each island sits on screen (STOPGAP until PR E: see net/island-layout.mjs). A new island
-  // re-places them all, grows the ground and re-frames the camera; one island keeps the old view.
-  let islandOffsets = new Map();
-  const islandOffset = (zone) => islandOffsets.get(zone) ?? [0, 0, 0];
-  const islandReachM = () => Math.max(0, ...[...islandOffsets.values()].flatMap(([x, , z]) => [Math.abs(x), Math.abs(z)]));
-  function placeIslands(zones) {
-    islandOffsets = islandLayout(zones, CONFIG.islands);
-    ground.scaling.x = ground.scaling.z = grid.scaling.x = grid.scaling.z = Math.max(1, (islandReachM() + 3) / 5);
-    frameIslands();
-  }
-  function frameIslands() {
-    camera.radius = 4.5 + islandReachM() * 2.4;
-    camera.upperRadiusLimit = Math.max(12, camera.radius * 1.5);
-    camera.setTarget(new BABYLON.Vector3(0, 0.9, 0));
   }
 
   // Apply the active design-scheme colours to the 3D scene. When frozen (authority down) the cubes are
@@ -230,9 +215,9 @@
     gridMat.emissiveColor = color3("--color-rule", "#2a3670");
     const pal = palette();
     const grey = new BABYLON.Color3(0.25, 0.26, 0.28);
-    const islandSlots = [...islandOffsets.keys()];
+    const zones = zonesDrawn();
     cubes.forEach((box) => {
-      const hue = box.metadata.gid - 1 + 5 * Math.max(0, islandSlots.indexOf(box.metadata.zone));
+      const hue = box.metadata.gid - 1 + 5 * zones.indexOf(box.metadata.zone); // each island its own colours
       const base = BABYLON.Color3.FromHexString(pal[hue % pal.length]);
       const m = box.material;
       if (frozen) { m.diffuseColor = grey; m.emissiveColor = grey.scale(0.1); m.alpha = 0.55; }
@@ -370,18 +355,13 @@
     return c > 32767 ? 32767 : c < -32768 ? -32768 : c;
   };
   // Stream every held cube's transform upstream so the other sessions reconcile it from the feed.
-  // A box's pose in the canonical wire frame of its own island: the island's screen place taken off again.
-  function islandLocalPose(box) {
-    const wire = babylonToWire(box.position, box.rotationQuaternion ?? BABYLON.Quaternion.Identity());
-    const offset = islandOffset(box.metadata.zone);
-    return { posAxes: wire.posAxes.map((c, axis) => c - offset[axis]), quat: wire.quat };
-  }
   function streamMine() {
     if (netStatus !== Status.up || !client.writer) return;
     for (const box of mine.values()) {
       const { zone, gid } = box.metadata;
       const v = box.metadata.vel || BABYLON.Vector3.Zero();
-      const wire = islandLocalPose(box);
+      // Babylon mesh pose/vel -> canonical wire frame before encoding.
+      const wire = babylonToWire(box.position, box.rotationQuaternion ?? BABYLON.Quaternion.Identity());
       const wireVel = babylonToWire(v, BABYLON.Quaternion.Identity()).posAxes;
       const posUm = wire.posAxes.map((c) => BigInt(Math.round(c * UM)));
       client.sendState(gid, PLAYER, posUm, [velCode(wireVel[0]), velCode(wireVel[1]), velCode(wireVel[2])],
@@ -400,8 +380,7 @@
       const t = feed.get(zone, gid); if (!t || !t.seen) continue;
       const lag = sampleClock.lagTicks(zone, gid, performance.now(), DT * 1000, 20);
       const { posM, quat, atRest } = t.predict(lag);
-      const offset = islandOffset(zone);
-      const b = wireToBabylon(posM.map((c, axis) => c + offset[axis]), quat); // island-local wire pose -> its screen place, Babylon frame
+      const b = wireToBabylon(posM, quat); // canonical wire pose -> Babylon render frame
       const target = b.pos, targetQ = b.quat;
       if (!box.isVisible) { // first authoritative frame: reveal at the exact pose, no smear
         box.isVisible = true; box.position.copyFrom(target); box.rotationQuaternion = targetQ;
@@ -433,7 +412,7 @@
       : netStatus === Status.connecting ? "connecting to authority…"
       : netStatus === Status.reconnecting ? `reconnecting… · attempt ${client.attempt}`
       : "<b>no WebTransport</b> · frozen";
-    statEl.innerHTML = `islands <b>${islandOffsets.size}</b> · cubes <b>${cubes.size}</b> · held <b>${held}</b> · ${engine.getFps().toFixed(0)} fps<br>${mode}`;
+    statEl.innerHTML = `islands <b>${zonesDrawn().length}</b> · cubes <b>${cubes.size}</b> · held <b>${held}</b> · ${engine.getFps().toFixed(0)} fps<br>${mode}`;
   }, 250);
 
   // WebXR immersive-VR with controller grab/throw — runs on the Steam Frame's on-device browser. The
@@ -503,10 +482,10 @@
   const cubeAt = (index) => [...cubes.values()][index];
   if (modelContext) registerWebMcpTools(modelContext, {
     status: () => ({ authorityOnline: netStatus === Status.up, gatewayUrl: CONFIG.url, zone: CONFIG.zone,
-      islands: [...islandOffsets.keys()], playerId: PLAYER }),
+      islands: zonesDrawn(), playerId: PLAYER }),
     cubes: () => [...cubes.values()].flatMap((box, index) => !box.isVisible ? [] : [{
       index, zone: box.metadata.zone, gid: box.metadata.gid,
-      positionMetres: islandLocalPose(box).posAxes,
+      positionMetres: babylonToWire(box.position, BABYLON.Quaternion.Identity()).posAxes,
       heldBy: { me: "you", remote: "other" }[box.metadata.held] ?? null,
     }]),
     grab: (index) => new Promise((resolve) => {
