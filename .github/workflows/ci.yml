@@ -53,12 +53,11 @@ jobs:
       - uses: actions/checkout@v4
       - name: Shellcheck the lab scripts
         run: shellcheck -x lab/*.sh
-      - name: Verify the lab's systemd user units
+      - name: Verify the lab's systemd user units, as lab.sh install lays them out
         run: |
           # systemd-analyze --user needs a runtime directory, and a runner has no user session.
           export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-$(mktemp -d)}"
-          mkdir -p "$HOME/.config/systemd/user"
-          cp lab/units/* "$HOME/.config/systemd/user/"
+          lab/lab.sh install
           systemd-analyze --user verify hidama-lab-fdb@0.service hidama-lab-netphysd@0.service \
             hidama-lab-page.service hidama-lab-node0.slice hidama-lab-node1.slice hidama-lab-node2.slice \
             hidama-lab.target

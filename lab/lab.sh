@@ -106,7 +106,7 @@ install_lab() {
 	cp "$here/node.sh" "$here/lab.sh" "$here/lab.env" "$here/serve.mjs" "$LAB_STATE/bin/"
 	[ ! -f "$here/proof.mjs" ] || cp "$here/proof.mjs" "$LAB_STATE/bin/"
 	cp "$here"/units/* "$units_dir/"
-	units daemon-reload
+	units daemon-reload 2>/dev/null || say "no systemd user manager here: the units are installed, not loaded"
 	say "installed node.sh into $LAB_STATE/bin and the units into $units_dir"
 }
 
