@@ -144,7 +144,7 @@
   import { cubeSandboxProbe } from "./net/probe.mjs";
   import { quatToCodes } from "./net/rot.mjs";
   import { Holds } from "./net/holds.mjs";
-  import { capsuleShadowLighting, capsuleShadowPlugin, capsuleShadowUniforms, fitCapsuleToBox } from "./net/capsule-shadow.mjs";
+  import { capsuleShadowRenderer } from "./net/capsule-shadow.mjs";
   import { PosePacer } from "./net/pose-pacer.mjs";
   import { HeldCubePrediction, tickAt, positionAtTickStartUm } from "./net/held-cube-prediction.mjs";
   import { PointerVelocity } from "./net/pointer-velocity.mjs";
@@ -201,7 +201,7 @@
 
   const ground = BABYLON.MeshBuilder.CreateGround("ground", { width: 10, height: 10 }, scene);
   const gmat = new BABYLON.StandardMaterial("gmat", scene); ground.material = gmat;
-  capsuleShadowPlugin(BABYLON, gmat, capsuleShadowUniformsFor);
+  const capsuleShadows = capsuleShadowRenderer(BABYLON, scene, camera, { sun, sky: key, ground, casters: () => [...cubes.values()].map(shadowCaster) });
   const grid = BABYLON.MeshBuilder.CreateGround("grid", { width: 10, height: 10, subdivisions: 20 }, scene);
   grid.position.y = 0.001;
   const gridMat = new BABYLON.StandardMaterial("gm", scene);
@@ -220,7 +220,7 @@
     if (box) return box;
     box = BABYLON.MeshBuilder.CreateBox("cube" + cubeKey, { size: CUBE }, scene);
     box.material = new BABYLON.StandardMaterial("cm" + cubeKey, scene);
-    capsuleShadowPlugin(BABYLON, box.material, capsuleShadowUniformsFor);
+    capsuleShadows.addReceiver(box, cubeKey);
     box.metadata = { held: null, zone, gid, cubeKey };
     box.rotationQuaternion = BABYLON.Quaternion.Identity();
     box.isVisible = false; // hidden until its first authoritative STATE frame — no placeholder flash
@@ -504,20 +504,9 @@
     statEl.innerHTML = `islands <b>${zonesDrawn().length}</b> · cubes <b>${cubes.size}</b> · held <b>${held}</b> · ${engine.getFps().toFixed(0)} fps<br>${mode}`;
   }, 250);
 
-  // Capsule shadows: each drawn cube casts from a capsule fitted to it. A camera draws after every
-  // onBeforeRender observer, the VR grip's too, so the capsules follow the poses drawn this frame.
-  const CUBE_HALF_EXTENTS = { x: CUBE / 2, y: CUBE / 2, z: CUBE / 2 };
-  let shadowCasters = [], shadowLighting = capsuleShadowLighting(sun.direction, sun.intensity, key.intensity);
-  scene.onBeforeCameraRenderObservable.add(() => {
-    shadowCasters = [...cubes.values()].filter((box) => box.isVisible).map((box) => fitCapsuleToBox(
-      { key: box.metadata.cubeKey, position: box.position, rotation: box.rotationQuaternion, halfExtents: CUBE_HALF_EXTENTS }));
-    shadowLighting = capsuleShadowLighting(sun.direction, sun.intensity, key.intensity);
-  });
-  // The ground takes the capsules nearest the camera, and a cube those nearest to it.
-  function capsuleShadowUniformsFor(mesh) {
-    const cubeKey = mesh.metadata?.cubeKey;
-    const point = cubeKey === undefined ? scene.activeCamera.globalPosition : mesh.position;
-    return capsuleShadowUniforms(shadowCasters, point, cubeKey, shadowLighting);
+  // Each drawn cube casts a capsule shadow, fitted to it as a box.
+  function shadowCaster(box) {
+    return { key: box.metadata.cubeKey, position: box.position, rotation: box.rotationQuaternion, halfExtents: { x: CUBE / 2, y: CUBE / 2, z: CUBE / 2 }, mesh: box };
   }
 
   // WebXR immersive-VR with controller grab/throw — runs on the Steam Frame's on-device browser. The

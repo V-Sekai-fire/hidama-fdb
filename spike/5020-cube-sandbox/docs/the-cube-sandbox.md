@@ -217,17 +217,26 @@ hold never carries the velocity of the hold before it. The look follows the
 
 Every drawn cube casts a capsule shadow on the ground and on the other cubes (`net/capsule-shadow.mjs`).
 The page fits a capsule to each cube: the tapered capsule of Godot PR 116707, with a top radius, a
-bottom radius and a mid height. A cube is the same at both ends, so its two radii are equal. Each pixel
-of a receiver looks from its own point along two cones. The direct cone points at the sun. Its
-half-angle is half the sun's source angle (`SUN_SOURCE_ANGLE_DEGREES`, 8), so the penumbra widens as
-the gap from caster to receiver grows. The sky cone points straight up and is broad
-(`SKY_CONE_HALF_ANGLE_DEGREES`, 20). It darkens the ground under a cube, and under a held cube it shows
-where the cube falls. The sky shadow is never darker than `SKY_MINIMUM_VISIBILITY` (0.25). Each capsule
-hides the part of a cone that a sphere covers: the sphere at the capsule's point nearest the cone's
-axis. Before that, a cheap test of the cone against the sphere that bounds the capsule skips every
-capsule that cannot shade the pixel, so most pixels evaluate none. A receiver takes the 16 capsules nearest to it (`CAPSULE_SHADOW_CAP`). For the ground, these are
-the capsules nearest the camera. A cube never shadows itself. The shadow is computed in the material's
-fragment shader, so there is no shadow mesh to pick or to cast a shadow.
+bottom radius and a mid height. A cube is the same at both ends, so its two radii are equal. A capsule
+with equal radii occludes as one ellipsoid, a sphere scaled along the capsule's axis. A tapered capsule
+occludes as a row of spheres whose radii follow the taper. Each occluder darkens two terms at a receiver
+point. The ambient term is the share of the cosine-weighted hemisphere that the sphere covers, a closed
+form; it fades to 0 at `AMBIENT_REACH_RADII` (4) radii and is never darker than `SKY_MINIMUM_VISIBILITY`
+(0.25). The direct term is the share of a cone toward the sun that the sphere covers. The cone's
+half-angle is half the sun's source angle (`SUN_SOURCE_ANGLE_DEGREES`, 8), so the penumbra widens as the
+gap from caster to receiver grows. That share comes from a table, `net/cone-occlusion-table.mjs`, which
+`net/cone-occlusion-table-generator.mjs` writes with a fixed quadrature, one slice per cone angle. An
+ellipsoid is tested in the space where it is a sphere: the cone's direction is squashed with it, and
+its angle is kept. The visibilities of the occluders multiply.
+
+The terms are drawn into a target with a quarter of the screen's pixels, half as wide and half as
+high, and the materials of the ground and the cubes read it back with a plain bilinear upscale. The
+target is cut into tiles of 16 pixels. Each frame the page lists, for each tile, the occluders whose
+spheres of influence meet the box around the tile's own pixels, on the ground or on a cube, and a pixel
+evaluates only those. The target draws again only when the view, the light or an occluder changes. Up
+to 32 occluders are drawn, the nearest to the camera (`OCCLUDER_CAP`). A cube never shadows itself.
+The shadows are drawn for the page's own camera only, so immersive VR shows none. There is no shadow
+mesh to pick or to cast a shadow.
 
 Every held cube shows who holds it: an outline of the cube and a tag above it, both in the holder's
 color. The tag says "you" for this page's player, and for any other player the hex id that the
@@ -269,12 +278,14 @@ each cube's `holderId` beside `heldBy`.
   editing; `net/tick-gate.mjs` holds the copy to the golden rows and checks the frames ordered by
   tick, the forgotten ticks and the push's tick. `net/prop-payload-gate.mjs` checks that the page's
   codec reads and writes a prop's payload only through the copy.
-- **Capsule shadows** — `net/capsule-shadow.mjs` fits a capsule to each cube, chooses each receiver's
-  capsules and holds the shader. `net/capsule-shadow-gate.mjs` runs the shader's own occlusion text
-  in node. It checks a capsule on and off the cone's axis, a taper, the direct and sky cones, the
-  penumbra against distance, a receiver inside a capsule, the cap, and no shadow of a cube on itself.
-  It also counts the capsule evaluations of each ground pixel over a fixed scene and the page's camera,
-  against a budget of one, and checks that the cone test skips only capsules that hide nothing.
+- **Capsule shadows** — `net/capsule-shadow.mjs` fits occluders to each cube, lists each tile's
+  occluders, draws the quarter-resolution target and holds its shaders.
+  `net/cone-occlusion-table-generator.mjs` writes the cone table. `net/capsule-shadow-gate.mjs` runs
+  the shader's own occlusion text in node. It checks a sphere on and off the cone's axis, a taper, an
+  ellipsoid, the direct cone toward the sun, the penumbra against distance, the ambient closed form, the
+  table against the generator and the closed-form limits, the cap, and no shadow of a cube on itself.
+  Over a fixed scene and the page's camera, it checks that each tile lists every occluder that darkens
+  its pixels, and that a screen pixel evaluates at most 0.25 occluders on average.
 - **Probe** — `net/probe.mjs` puts a read-only `globalThis.cubeSandbox` on the page for tests and
   the lab's per-island counts: `islandAuthority()` is the heartbeat report of each island and
   `freezeMeter()` its corrections. `net/probe-gate.mjs` holds its shape.
