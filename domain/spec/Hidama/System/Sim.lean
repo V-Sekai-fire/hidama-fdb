@@ -593,7 +593,8 @@ def completeInput (cfg : SimConfig) (s : SimState) (source sequence : Nat) (requ
         (node.holds.map (fun h => if hit h then change h else h)).filter (fun h => !hit h || keep h) }
     | none => state
   let reached (state : SimState) (stored : StoreOutcome) (told : ReplyOutcome) : SimState :=
-    state.note cfg fun _ => .commit source sequence stored told (islandFacts leaseSchema state.store (toString cfg.island))
+    state.note cfg fun _ => .commit source sequence stored told
+      (islandFacts (leaseSchema ++ [inputSchema]) state.store (toString cfg.island))
   match (s.node index).cut, injected with
   | true, _ => s.note cfg fun _ => .dropCommit source sequence
   | false, some false => reached s .lost .unknown
@@ -613,7 +614,8 @@ def complete (cfg : SimConfig) (s : SimState) (source sequence : Nat) (request :
   let answer (state : SimState) (outcome : ReplyOutcome) (view : List Fact) : SimState :=
     { state with pending := state.pending ++ [.reply source sequence request outcome view] }
   let reached (state : SimState) (stored : StoreOutcome) (told : ReplyOutcome) : SimState :=
-    state.note cfg fun _ => .commit source sequence stored told (islandFacts leaseSchema state.store (toString cfg.island))
+    state.note cfg fun _ => .commit source sequence stored told
+      (islandFacts (leaseSchema ++ [inputSchema]) state.store (toString cfg.island))
   match (s.node (source - 1)).cut, injected with
   | true, _ => s.note cfg fun _ => .dropCommit source sequence
   | false, some false => answer (reached s .lost .unknown) .unknown []
