@@ -54,7 +54,7 @@ check_node() {
 prefetch() {
 	mkdir -p "$LAB_STATE/gcroots" "$LAB_STATE/pinned" "$LAB_STATE/vendor-cache"
 	local name path
-	for name in fdbserver netphysd seed netphys_wtclient bwrap shellcheck; do
+	for name in fdbserver netphysd seed netphys_wtclient bwrap shellcheck playwright playwright_browsers; do
 		path="LAB_STORE_$name"
 		nix-store --add-root "$LAB_STATE/gcroots/$name" --indirect --realise "${!path}" >/dev/null
 	done
@@ -88,7 +88,7 @@ pin() { # kind name path hash: the NAR hash of a store path, or the SHA-256 of a
 	{
 		echo "# hidama lab offline lock: written by lab.sh pin, checked by lab.sh check-offline"
 		echo "# kind name path hash"
-		for name in fdbserver netphysd seed netphys_wtclient bwrap shellcheck; do
+		for name in fdbserver netphysd seed netphys_wtclient bwrap shellcheck playwright playwright_browsers; do
 			target="$(readlink -f "$LAB_STATE/gcroots/$name")"
 			echo "store $name $target $(nix-store --query --hash "$target")"
 		done
@@ -468,6 +468,10 @@ page) page "$@" ;;
 check-offline) check_offline ;;
 offline-gates) offline_gates ;;
 observe) "$node_sh" observe "${LAB_NODES[0]}" "$@" ;;
-proof) "$LAB_NODE_ENV/bin/node" "$here/proof.mjs" "$@" ;;
+proof)
+	LAB_PLAYWRIGHT_CORE="$(readlink -f "$LAB_STATE/gcroots/playwright")/lib/node_modules/playwright-core" \
+		PLAYWRIGHT_BROWSERS_PATH="$(readlink -f "$LAB_STATE/gcroots/playwright_browsers")" \
+		"$LAB_NODE_ENV/bin/node" "$here/proof.mjs" "$@"
+	;;
 *) die "unknown command '$command'" ;;
 esac
