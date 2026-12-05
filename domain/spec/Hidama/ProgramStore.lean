@@ -184,12 +184,95 @@ def assembleBlob (catalog : Catalog) (rows : Rows) (space : Nat) (address : List
     else if table.any (fun item => chunkMaximum < item.2) then .error .chunkOversize
     else (gatherChunks catalog rows space table).map List.flatten
 
-def loadRow (_catalog : Catalog) (_rows : Rows) (row : Row) : Except Refusal Program :=
-  .ok { space := row.space, program := 0, kind := .resolved, version := 0, address := [], content := [] }
+def loadRow (catalog : Catalog) (rows : Rows) (row : Row) : Except Refusal Program :=
+  match hasHeading catalog programLayout row, row.key, row.value with
+  | true, [.integer program], .integer kindNumber :: .integer version :: .bytes address :: _ =>
+      match ProgramKind.ofNumber kindNumber with
+      | none => .error .unknownKind
+      | some kind =>
+          if address.length ≠ idLength then .error .addressLength
+          else match assembleBlob catalog rows row.space address with
+            | .ok content => .ok { space := row.space, program, kind, version, address, content }
+            | .error reason => .error reason
+  | _, _, _ => .error .notProgram
 
 def loadProgram (catalog : Catalog) (rows : Rows) (key : Key) (value : Val) : Except Refusal Program :=
   match decodeRow catalog key value with
   | some row => loadRow catalog rows row
   | none => .error .undecodable
+
+/-! ## Proofs -/
+
+theorem gatherChunks_ok {catalog : Catalog} {rows : Rows} {space : Nat} :
+    ∀ {table : List (ChunkId × Nat)} {parts : List (List UInt8)},
+      gatherChunks catalog rows space table = .ok parts →
+      parts.map sha512_256 = table.map (·.1) ∧ parts.map List.length = table.map (·.2)
+  | [], parts, h => by
+      simp only [gatherChunks, Except.ok.injEq] at h; subst h; simp
+  | (id, size) :: rest, parts, h => by
+      unfold gatherChunks at h
+      split at h
+      · simp at h
+      · rename_i content hfound
+        split at h
+        · simp at h
+        · rename_i hid
+          split at h
+          · simp at h
+          · rename_i hsize
+            cases hrest : gatherChunks catalog rows space rest with
+            | error reason => simp [hrest, Except.map] at h
+            | ok tail =>
+                simp only [hrest, Except.map, Except.ok.injEq] at h
+                subst h
+                obtain ⟨hids, hsizes⟩ := gatherChunks_ok hrest
+                simp_all
+
+/-- A loaded program's content is its index's chunks in end-offset order; each chunk hashes to the
+    id the index names and has the size it gives, and the index hashes to the address. -/
+theorem loadRow_ok {catalog : Catalog} {rows : Rows} {row : Row} {program : Program}
+    (h : loadRow catalog rows row = .ok program) :
+    program.kind = .resolved ∧ program.address.length = idLength ∧ program.space = row.space ∧
+      sha512_256 (caibxOf (tableOfItems 0 (indexItems catalog rows row.space program.address))) =
+        program.address ∧
+      ∃ parts : List (List UInt8), parts.map sha512_256 =
+          (tableOfItems 0 (indexItems catalog rows row.space program.address)).map (·.1) ∧
+        parts.map List.length =
+          (tableOfItems 0 (indexItems catalog rows row.space program.address)).map (·.2) ∧
+        program.content = parts.flatten := by
+  unfold loadRow at h
+  split at h
+  · split at h
+    · simp at h
+    · rename_i kind hkind
+      split at h
+      · simp at h
+      · rename_i hlength
+        split at h
+        · rename_i content hcontent
+          simp only [Except.ok.injEq] at h
+          subst h
+          unfold assembleBlob at hcontent
+          simp only at hcontent
+          split at hcontent
+          · simp at hcontent
+          · split at hcontent
+            · simp at hcontent
+            · split at hcontent
+              · simp at hcontent
+              · rename_i haddress
+                split at hcontent
+                · simp at hcontent
+                · simp only [Except.map] at hcontent
+                  split at hcontent
+                  · simp at hcontent
+                  · rename_i parts hgather
+                    simp only [Except.ok.injEq] at hcontent
+                    obtain ⟨hids, hsizes⟩ := gatherChunks_ok hgather
+                    refine ⟨?_, by simpa using hlength, rfl, by simpa using haddress, parts, hids, hsizes,
+                      hcontent.symm⟩
+                    cases kind; rfl
+        · simp at h
+  · simp at h
 
 end Hidama.ProgramStore

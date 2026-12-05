@@ -6,7 +6,8 @@ import Hidama.Casync
 
 A faithful port of fz's casync asset layer (`contrib/fz/src/casync`, from entities-godot's
 `multiplayer_fabric_asset`) onto hidama's ETNF-on-FoundationDB design — no SQLite, no in-memory
-`std::map`. The whole casync pipeline is modelled, not sketched:
+`std::map`. The whole casync pipeline is modelled, not sketched. The hash, the chunker and the caibx
+index live in `Hidama/Casync.lean`, shared with the program store; the chunker cuts where desync does:
 
 * **SHA-512/256** (FIPS 180-4) — the real 80-round compression with the `K512` constants and the
   SHA-512/256 IV, 256-bit truncation; validated below against the published `"abc"` test vector. This
@@ -171,26 +172,26 @@ def Fetch.result (f : Fetch) : Option (List UInt8) := if f.err then none else ga
 #guard rleDec (rleEnc [5,5,5,7,7,7,7]) == [5,5,5,7,7,7,7]
 #guard (rleEnc [9,9,9]).length < ([9,9,9] : List UInt8).length * 2  -- it actually compresses runs
 
-private def P : List UInt8 := [0x11,0x22,0x33,0x44,0x55,0x66,0x77,0x88,0x99,0xaa]
+private def P : List UInt8 := (List.range 100).map fun index => UInt8.ofNat (index * 37 + 11)
 private def A : List UInt8 := P ++ [0xAA,0xBB,0xCC]
 private def B : List UInt8 := P ++ [0xDD,0xEE]
-private def spansA : List (List UInt8) := chunkSpans A 1 8 4
-private def spansB : List (List UInt8) := chunkSpans B 1 8 4
+private def spansA : List (List UInt8) := chunkSpans A 48 64 4
+private def spansB : List (List UInt8) := chunkSpans B 48 64 4
 
 -- The buzhash chunker partitions the blob (nothing added or lost).
 #guard spansA.flatten == A
 -- Content-defined boundaries: A and B share the same first chunk (determined by the common prefix).
 #guard spansA.head! == spansB.head!
 -- Round-trip through the full pipeline: chunk → hash → compress → caibx → parse → decompress → verify.
-#guard (let (s, r) := putBlob [] A 1 4 8 4; getBlob s r == some A)
-#guard (let (s, r) := putBlob [] B 1 4 8 4; getBlob s r == some B)
+#guard (let (s, r) := putBlob [] A 48 56 64 4; getBlob s r == some A)
+#guard (let (s, r) := putBlob [] B 48 56 64 4; getBlob s r == some B)
 -- Content-addressing invariant: every stored chunk decompresses to content whose digest is its key.
-#guard (let (s, _) := putBlob [] A 1 4 8 4
+#guard (let (s, _) := putBlob [] A 48 56 64 4
         spansA.all (fun c => match Store.get s (chunkKey (sha512_256 c)) with
                              | some comp => rleDec comp == c && sha512_256 (rleDec comp) == sha512_256 c
                              | none => false))
 -- Integrity: tampering a stored chunk makes the read fail — never returns corrupt bytes.
-#guard (let (s, r) := putBlob [] A 1 4 8 4
+#guard (let (s, r) := putBlob [] A 48 56 64 4
         getBlob (Store.set s (chunkKey (sha512_256 spansA.head!)) (rleEnc [0x00])) r == none)
 -- Dedup: A and B together yield more chunk-instances than distinct ids (the shared chunk stored once).
 private def nubF [BEq α] : Nat → List α → List α
@@ -199,12 +200,12 @@ private def nubF [BEq α] : Nat → List α → List α
   | fuel + 1, a :: t => a :: nubF fuel (t.filter (· != a))
 private def distinctIds (xs : List (List UInt8)) : Nat := (nubF xs.length (xs.map sha512_256)).length
 #guard distinctIds (spansA ++ spansB) < spansA.length + spansB.length
-#guard (let s := (putBlob (putBlob [] A 1 4 8 4).1 B 1 4 8 4).1
+#guard (let s := (putBlob (putBlob [] A 48 56 64 4).1 B 48 56 64 4).1
         (Store.get s (chunkKey (sha512_256 spansA.head!))).isSome)
 
 -- caibx index round-trips (header magics, increasing offsets, sizes).
 #guard (let t := spansA.map (fun c => (sha512_256 c, c.length))
-        caibxParse (caibxWrite t 1 4 8) == some t)
+        caibxParse (caibxWrite t 48 56 64) == some t)
 -- A non-caibx blob is rejected.
 #guard (caibxParse [0,1,2,3] == none)
 
@@ -215,21 +216,21 @@ private def anId : ChunkId := sha512_256 [1,2,3]
 #guard decodeMsg (encodeMsg (Msg.rep anId [9,9,9])) == some (Msg.rep anId [9,9,9])
 
 -- Fetch against a complete peer reassembles the blob in one round; no error.
-#guard (let (peer, root) := putBlob [] A 1 4 8 4
+#guard (let (peer, root) := putBlob [] A 48 56 64 4
         match Store.get peer (assetKey root), Fetch.init (Store.get peer (assetKey root)).get! with
         | some _, some f0 =>
             let f1 := fetchRound f0 peer
             f1.complete && !f1.err && f1.result == some A
         | _, _ => false)
 -- Fetch against a peer missing a chunk fails cleanly (the CHUNK_MISSING path).
-#guard (let (peer, root) := putBlob [] A 1 4 8 4
+#guard (let (peer, root) := putBlob [] A 48 56 64 4
         match Fetch.init (Store.get peer (assetKey root)).get! with
         | some f0 =>
             let holed := Store.clear peer (chunkKey (sha512_256 spansA.head!))
             (fetchRound f0 holed).err
         | none => false)
 -- A corrupt CHUNK_REPLY is rejected by the digest verify.
-#guard (let (peer, root) := putBlob [] A 1 4 8 4
+#guard (let (peer, root) := putBlob [] A 48 56 64 4
         match Fetch.init (Store.get peer (assetKey root)).get! with
         | some f0 => (f0.take [Msg.rep (sha512_256 spansA.head!) (rleEnc [0xEE])]).err
         | none => false)

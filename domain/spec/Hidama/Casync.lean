@@ -137,38 +137,39 @@ def discriminatorOf (avg : Nat) : Nat :=
   let a := Float.ofNat avg
   (a / (-1.42888852e-7 * a + 1.33237515)).toUInt64.toNat
 
--- The real discriminator (avg = 64 KiB ⇒ ~49535). `Float` keeps it off the `#guard`-evaluated path,
--- so evaluated `chunkSpans` takes an explicit integer discriminator and `chunkSpansAvg` (below) is
--- the real entry point. Diffing a static desync-release `.caibx`'s chunk-id hexes against this port
--- is the remaining true-golden gate (desync is not installed on this box).
-#eval discriminatorOf 65536
+def windowSize : Nat := 48
 
-/-- Content-defined chunk boundaries, exactly `chunk_spans`: a 48-byte buzhash window, cut when the
-    chunk reaches `max` or `h % disc == disc-1`, never below `min`. Returns the chunk byte-lists. -/
-def chunkSpans (data : List UInt8) (min max disc : Nat) : List (List UInt8) := Id.run do
-  let arr := data.toArray
-  let mut spans : List (List UInt8) := []
-  let mut cur : List UInt8 := []
-  let mut h : UInt32 := 0
-  let mut window : Array UInt8 := Array.replicate 48 0
-  let mut widx : Nat := 0
-  let mut len : Nat := 0
-  for i in [0:arr.size] do
-    let outB := window[widx]!
-    let inB := arr[i]!
-    window := window.set! widx inB
-    widx := (widx + 1) % 48
-    h := rol32 h 1 ^^^ rol32 (kBuzhashTable[outB.toNat]!) 48 ^^^ kBuzhashTable[inB.toNat]!
-    cur := inB :: cur
-    len := len + 1
-    if Nat.blt len min then
-      pure ()
-    else if Nat.ble max len || (disc != 0 && h % UInt32.ofNat disc == UInt32.ofNat disc - 1) then
-      spans := cur.reverse :: spans
-      cur := []; h := 0; window := Array.replicate 48 0; widx := 0; len := 0
-  if !cur.isEmpty then
-    spans := cur.reverse :: spans
-  return spans.reverse
+def isBoundary (hash : UInt32) (discriminator : Nat) : Bool :=
+  discriminator != 0 && hash % UInt32.ofNat discriminator == UInt32.ofNat discriminator - 1
+
+/-- The length of the chunk that starts at `start`, as desync's `Chunker.Next` (chunker.go, v1.1.5)
+    cuts it. The hash is seeded over the 48 bytes before `minimum`, so a cut can fall exactly at
+    `minimum`; desync refuses a `minimum` below 48. -/
+def cutLength (bytes : Array UInt8) (start minimum maximum discriminator : Nat) : Nat := Id.run do
+  let remaining := bytes.size - start
+  if remaining ≤ minimum then return remaining
+  let limit := Nat.min remaining maximum
+  let mut hash : UInt32 := 0
+  for index in [0:windowSize] do
+    hash := hash ^^^ rol32 kBuzhashTable[bytes[start + minimum - windowSize + index]!.toNat]! (windowSize - index - 1)
+  if isBoundary hash discriminator then return minimum
+  for position in [minimum:limit] do
+    hash := rol32 hash 1 ^^^ rol32 kBuzhashTable[bytes[start + position - windowSize]!.toNat]! windowSize ^^^
+      kBuzhashTable[bytes[start + position]!.toNat]!
+    if isBoundary hash discriminator then return position + 1
+  return limit
+
+/-- Content-defined chunks, as desync cuts them; `minimum` must be at least `windowSize`. -/
+def chunkSpans (data : List UInt8) (minimum maximum discriminator : Nat) : List (List UInt8) := Id.run do
+  let bytes := data.toArray
+  let mut spans : Array (List UInt8) := #[]
+  let mut start := 0
+  for _ in [0:bytes.size] do
+    if start < bytes.size then
+      let length := cutLength bytes start minimum maximum discriminator
+      spans := spans.push (bytes.extract start (start + length)).toList
+      start := start + length
+  return spans.toList
 
 /-- Real entry point: the discriminator comes from `avg` via the desync float formula (default
     min/avg/max = 16 KiB / 64 KiB / 256 KiB). Not on the `#guard` path (it uses `Float`). -/
@@ -194,7 +195,7 @@ def tableBytes : Nat → List (ChunkId × Nat) → List UInt8
 
 def caibxWrite (table : List (ChunkId × Nat)) (cmin cavg cmax : Nat) : List UInt8 :=
   u64le CA_FORMAT_INDEX_SIZE ++ u64le CA_FORMAT_INDEX ++
-    u64le (CA_FORMAT_SHA512_256 + CA_FORMAT_EXCLUDE_NODUMP) ++
+    u64le (CA_FORMAT_SHA512_256 + CA_FORMAT_EXCLUDE_NODUMP + CA_FORMAT_EXCLUDE_FILE) ++
     u64le cmin ++ u64le cavg ++ u64le cmax ++ u64le CA_MAX_UINT64 ++ u64le CA_FORMAT_TABLE ++
     tableBytes 0 table ++
     u64le 0 ++ u64le 0 ++ u64le CA_FORMAT_INDEX_SIZE ++
