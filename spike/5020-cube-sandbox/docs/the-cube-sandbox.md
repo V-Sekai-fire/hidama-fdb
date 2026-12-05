@@ -111,6 +111,25 @@ the path's jitter of each other, or as one burst after a stall, and a reset send
 781 ms while its cubes settle, so neither is taken for the other. Other viewers see a RESET up to
 250 ms late. The island tick in STATE frames will order frames and retire the rule.
 
+The page dead-reckons a cube at most `PREDICTION_HORIZON_TICKS` (20) past its last sample, then holds
+it. `net/feed-view.mjs` draws the cube at the pose its last sample predicts, plus corrections that
+fade (`net/blend.mjs`). When a sample arrives, its correction is the prediction's own error: the
+previous sample's pose minus the new one's, both for that instant, so the cube stays where it was
+drawn and a moving cube is never held back. Each correction fades out over 150 ms by the clock, the
+turn with the position, so it looks the same at any frame rate; a sample that needs no correction
+leaves the ones still fading as they were. The cube jumps instead when it would be drawn more than
+0.5 m from its sample, or when its clock restarted (a RESET). The error is held to the predictive BVH
+ghost bound, `ghostBound(|v|, A_half, δ_fail)` on each axis, at the speed the page was predicting
+with. `A_half` is gravity's, and δ_fail is 6 ticks unless `?delta_fail_ticks=` gives the lab's. An
+error over the bound counts as a snap, so a cube at rest that a contact launches counts as one, and a
+cube that stops dead does not. The first reveal, a cube the page hands back after its own hold, and
+the first sample after a reconnect count no correction. `get_space` and the probe's `freezeMeter()`
+report each island's corrections, snaps, resets and largest error against its bound. Keeping the
+turn continuous costs one BigInt rotation prediction per sample of a turning cube, about 100 µs in
+node, so 64 tumbling cubes take about 5 ms more a frame than drawing them did. If a Quest cannot
+afford that, fade the turn from the last drawn turn instead: the turn then lags about 30 to 40 ms
+behind, as it did under the old per-frame slerp.
+
 The page tells the authority's datagrams apart by exact size, then by class byte (byte 51, the top
 of `classOwner`). A 100-byte datagram is an EntityPacket. If its class is `command` (128) and its
 `subIndex` is `0x00240001` (type 1, a 36-byte data run), it is a node's heartbeat. Any other command,
@@ -197,7 +216,7 @@ hold never carries the velocity of the hold before it. The look follows the
 - **Bad internet** — `net/bad-internet-gate.mjs` drives a held cube's loop over seeded paths that
   lose, copy, jitter and stall datagrams. It holds netphysd's wire to the bounds that the island tick,
   the push's tick and the hand's velocity in frames will remove. `net/ghost-bound.mjs` ports the
-  PredictiveBvh ghost bound.
+  PredictiveBvh ghost bound, and `net/correction-gate.mjs` checks the corrections drawn within it.
 - **Rotation predictor** — `net/entity_predict_rot.mjs` and `net/predict_rot_golden.csv`, emitted by
   contract-entity-packet and copied unchanged (2f942af). Update them by copying again, never by
   editing; `net/rotation-gate.mjs` holds the copy to the golden rows.
@@ -205,6 +224,9 @@ hold never carries the velocity of the hold before it. The look follows the
   contract-entity-packet and copied unchanged (85641ab). Update them by copying again, never by
   editing; `net/heartbeat-gate.mjs` holds the copy to the golden rows and checks the authority gaps
   of `net/authority-gaps.mjs`.
+- **Probe** — `net/probe.mjs` puts a read-only `globalThis.cubeSandbox` on the page for tests and
+  the lab's per-island counts: `islandAuthority()` is the heartbeat report of each island and
+  `freezeMeter()` its corrections. `net/probe-gate.mjs` holds its shape.
 - **Packaging** — `tools/pack-web-assets.py` writes the site into FDB under `("web", …)`.
 - **Server** — the `fdbserver` HTTP/3 GET handler and the WebTransport authority path live in hidama
   (its edge-transport design and the fdbserver data-plane work); the FDB cluster, OpenBao and the fork

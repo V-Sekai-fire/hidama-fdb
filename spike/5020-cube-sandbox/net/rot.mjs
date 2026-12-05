@@ -162,6 +162,16 @@ function qSlerp(from, to, weight) {
 	} else { s0 = 1 - weight; s1 = weight; }
 	return { x: s0 * from.x + s1 * to1.x, y: s0 * from.y + s1 * to1.y, z: s0 * from.z + s1 * to1.z, w: s0 * from.w + s1 * to1.w };
 }
+// Quaternion::operator* (quaternion.cpp): the rotation `b`, then `a`.
+function qMultiply(a, b) {
+	return {
+		x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+		y: a.w * b.y + a.y * b.w + a.z * b.x - a.x * b.z,
+		z: a.w * b.z + a.z * b.w + a.x * b.y - a.y * b.x,
+		w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+	};
+}
+export { qMultiply as multiplyQuaternions, qInverse as inverseQuaternion, qSlerp as slerpQuaternions };
 // Basis(q).get_rotation_quaternion() — round-trips a unit quaternion through its rotation matrix
 // (set_quaternion + get_quaternion, both above), canonicalizing the sign as Godot's flip-phase does.
 const getRotationQuaternion = (q) => matToQuat(setQuaternion(q));

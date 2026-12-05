@@ -13,7 +13,7 @@ import {
 import { HeldCubePrediction, KEYFRAME_TICKS, POSITION_EPSILON_UM, TICK_HZ } from "./held-cube-prediction.mjs";
 import { RAW_MAX, dispUm } from "./predict.mjs";
 import { SandboxState } from "./reconcile.mjs";
-import { SampleClock } from "./sample-clock.mjs";
+import { PREDICTION_HORIZON_TICKS, SampleClock } from "./sample-clock.mjs";
 
 const { test, run } = suite("bad internet");
 
@@ -21,7 +21,6 @@ const TICK_MS = 1000 / TICK_HZ;
 const ZONE = 7777;
 const GID = 4;
 const HOLDER = 101;
-const LAG_CLAMP_TICKS = 20; // index.html applyFeed dead-reckons a cube at most this far
 const RESET_SHOWS_WITHIN_MS = 250;
 const UM_PER_CODE = V_MAX_UM_PER_TICK / Number(RAW_MAX);
 const EPSILON_UM = Number(POSITION_EPSILON_UM);
@@ -195,7 +194,7 @@ class Viewer {
 
 	shown(nowMs) {
 		const track = this.feed.get(ZONE, GID);
-		const lag = this.sampleClock.lagTicks(ZONE, GID, nowMs, TICK_MS, LAG_CLAMP_TICKS);
+		const lag = this.sampleClock.lagTicks(ZONE, GID, nowMs, TICK_MS, PREDICTION_HORIZON_TICKS);
 		const { posM, atRest } = track.predict(lag);
 		return { posUm: posM.map((metres) => Math.round(metres * 1e6)), ticksAhead: atRest ? 0 : lag, velHist: track.velHist };
 	}

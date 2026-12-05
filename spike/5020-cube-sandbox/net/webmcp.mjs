@@ -6,7 +6,7 @@
 // modelContext (a browser without WebMCP) it does nothing.
 //
 // The facade is the page's side of the contract, so this module holds no rendering or wire code:
-//   status()                   -> { authorityOnline, gatewayUrl, zone, islands, playerId, islandAuthority }
+//   status()                   -> { authorityOnline, gatewayUrl, zone, islands, playerId, islandAuthority, freezeMeter }
 //   cubes()                    -> [{ index, gid, positionMetres: [x, y, z], heldBy: "you" | "other" | null }]
 //   grab(index)                -> Promise<what the page decided> ("COMMITTED", "DENIED", "NO_REPLY", ...)
 //   pushHeld(index, velocity)  -> Promise, moves the held cube one tick along velocity (m/s)
@@ -59,7 +59,8 @@ export function registerWebMcpTools(modelContext, facade) {
 			name: "get_space",
 			description: "Read the space: connection status, zone, this page's player id, every cube drawn "
 				+ "(index, gid, position in metres in the Godot frame, and whether it is held by you, by another player, or free), "
-				+ "and per island the node it trusts, that node's epoch, and whether the node has gone quiet (an authority gap).",
+				+ "and per island: the node it trusts, that node's epoch, whether the node has gone quiet (an authority gap), "
+				+ "and the feed's corrections (how many, how many snapped over the ghost bound, how many clock resets, and the largest against its bound).",
 			inputSchema: objectSchema({}, []),
 			annotations: { readOnlyHint: true },
 			execute: async () => textResult({ ...facade.status(), cubes: facade.cubes() }),

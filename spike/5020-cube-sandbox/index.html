@@ -123,9 +123,9 @@
   import { V_MAX_UM_PER_TICK, Op, outcomeName } from "./net/entity-packet.mjs";
   import { CONFIG } from "./net/config.mjs";
   import { NetphysClient, Status } from "./net/transport.mjs";
-  import { SandboxState } from "./net/reconcile.mjs";
-  import { SampleClock } from "./net/sample-clock.mjs";
   import { AuthorityGaps } from "./net/authority-gaps.mjs";
+  import { FeedView } from "./net/feed-view.mjs";
+  import { cubeSandboxProbe } from "./net/probe.mjs";
   import { quatToCodes } from "./net/rot.mjs";
   import { Holds } from "./net/holds.mjs";
   import { PosePacer } from "./net/pose-pacer.mjs";
@@ -247,9 +247,10 @@
 
   // ── the authority link (no fallback) ────────────────────────────────────────────────────────────
   const PLAYER = (Math.random() * 0xffffff) >>> 0; // this tab's 24-bit id, fits classOwner.owner
-  const feed = new SandboxState(); // authoritative STATE packets, keyed by (island zone, gid)
-  const sampleClock = new SampleClock(); // when each cube last got a feed sample (predictor lag)
+  // Authoritative STATE packets keyed by (island zone, gid), when each arrived, and how each cube is drawn.
+  const feedView = new FeedView({ tickMs: DT * 1000, deltaFailTicks: CONFIG.deltaFailTicks });
   const authorityGaps = new AuthorityGaps(); // per island, from its node's heartbeats: has the node gone quiet
+  globalThis.cubeSandbox = cubeSandboxProbe({ authorityGaps, meter: feedView.meter, now: () => performance.now() });
   const mine = new Map(); // cube key -> box: cubes this tab holds and streams upstream
   // Every grab and release goes through here, so the authority never keeps a hold the page let go of.
   const holds = new Holds({
@@ -295,7 +296,9 @@
     onStatus: (s) => {
       netStatus = s;
       switch (s) {
-        case Status.up: setFrozen(false); showBanner(); holds.sessionUp(); break;
+        case Status.up: // the island moved on while the session was down: no correction to count
+          feedView.handOverAll();
+          setFrozen(false); showBanner(); holds.sessionUp(); break;
         case Status.reconnecting: // transient drop — transport is backing off and retrying
         case Status.down: loseAuthority(); break; // down: WebTransport unsupported (permanent)
         default: showBanner(); break; // connecting (first attempt)
@@ -305,8 +308,7 @@
       try {
         if (p.gid === 0) return; // gid 0 names no cube
         const nowMs = performance.now();
-        if (!feed.ingest(p, nowMs)) return; // a stale packet is not a fresh sample
-        sampleClock.record(p.subIndex, p.gid, nowMs);
+        if (!feedView.receive(p, nowMs, mine.has(cubeKeyOf(p.subIndex, p.gid)))) return; // a stale packet is not a fresh sample
         cubeFor(p.subIndex, p.gid);
       } catch (e) { console.error("dropping malformed STATE packet:", e.message); } // one bad packet ≠ a dead link
     },
@@ -350,11 +352,11 @@
       client.sendState(gid, PLAYER, pose.posUm, pose.velCodes, pose.rotCodes, zone);
     }
     holds.release(zone, gid); // the authority integrates the throw, or rests the cube
-    mine.delete(cubeKey); box.metadata.prediction = null;
+    mine.delete(cubeKey); box.metadata.prediction = null; handBackToFeed(box);
   }
   function revertGrab(cubeKey) {
     mine.delete(cubeKey); const box = cubes.get(cubeKey);
-    if (box) { box.metadata.held = null; box.metadata.prediction = null; box.material.emissiveColor = box.material.diffuseColor.scale(0.14); }
+    if (box) { box.metadata.held = null; box.metadata.prediction = null; box.material.emissiveColor = box.material.diffuseColor.scale(0.14); handBackToFeed(box); }
   }
   function revertEveryGrab() { for (const cubeKey of [...mine.keys()]) revertGrab(cubeKey); }
 
@@ -399,29 +401,25 @@
     }
   }
 
-  // Render each cube the authority owns from the STATE feed, dead-reckoned to now by the predictor.
-  // Cubes this tab holds are driven by input (below) and skipped here. Nothing moves while frozen.
-  const SMOOTH = 0.35; // render-time lerp toward the authoritative pose: smooths the 64 Hz corrections
-  const SNAP_DIST2 = 0.25; // (0.5 m)^2 — a bigger jump is a teleport/RESET, applied crisply not smeared
+  // Render each cube the authority owns from the STATE feed: dead-reckoned to now by the predictor, plus a
+  // fading correction (net/feed-view.mjs). Cubes this tab holds are driven by input (below) and skipped
+  // here. Nothing moves while frozen.
   function applyFeed() {
     if (netStatus !== Status.up) return;
+    const nowMs = performance.now();
     for (const box of cubes.values()) {
       const { zone, gid, cubeKey } = box.metadata; if (mine.has(cubeKey)) continue;
-      const t = feed.get(zone, gid); if (!t || !t.seen) continue;
-      const lag = sampleClock.lagTicks(zone, gid, performance.now(), DT * 1000, 20);
-      const { posM, quat, atRest } = t.predict(lag);
-      const b = wireToBabylon(posM, quat); // canonical wire pose -> Babylon render frame
-      const target = b.pos, targetQ = b.quat;
-      if (!box.isVisible) { // first authoritative frame: reveal at the exact pose, no smear
-        box.isVisible = true; box.position.copyFrom(target); box.rotationQuaternion = targetQ;
-      } else if (atRest || BABYLON.Vector3.DistanceSquared(box.position, target) > SNAP_DIST2) {
-        box.position.copyFrom(target); box.rotationQuaternion = targetQ; // rest: hold exact · far: teleport
-      } else { // in motion: ease toward the authoritative pose so corrections read as smooth, not jittery
-        BABYLON.Vector3.LerpToRef(box.position, target, SMOOTH, box.position);
-        box.rotationQuaternion = BABYLON.Quaternion.Slerp(box.rotationQuaternion ?? targetQ, targetQ, SMOOTH);
-      }
-      box.metadata.held = feed.heldByOther(zone, gid, PLAYER) ? "remote" : null;
+      const pose = feedView.draw(zone, gid, nowMs); if (!pose) continue;
+      const b = wireToBabylon(pose.posUm.map((micrometres) => micrometres / UM), pose.quat); // canonical wire pose -> Babylon render frame
+      box.position.copyFrom(b.pos); box.rotationQuaternion = b.quat; box.isVisible = true;
+      box.metadata.held = feedView.feed.heldByOther(zone, gid, PLAYER) ? "remote" : null;
     }
+  }
+  // The page drew this cube itself until now: the feed takes it from where it is, counting no correction.
+  function handBackToFeed(box) {
+    const wire = babylonToWire(box.position, box.rotationQuaternion ?? BABYLON.Quaternion.Identity());
+    const quat = { x: wire.quat.x, y: wire.quat.y, z: wire.quat.z, w: wire.quat.w };
+    feedView.handOver(box.metadata.zone, box.metadata.gid, { posUm: wire.posAxes.map((metres) => metres * UM), quat });
   }
 
   const posePacer = new PosePacer(DT);
@@ -522,7 +520,8 @@
   const cubeAt = (index) => [...cubes.values()][index];
   if (modelContext) registerWebMcpTools(modelContext, {
     status: () => ({ authorityOnline: netStatus === Status.up, gatewayUrl: CONFIG.url, zone: CONFIG.zone,
-      islands: zonesDrawn(), playerId: PLAYER, islandAuthority: authorityGaps.report(performance.now()) }),
+      islands: zonesDrawn(), playerId: PLAYER, islandAuthority: authorityGaps.report(performance.now()),
+      freezeMeter: feedView.meter.report() }),
     cubes: () => [...cubes.values()].flatMap((box, index) => !box.isVisible ? [] : [{
       index, zone: box.metadata.zone, gid: box.metadata.gid,
       positionMetres: babylonToWire(box.position, BABYLON.Quaternion.Identity()).posAxes,
