@@ -115,8 +115,9 @@
   <script type="module">
   // The cube sandbox is authoritative-only: the fdbserver netphys store (S0) is the referee. Every cube
   // is rendered from the STATE EntityPacket feed, dead-reckoned between samples by the shared predictors
-  // (net/predict.mjs dispUm + net/entity_predict_rot.mjs). Grab/throw send GRAB/RELEASE opcodes and the
-  // held cube's transform is streamed upstream. There is NO local physics simulation and NO offline
+  // (net/predict.mjs dispUm + net/entity_predict_rot.mjs). Grab/throw send GRAB/RELEASE opcodes, and a held
+  // cube's transform goes upstream when the authority's prediction of it is wrong
+  // (net/held-cube-prediction.mjs). There is NO local physics simulation and NO offline
   // fallback: when the authority is unreachable or fails, the scene freezes, greys, and shows a loud
   // error banner, so a dead connection can never look like a working world.
   import { V_MAX_UM_PER_TICK, Op, outcomeName } from "./net/entity-packet.mjs";
@@ -127,6 +128,7 @@
   import { quatToCodes } from "./net/rot.mjs";
   import { Holds } from "./net/holds.mjs";
   import { PosePacer } from "./net/pose-pacer.mjs";
+  import { HeldCubePrediction, tickAt, positionAtTickStartUm } from "./net/held-cube-prediction.mjs";
   import { PointerVelocity } from "./net/pointer-velocity.mjs";
   import { registerWebMcpTools } from "./net/webmcp.mjs";
 
@@ -324,18 +326,31 @@
     const { zone, gid, cubeKey } = box.metadata;
     box.metadata.held = "me"; box.material.emissiveColor = color3("--color-good", "#5fc2b6").scale(0.5);
     box.metadata.vel = BABYLON.Vector3.Zero(); // a hold starts at rest, not with the last hold's velocity
+    const prediction = new HeldCubePrediction();
+    box.metadata.prediction = prediction;
     mine.set(cubeKey, box);
-    return holds.grab(zone, gid); // resolves with what Holds decided, as the WebMCP grab reports it
+    const decision = holds.grab(zone, gid); // resolves with what Holds decided, as the WebMCP grab reports it
+    decision.then((outcome) => {
+      if (outcome !== "COMMITTED" || box.metadata.prediction !== prediction) return;
+      const nowMs = performance.now();
+      const pose = heldPoseOf(box, nowMs);
+      prediction.grabCommitted(tickAt(nowMs), pose.posUm, pose.rotCodes);
+    });
+    return decision;
   }
   function release(box) {
     const { zone, gid, cubeKey } = box.metadata;
     box.metadata.held = null; box.material.emissiveColor = box.material.diffuseColor.scale(0.14);
+    if (box.metadata.prediction?.committed && netStatus === Status.up) { // the last pose and throw velocity, before RELEASE
+      const pose = heldPoseOf(box, performance.now());
+      client.sendState(gid, PLAYER, pose.posUm, pose.velCodes, pose.rotCodes, zone);
+    }
     holds.release(zone, gid); // the authority integrates the throw, or rests the cube
-    mine.delete(cubeKey);
+    mine.delete(cubeKey); box.metadata.prediction = null;
   }
   function revertGrab(cubeKey) {
     mine.delete(cubeKey); const box = cubes.get(cubeKey);
-    if (box) { box.metadata.held = null; box.material.emissiveColor = box.material.diffuseColor.scale(0.14); }
+    if (box) { box.metadata.held = null; box.metadata.prediction = null; box.material.emissiveColor = box.material.diffuseColor.scale(0.14); }
   }
   function revertEveryGrab() { for (const cubeKey of [...mine.keys()]) revertGrab(cubeKey); }
 
@@ -355,18 +370,28 @@
     const c = Math.round((ms * DT * UM) / V_MAX_UM_PER_TICK * 32767);
     return c > 32767 ? 32767 : c < -32768 ? -32768 : c;
   };
-  // Stream every held cube's transform upstream so the other sessions reconcile it from the feed.
+  // A held cube's pose, velocity and rotation in the canonical wire frame and units, with its position at
+  // the start of the tick `nowMs` falls in.
+  function heldPoseOf(box, nowMs) {
+    const v = box.metadata.vel || BABYLON.Vector3.Zero();
+    const wire = babylonToWire(box.position, box.rotationQuaternion ?? BABYLON.Quaternion.Identity());
+    const wireVel = babylonToWire(v, BABYLON.Quaternion.Identity()).posAxes;
+    return {
+      posUm: positionAtTickStartUm(wire.posAxes.map((c) => c * UM), wireVel.map((c) => c * UM), nowMs),
+      velCodes: wireVel.map(velCode),
+      rotCodes: quatToCodes(wire.quat),
+    };
+  }
+  // Push a held cube's pose only when the authority's prediction of it is wrong, or a keyframe is due.
   function streamMine() {
     if (netStatus !== Status.up || !client.writer) return;
+    const nowMs = performance.now(), tick = tickAt(nowMs);
     for (const box of mine.values()) {
-      const { zone, gid } = box.metadata;
-      const v = box.metadata.vel || BABYLON.Vector3.Zero();
-      // Babylon mesh pose/vel -> canonical wire frame before encoding.
-      const wire = babylonToWire(box.position, box.rotationQuaternion ?? BABYLON.Quaternion.Identity());
-      const wireVel = babylonToWire(v, BABYLON.Quaternion.Identity()).posAxes;
-      const posUm = wire.posAxes.map((c) => BigInt(Math.round(c * UM)));
-      client.sendState(gid, PLAYER, posUm, [velCode(wireVel[0]), velCode(wireVel[1]), velCode(wireVel[2])],
-        quatToCodes(wire.quat), zone);
+      const { zone, gid, prediction } = box.metadata;
+      const pose = heldPoseOf(box, nowMs);
+      if (!prediction.pushDue(tick, pose.posUm, pose.rotCodes)) continue;
+      client.sendState(gid, PLAYER, pose.posUm, pose.velCodes, pose.rotCodes, zone);
+      prediction.correct(tick, pose.posUm, pose.velCodes, pose.rotCodes);
     }
   }
 
