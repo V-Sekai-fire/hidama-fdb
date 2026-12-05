@@ -26,8 +26,15 @@ Byte strings and strings are not byte-prefix-free (`01 61 00` begins `01 61 00 F
 four families are. Decoding stays unambiguous, and a subspace `[pack p, pack p ++ [0xFF])` holds
 exactly the tuples that extend `p`, because no type code is `0xFF`.
 
-Python's `fdb.tuple` packs 2^64−1 and −(2^64−1) with its arbitrary-precision codes `0x1D`/`0x0B`,
-where `design/tuple.md` and the Java and Go bindings use `0x1C`/`0x0C`; it decodes the store's form.
+At ±(2^64 − 1) the bindings disagree, and the store takes the eight-byte form. `design/tuple.md` gives
+`0x0C`–`0x1C` to every magnitude of up to eight bytes and keeps `0x0B`/`0x1D` for 9 to 255 bytes. Java
+(`TupleUtil.java:330,343`), Go (`tuple.go:261,291,306`) and Ruby (`fdbtuple.rb:205,217`) follow it:
+2^64 − 1 is `1C FF…` and −(2^64 − 1) is `0C 00…`. Python tests `>=` where Ruby tests `>`
+(`tuple.py:392,402`), so it writes `1D 08 FF…` and `0B F7 00…`. A decoder that took both forms would
+give one tuple two keys, so the store rejects Python's (`integer_edge`). Python reads the eight-byte
+form (`tuple.py:275-286`), so only a Python writer of exactly ±(2^64 − 1) makes a key the store
+rejects. The paths are under `bindings/` in the fork, `V-Sekai-fire/datasource-foundationdb` at
+`594c0e7392`.
 -/
 namespace Hidama.TupleCodec
 
@@ -59,7 +66,10 @@ def familyOfCode (code : UInt8) : Option TypeFamily :=
   | 0x05 => some .nested
   | 0x21 => some .double
   | 0x26 | 0x27 => some .boolean
-  | _ => if 0x0C ≤ code.toNat ∧ code.toNat ≤ 0x1C then some .integer else none
+  | _ =>
+      if TypeFamily.integer.codeRange.1 ≤ code.toNat ∧ code.toNat ≤ TypeFamily.integer.codeRange.2 then
+        some .integer
+      else none
 
 /-- One tuple element. A double is its IEEE binary64 bit pattern, so `-0.0` and each NaN payload
     are distinct elements, as their encodings are. -/
@@ -138,18 +148,22 @@ def integerPayload (value : Int) : Nat :=
 def encodeInteger (value : Int) : List UInt8 :=
   UInt8.ofNat (integerCode value) :: bigEndian (integerWidth value) (integerPayload value)
 
-/-- A magnitude with a spare leading byte is not canonical, so it is rejected. -/
+/-- Outside `0x0C`–`0x1C` the code would name a magnitude of nine or more bytes, as Python's `0x1D` and
+    `0x0B` spellings of ±(2^64 − 1) do, so it is rejected here and not only by `familyOfCode`. A
+    magnitude with a spare leading byte is not canonical, so it is rejected too. -/
 def parseInteger (code : Nat) (input : List UInt8) : Option (Int × List UInt8) :=
-  match compare code 0x14 with
-  | .eq => some (0, input)
-  | .gt =>
-      (readBigEndian (code - 0x14) input).bind fun (magnitude, after) =>
-        if 256 ^ (code - 0x14 - 1) ≤ magnitude then some (Int.ofNat magnitude, after) else none
-  | .lt =>
-      (readBigEndian (0x14 - code) input).bind fun (complement, after) =>
-        if complement + 256 ^ (0x14 - code - 1) < 256 ^ (0x14 - code) then
-          some (-Int.ofNat (256 ^ (0x14 - code) - 1 - complement), after)
-        else none
+  if code < TypeFamily.integer.codeRange.1 ∨ TypeFamily.integer.codeRange.2 < code then none
+  else
+    match compare code 0x14 with
+    | .eq => some (0, input)
+    | .gt =>
+        (readBigEndian (code - 0x14) input).bind fun (magnitude, after) =>
+          if 256 ^ (code - 0x14 - 1) ≤ magnitude then some (Int.ofNat magnitude, after) else none
+    | .lt =>
+        (readBigEndian (0x14 - code) input).bind fun (complement, after) =>
+          if complement + 256 ^ (0x14 - code - 1) < 256 ^ (0x14 - code) then
+            some (-Int.ofNat (256 ^ (0x14 - code) - 1 - complement), after)
+          else none
 
 /-- FDB's order-preserving form of a binary64: flip the sign bit of a positive, every bit of a
     negative (`design/tuple.md`), written as arithmetic on the bit pattern. -/
@@ -650,6 +664,10 @@ theorem parseInteger_encodeInteger {value : Int} (hvalid : value.natAbs < 2 ^ 64
   have hwidth := integerWidth_le_eight hvalid
   have hpayload := integerPayload_lt value
   have hhigh := natAbs_lt_pow_integerWidth value
+  have hrange : ¬(integerCode value < TypeFamily.integer.codeRange.1 ∨
+      TypeFamily.integer.codeRange.2 < integerCode value) := by
+    have := integerCode_range hvalid
+    simp only [TypeFamily.codeRange]; omega
   rcases Int.lt_trichotomy value 0 with hneg | hzero | hpos
   · have hm : 0 < value.natAbs := Int.natAbs_pos.mpr (by omega)
     have hw : 0 < integerWidth value := byteLength_pos hm
@@ -658,7 +676,7 @@ theorem parseInteger_encodeInteger {value : Int} (hvalid : value.natAbs < 2 ^ 64
     have hcmp : compare (integerCode value) 0x14 = .lt := Nat.compare_eq_lt.mpr (by omega)
     have hsub : 0x14 - integerCode value = integerWidth value := by omega
     have hpay := integerPayload_of_neg hneg
-    rw [parseInteger, hcmp]
+    rw [parseInteger, ite_eq_right hrange, hcmp]
     simp only [hsub, readBigEndian_bigEndian _ _ _ hpayload, Option.bind_some]
     rw [ite_eq_left (by rw [hpay]; omega), hpay]
     have hback : 256 ^ integerWidth value - 1 - (256 ^ integerWidth value - 1 - value.natAbs)
@@ -678,18 +696,22 @@ theorem parseInteger_encodeInteger {value : Int} (hvalid : value.natAbs < 2 ^ 64
     have hcmp : compare (integerCode value) 0x14 = .gt := Nat.compare_eq_gt.mpr (by omega)
     have hsub : integerCode value - 0x14 = integerWidth value := by omega
     have hpay := integerPayload_of_nonneg (Int.le_of_lt hpos)
-    rw [parseInteger, hcmp]
+    rw [parseInteger, ite_eq_right hrange, hcmp]
     simp only [hsub, readBigEndian_bigEndian _ _ _ hpayload, Option.bind_some]
     rw [ite_eq_left (by rw [hpay]; omega), hpay]
     simp only [Option.some.injEq, Prod.mk.injEq, and_true, Int.ofNat_eq_natCast]
     omega
 
-theorem parseInteger_some {code : Nat} (hcode : 0x0C ≤ code ∧ code ≤ 0x1C)
-    {input after : List UInt8} {value : Int} (h : parseInteger code input = some (value, after)) :
+theorem parseInteger_some {code : Nat} {input after : List UInt8} {value : Int}
+    (h : parseInteger code input = some (value, after)) :
     integerCode value = code ∧
       input = bigEndian (integerWidth value) (integerPayload value) ++ after ∧
       value.natAbs < 2 ^ 64 := by
   unfold parseInteger at h
+  split at h
+  · simp at h
+  rename_i hrange
+  have hcode : 0x0C ≤ code ∧ code ≤ 0x1C := by simp only [TypeFamily.codeRange] at hrange; omega
   rcases Nat.lt_trichotomy code 0x14 with hlt | heq | hgt
   · rw [Nat.compare_eq_lt.mpr hlt] at h
     simp only [Option.bind_eq_some_iff] at h
@@ -876,7 +898,7 @@ theorem familyOfCode_boolean {code : UInt8} (h : familyOfCode code = some .boole
 
 theorem familyOfCode_integer {code : UInt8} (h : familyOfCode code = some .integer) :
     0x0C ≤ code.toNat ∧ code.toNat ≤ 0x1C := by
-  unfold familyOfCode at h; split at h <;> (try split at h) <;> simp_all
+  unfold familyOfCode at h; split at h <;> (try split at h) <;> simp_all [TypeFamily.codeRange]
 
 theorem familyOfCode_integerCode {value : Int} (h : value.natAbs < 2 ^ 64) :
     familyOfCode (UInt8.ofNat (integerCode value)) = some .integer := by
@@ -1059,11 +1081,10 @@ theorem parseElement_some : ∀ (fuel : Nat) (input : List UInt8) (element : Ele
             obtain ⟨hrest, hvalid⟩ := parseNested_some fuel rest elements rest' hparse
             exact ⟨by simp [encodeElement, hrest], by simpa [Element.valid] using hvalid⟩
         | integer =>
-            have hrange := familyOfCode_integer hfamily
             simp only [parseElement, hfamily, Option.map_eq_some_iff] at h
             obtain ⟨⟨value, rest'⟩, hparse, heq⟩ := h
             simp only [Prod.mk.injEq] at heq; obtain ⟨rfl, rfl⟩ := heq
-            obtain ⟨hcode, hrest, hvalid⟩ := parseInteger_some hrange hparse
+            obtain ⟨hcode, hrest, hvalid⟩ := parseInteger_some hparse
             have hbyte : UInt8.ofNat (integerCode value) = code := by
               rw [hcode]; exact UInt8.ofNat_toNat
             exact ⟨by simp [encodeElement, encodeInteger, hbyte, hrest],
@@ -1129,6 +1150,24 @@ theorem pack_injective {left right : List Element} (hleft : validElements left)
   have := unpack_pack left hleft
   rw [h, unpack_pack right hright] at this
   exact (Option.some.inj this).symm
+
+/-- The edge has one spelling: ±(2^64 − 1) are in the store and pack to the eight-byte forms Java, Go
+    and Ruby write; Python's forms decode neither as a tuple nor as an integer; ±2^64 are outside. -/
+theorem integer_edge :
+    (Element.integer 18446744073709551615).valid ∧ (Element.integer (-18446744073709551615)).valid ∧
+      pack [.integer 18446744073709551615] = 0x1C :: List.replicate 8 0xFF ∧
+      pack [.integer (-18446744073709551615)] = 0x0C :: List.replicate 8 0x00 ∧
+      unpack (0x1D :: 0x08 :: List.replicate 8 0xFF) = none ∧
+      unpack (0x0B :: 0xF7 :: List.replicate 8 0x00) = none ∧
+      parseInteger 0x1D (0x08 :: List.replicate 8 0xFF) = none ∧
+      parseInteger 0x0B (0xF7 :: List.replicate 8 0x00) = none ∧
+      (Element.integer 18446744073709551616).valid = false ∧
+      (Element.integer (-18446744073709551616)).valid = false :=
+  have maximum : unpack (0x1C :: List.replicate 8 0xFF) = some [.integer 18446744073709551615] := rfl
+  have minimum : unpack (0x0C :: List.replicate 8 0x00) = some [.integer (-18446744073709551615)] :=
+    rfl
+  ⟨by decide, by decide, (pack_unpack maximum).1, (pack_unpack minimum).1, rfl, rfl, rfl, rfl,
+    by decide, by decide⟩
 
 /-! ## Proofs: byte order is FDB's tuple order -/
 
