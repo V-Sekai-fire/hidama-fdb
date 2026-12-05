@@ -4,13 +4,15 @@
 // commit_ceiling.c - the transaction rate and latency of an FDB cluster through libfdb_c 8.0 (API 800),
 // with K threads that each run one transaction after another. Three shapes, each a copy of the shape of
 // one netphysd transaction:
-//   write      blind set of one 36-byte value, then commit           (the per-tick pose write)
+//   write      blind set of one 36-byte value, then commit           (the tick write without lease mode)
 //   read       read version + 3 reads, no commit                     (snapshotCube, once per awake cube per tick)
-//   readwrite  read version + 3 reads + set + commit                 (one STATE push through rebacApply)
+//   readwrite  read version + 3 reads + set + commit                 (one STATE push through rebacApply; the
+//                                                                     fenced tick commit has 2 reads)
 // Keys live under the prefix "t5-commit-ceiling/" and cycle over 1024 keys per thread, so the database does
-// not grow; the prefix is cleared at the end.
+// not grow. Several processes can run side by side with disjoint thread index ranges (first-thread); only
+// a run whose first thread is 0 clears the prefix at the end.
 //
-//   commit_ceiling <cluster-file> <write|read|readwrite> <threads> <seconds>
+//   commit_ceiling <cluster-file> <write|read|readwrite> <threads> <seconds> [first-thread]
 //
 // Prints one JSON line.
 #define FDB_API_VERSION 800
@@ -143,11 +145,8 @@ static void clearPrefix(FDBDatabase* database) {
 	char end[sizeof PREFIX];
 	memcpy(end, PREFIX, sizeof PREFIX);
 	end[sizeof PREFIX - 2]++; // '/' -> '0': the end of the prefix range
-	fdb_transaction_clear_range(transaction,
-	                            (const uint8_t*)PREFIX,
-	                            (int)(sizeof PREFIX - 1),
-	                            (const uint8_t*)end,
-	                            (int)(sizeof PREFIX - 1));
+	fdb_transaction_clear_range(
+	    transaction, (const uint8_t*)PREFIX, (int)(sizeof PREFIX - 1), (const uint8_t*)end, (int)(sizeof PREFIX - 1));
 	FDBFuture* commit = fdb_transaction_commit(transaction);
 	waitFuture(commit);
 	fdb_future_destroy(commit);
@@ -155,8 +154,9 @@ static void clearPrefix(FDBDatabase* database) {
 }
 
 int main(int argc, char** argv) {
-	if (argc != 5) {
-		fprintf(stderr, "usage: commit_ceiling <cluster-file> <write|read|readwrite> <threads> <seconds>\n");
+	if (argc != 5 && argc != 6) {
+		fprintf(stderr,
+		        "usage: commit_ceiling <cluster-file> <write|read|readwrite> <threads> <seconds> [first-thread]\n");
 		return 64;
 	}
 	enum Shape shape = SHAPE_WRITE;
@@ -170,8 +170,9 @@ int main(int argc, char** argv) {
 	}
 	int threads = atoi(argv[3]);
 	double seconds = atof(argv[4]);
-	if (threads < 1 || threads > 999 || seconds <= 0.0) {
-		fprintf(stderr, "commit_ceiling: threads must be 1..999 and seconds > 0\n");
+	int firstThread = argc == 6 ? atoi(argv[5]) : 0;
+	if (threads < 1 || firstThread < 0 || firstThread + threads > 999 || seconds <= 0.0) {
+		fprintf(stderr, "commit_ceiling: thread indices must stay in 0..998 and seconds > 0\n");
 		return 64;
 	}
 	if (fdb_select_api_version(FDB_API_VERSION) != 0 || fdb_setup_network() != 0) {
@@ -191,7 +192,7 @@ int main(int argc, char** argv) {
 	for (int index = 0; index < threads; index++) {
 		workers[index].database = database;
 		workers[index].shape = shape;
-		workers[index].index = index;
+		workers[index].index = firstThread + index;
 		workers[index].deadlineNanoseconds = start + (uint64_t)(seconds * 1e9);
 		workers[index].latencyMicroseconds = malloc(sizeof(uint32_t) * (size_t)LATENCY_CAPACITY);
 		pthread_create(&workers[index].thread, NULL, workerMain, &workers[index]);
@@ -209,7 +210,9 @@ int main(int argc, char** argv) {
 	uint32_t* latencies = malloc(sizeof(uint32_t) * (latencyTotal > 0 ? latencyTotal : 1));
 	size_t filled = 0;
 	for (int index = 0; index < threads; index++) {
-		memcpy(latencies + filled, workers[index].latencyMicroseconds, sizeof(uint32_t) * (size_t)workers[index].latencyCount);
+		memcpy(latencies + filled,
+		       workers[index].latencyMicroseconds,
+		       sizeof(uint32_t) * (size_t)workers[index].latencyCount);
 		filled += (size_t)workers[index].latencyCount;
 		free(workers[index].latencyMicroseconds);
 	}
@@ -218,7 +221,8 @@ int main(int argc, char** argv) {
 	double p99 = filled > 0 ? latencies[(size_t)((double)(filled - 1) * 0.99)] / 1000.0 : 0.0;
 	double maximum = filled > 0 ? latencies[filled - 1] / 1000.0 : 0.0;
 	printf("{\"tool\":\"commit_ceiling\",\"shape\":\"%s\",\"threads\":%d,\"seconds\":%.2f,\"transactions\":%llu,"
-	       "\"per_second\":%.1f,\"retries\":%llu,\"latency_ms_p50\":%.3f,\"latency_ms_p99\":%.3f,\"latency_ms_max\":%.3f}\n",
+	       "\"per_second\":%.1f,\"retries\":%llu,\"latency_ms_p50\":%.3f,\"latency_ms_p99\":%.3f,\"latency_ms_max\":%."
+	       "3f}\n",
 	       argv[2],
 	       threads,
 	       elapsed,
@@ -228,7 +232,9 @@ int main(int argc, char** argv) {
 	       median,
 	       p99,
 	       maximum);
-	clearPrefix(database);
+	if (firstThread == 0) {
+		clearPrefix(database);
+	}
 	fdb_database_destroy(database);
 	fdb_stop_network();
 	pthread_join(network, NULL);
