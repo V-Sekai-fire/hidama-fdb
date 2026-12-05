@@ -86,6 +86,30 @@ jobs:
           [ "$(gap | tail -n 1)" = "3515.6 false" ]
           # A window that ends 4469 ms after the last advance, with no tick since, ends inside a longer stall.
           [ "$(gap --to 9000 | tail -n 1)" = "4469 true" ]
+      - name: Measure what a page drew of an island through a fault
+        run: |
+          # Page A draws cube 1 of island 7777 at 10 fps. The cube rests for 3 frames (300 ms), then jumps 1.9 m
+          # in one 100 ms frame, 1.051 m more than the fastest throw covers, while the page is offline for 200 ms.
+          # Cube 2 is held by another player, so its 5 m jump is no correction. The island's STATE feed is silent
+          # for 500 ms and the cube's hlc goes back once; the datagram of island 7778 does not count.
+          raw="$(mktemp)"
+          cat >"$raw" <<'EOF'
+          {"cubeStride": 6, "data": {"A": {"frames": [
+            [0, 1, 7777, 1, 0, 0, 0, 0, 7777, 2, 0, 0, 0, 2],
+            [100, 1, 7777, 1, 0.1, 0, 0, 0, 7777, 2, 5, 0, 0, 2],
+            [200, 1, 7777, 1, 0.1, 0, 0, 0],
+            [300, 1, 7777, 1, 0.1, 0, 0, 0],
+            [400, 1, 7777, 1, 0.1, 0, 0, 0],
+            [500, 0, 7777, 1, 2, 0, 0, 0],
+            [600, 0, 7777, 1, 2, 0, 0, 0],
+            [700, 1, 7777, 1, 2.1, 0, 0, 0]],
+            "datagrams": [0, 7777, 1, 0, 1, 0, 0, 0, 100, 7777, 1, 0, 2, 0, 0, 0, 300, 7778, 1, 0, 1, 0, 0, 0,
+              600, 7777, 1, 0, 1, 0, 0, 0]}}}
+          EOF
+          metrics() { node lab/page-metrics.mjs "$raw" A 7777 | node -e 'const v = JSON.parse(require("fs").readFileSync(0, "utf8"));
+            console.log(JSON.stringify(v)); console.log(v.fps, v.stall.frames, v.stall.ms, v.correction.excessM, v.offlineMs,
+            v.state.longestGapMs, v.state.hlcRegressions, v.mostHeld)'; }
+          [ "$(metrics | tail -n 1)" = "10 3 300 1.051 200 500 1 1" ]
       - name: Lay out the netphysd slots of each lab mode
         run: |
           # one: one netphysd hosts every island. four: four netphysd, one island each, slot 3 on node 1, no ghosts.
