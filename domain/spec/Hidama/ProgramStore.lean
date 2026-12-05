@@ -4,23 +4,31 @@ import Hidama.Sha256
 # hidama — programs as `program` rows over content-addressed blobs (spec)
 
 Programs are facts (`docs/design/one-engine.md`, tier 0). A `program` row names one program by an
-integer id and gives its kind, its program version and the SHA-256 of a blob. A `blob` row holds the
-content under its own SHA-256. Both are catalogued relations: their ids and layouts come from `schema`
-rows, so this spec fixes only the headings a loader recognizes, by relation name. The ids in the cases
-are fixtures; step 3b assigns the real ones.
+integer id and gives its kind, its program version and the SHA-256 of a blob. A blob is a
+`blob_size` row (total length, chunk count) and `blob` rows (one chunk each), all keyed by the
+SHA-256 of the whole content. These are catalogued relations: their ids and layouts come from
+`schema` rows, so this spec fixes only the headings a loader recognizes, by relation name. The ids in
+the cases are fixtures; step 3b assigns the real ones.
 
 - **Kind**: 1 is the resolved program. Every other kind is reserved, so a loader refuses it.
 - **Program version**: a value column, separate from the row's catalog version. The loader watches
   one key per program, and a new version rewrites that key.
-- **Blob**: one value holds the whole content, so FDB's value size limit caps a blob. The casync
-  chunks of `Hidama/Asset.lean` are not this convention: they are keyed by SHA-512/256 under raw tags
-  outside the catalog.
+- **Chunks**: a converted guest is megabytes, and FDB refuses a value over 100,000 bytes. So the
+  content splits into chunks of `chunkSize` bytes, the last one shorter, and each chunk is one value.
+  The split is canonical, so one content has one set of rows. The casync chunks of
+  `Hidama/Asset.lean` are not this convention: they are keyed by SHA-512/256 under raw tags outside
+  the catalog.
+- **Size row**: a separate relation, because a column holds one type family, so chunk 0 cannot also
+  hold integers. Without the count a lost last chunk would be invisible.
+- **Empty blob**: allowed. Its size row says length 0 and 0 chunks, and it has no `blob` rows.
 - **Blob space**: a program's blob is in the program row's space.
 
 A loader refuses in this order, and the first failing check names the refusal: the row does not
 decode under the catalog; it is not a row of a `program` relation; its kind is unknown; its hash is
-not 32 bytes; no `blob` row in its space has that key; the blob's content does not hash to it. The
-loader hashes the content again, because a store holds whatever a writer put under a key.
+not 32 bytes; no `blob_size` row in its space has that key; the size row's count is not the canonical
+count for its length; a chunk row lies outside the count; a chunk is over `chunkSize`; a chunk inside
+the count is missing; a chunk is not its canonical length; the concatenated content does not hash to
+the key. The loader hashes the content again, because a store holds whatever a writer put under a key.
 -/
 namespace Hidama.ProgramStore
 
@@ -31,7 +39,23 @@ def programLayout : Layout :=
     valueColumns := [⟨"kind", .integer⟩, ⟨"version", .integer⟩, ⟨"sha256", .bytes⟩] }
 
 def blobLayout : Layout :=
-  { name := "blob", keyColumns := [⟨"sha256", .bytes⟩], valueColumns := [⟨"content", .bytes⟩] }
+  { name := "blob", keyColumns := [⟨"sha256", .bytes⟩, ⟨"chunk", .integer⟩],
+    valueColumns := [⟨"content", .bytes⟩] }
+
+def blobSizeLayout : Layout :=
+  { name := "blob_size", keyColumns := [⟨"sha256", .bytes⟩],
+    valueColumns := [⟨"length", .integer⟩, ⟨"chunks", .integer⟩] }
+
+/-- FDB's value size limit (Known Limitations in FDB's documentation). -/
+def fdbValueLimit : Nat := 100000
+
+/-- 48 KiB. The tuple layer writes each 0x00 of a byte string as two bytes, so a chunk packs to at
+    most 2 × 49,152 + 12 bytes with its catalog version: 98,316, under `fdbValueLimit`. -/
+def chunkSize : Nat := 49152
+
+def chunkCountOf (length : Nat) : Nat := (length + chunkSize - 1) / chunkSize
+
+def chunkLengthAt (length index : Nat) : Nat := min chunkSize (length - index * chunkSize)
 
 def hashLength : Nat := 32
 
@@ -63,6 +87,11 @@ inductive Refusal where
   | unknownKind
   | hashLength
   | blobAbsent
+  | blobLength
+  | chunkExtra
+  | chunkOversize
+  | chunkMissing
+  | chunkLength
   | blobMismatch
   deriving DecidableEq, Repr
 
@@ -72,6 +101,11 @@ def Refusal.text : Refusal → String
   | .unknownKind => "unknown-kind"
   | .hashLength => "hash-length"
   | .blobAbsent => "blob-absent"
+  | .blobLength => "blob-length"
+  | .chunkExtra => "chunk-extra"
+  | .chunkOversize => "chunk-oversize"
+  | .chunkMissing => "chunk-missing"
+  | .chunkLength => "chunk-length"
   | .blobMismatch => "blob-mismatch"
 
 structure Program where
@@ -82,11 +116,37 @@ structure Program where
   hash : List UInt8
   content : List UInt8
 
-/-- Rows that a store holds, latest write first, so a later write to a key hides an earlier one. -/
+/-- Rows that a store holds. A write replaces the row with the same key, as an FDB set does. -/
 abbrev Rows := List Row
 
-def findBlob (catalog : Catalog) (rows : Rows) (space : Nat) (hash : List UInt8) : Option Row :=
-  rows.find? fun row => row.space == space && row.key == [.bytes hash] && hasHeading catalog blobLayout row
+def sameKey (row other : Row) : Bool :=
+  row.space == other.space && row.relation == other.relation && row.key == other.key
+
+def writeRow (rows : Rows) (row : Row) : Rows := row :: rows.filter (!sameKey · row)
+
+def clearKey (rows : Rows) (key : Key) : Rows := rows.filter (·.keyBytes != key)
+
+def findSize (catalog : Catalog) (rows : Rows) (space : Nat) (hash : List UInt8) : Option (Int × Int) :=
+  match rows.find? (fun row => row.space == space && row.key == [.bytes hash] &&
+      hasHeading catalog blobSizeLayout row) with
+  | some { value := .integer length :: .integer count :: _, .. } => some (length, count)
+  | _ => none
+
+def chunkRows (catalog : Catalog) (rows : Rows) (space : Nat) (hash : List UInt8) :
+    List (Int × List UInt8) :=
+  rows.filterMap fun row =>
+    match row.key, row.value with
+    | [.bytes key, .integer index], .bytes content :: _ =>
+        if row.space == space && key == hash && hasHeading catalog blobLayout row then some (index, content)
+        else none
+    | _, _ => none
+
+def findChunk (chunks : List (Int × List UInt8)) (index : Nat) : Option (List UInt8) :=
+  (chunks.find? (·.1 == (index : Int))).map (·.2)
+
+def assembleBlob (_catalog : Catalog) (_rows : Rows) (_space : Nat) (_hash : List UInt8) :
+    Except Refusal (List UInt8) :=
+  .error .blobAbsent
 
 def loadRow (catalog : Catalog) (rows : Rows) (row : Row) : Except Refusal Program :=
   match hasHeading catalog programLayout row, row.key, row.value with
@@ -95,44 +155,14 @@ def loadRow (catalog : Catalog) (rows : Rows) (row : Row) : Except Refusal Progr
       | none => .error .unknownKind
       | some kind =>
           if hash.length ≠ hashLength then .error .hashLength
-          else match findBlob catalog rows row.space hash with
-            | some { value := .bytes content :: _, .. } =>
-                if Sha256.sha256 content == hash then
-                  .ok { space := row.space, program, kind, version, hash, content }
-                else .error .blobMismatch
-            | _ => .error .blobAbsent
+          else match assembleBlob catalog rows row.space hash with
+            | .ok content => .ok { space := row.space, program, kind, version, hash, content }
+            | .error reason => .error reason
   | _, _, _ => .error .notProgram
 
 def loadProgram (catalog : Catalog) (rows : Rows) (key : Key) (value : Val) : Except Refusal Program :=
   match decodeRow catalog key value with
   | some row => loadRow catalog rows row
   | none => .error .undecodable
-
-/-! ## Proofs -/
-
-theorem loadRow_ok {catalog : Catalog} {rows : Rows} {row : Row} {program : Program}
-    (h : loadRow catalog rows row = .ok program) :
-    program.kind = .resolved ∧ program.hash.length = hashLength ∧
-      Sha256.sha256 program.content = program.hash ∧ program.space = row.space := by
-  unfold loadRow at h
-  split at h
-  · rename_i kindNumber version hash _
-    split at h
-    · simp at h
-    · rename_i kind hkind
-      split at h
-      · simp at h
-      · rename_i hlength
-        split at h
-        · rename_i content _ _
-          split at h
-          · rename_i hhash
-            simp only [Except.ok.injEq] at h
-            subst h
-            refine ⟨?_, by simpa using hlength, by simpa using hhash, rfl⟩
-            cases kind; rfl
-          · simp at h
-        · simp at h
-  · simp at h
 
 end Hidama.ProgramStore

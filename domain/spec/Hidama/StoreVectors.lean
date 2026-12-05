@@ -21,8 +21,9 @@ eight-byte forms that Java, Go and Ruby write. The corpus carries the spec's own
   relation's `schema` row is the planted control.
 * **SHA-256**: the FIPS 180-4 examples hash to their published digests.
 * **Programs**: each step of `Hidama/StoreProgramCases.lean` has its expected outcome, and a refusal
-  its expected reason. The planted controls are a SHA-256 that does not match its blob, unknown kinds
-  and a 31-byte hash.
+  its expected reason. The planted controls are a SHA-256 that does not match its blob, unknown kinds,
+  a 31-byte hash, a missing chunk, a chunk past the count and a chunk over `chunkSize`. A chunk of
+  `chunkSize` zero bytes, the worst case for escaping, must pack under FDB's value limit.
 -/
 
 namespace Hidama.StoreVectors
@@ -155,6 +156,11 @@ def run : IO UInt32 := do
     if Sha256.sha256 (utf8Bytes message) != bytesOfHex digest then
       IO.println s!"store-vectors FAIL sha256: {name}"
       failures := failures + 1
+  -- The worst case: every byte 0x00, escaped to two, under the widest catalog version.
+  let worstChunk := pack [.integer (2 ^ 64 - 1), .bytes (List.replicate ProgramStore.chunkSize 0)]
+  if !(worstChunk.length < ProgramStore.fdbValueLimit) then
+    IO.println s!"store-vectors FAIL chunk size: a worst-case chunk packs to {worstChunk.length} bytes"
+    failures := failures + 1
   for (step, outcome) in StoreProgramCases.steps.zip StoreProgramCases.outcomes do
     if !step.holds outcome then
       IO.println s!"store-vectors FAIL program: {step.name}"
@@ -166,7 +172,7 @@ def run : IO UInt32 := do
   if failures > 0 then
     IO.println s!"store-vectors: {failures} failures"
     return 1
-  IO.println s!"store-vectors PASS: {encodings.length} encodings pack and unpack, {fdbOrder.length} tuples ascend in FDB order, {integerWidthCases.length} width boundaries round-trip, {rejected.length} non-store encodings rejected (planted raw bytes typed 0x02 caught), {arbitraryPrecisionEdgeSpellings.length} arbitrary-precision edge spellings rejected by the integer decoder, {refused.length} tuples outside the domain refused, {rowChecks.length} row and catalog checks hold (planted string in a bytes column caught), {steps.length} replay steps hold (planted row before its schema row rejected), {sha256Checks.length} SHA-256 digests match, {StoreProgramCases.steps.length} program steps hold (planted mismatched blob, kinds 0, 2, -1 and 2^64 - 1, and a 31-byte hash refused)"
+  IO.println s!"store-vectors PASS: {encodings.length} encodings pack and unpack, {fdbOrder.length} tuples ascend in FDB order, {integerWidthCases.length} width boundaries round-trip, {rejected.length} non-store encodings rejected (planted raw bytes typed 0x02 caught), {arbitraryPrecisionEdgeSpellings.length} arbitrary-precision edge spellings rejected by the integer decoder, {refused.length} tuples outside the domain refused, {rowChecks.length} row and catalog checks hold (planted string in a bytes column caught), {steps.length} replay steps hold (planted row before its schema row rejected), {sha256Checks.length} SHA-256 digests match, {StoreProgramCases.steps.length} program steps hold (planted mismatched blob, kinds 0, 2, -1 and 2^64 - 1, a 31-byte hash, a missing chunk, a chunk past the count and an oversize chunk refused), a worst-case chunk fits FDB's value limit"
   return 0
 
 end Hidama.StoreVectors

@@ -105,7 +105,7 @@ def rowsLines : List String :=
 
 open Hidama.ProgramStore in
 def programText (program : Program) : String :=
-  s!"{program.space} {program.program} {program.kind.number} {program.version} {hexOf program.hash} {hexOf program.content}"
+  s!"{program.space} {program.program} {program.kind.number} {program.version} {hexOf program.hash} {program.content.length}"
 
 open Hidama.StoreProgramCases in
 def programLine : Step → Outcome → String
@@ -114,6 +114,7 @@ def programLine : Step → Outcome → String
   | .schema name key value _, _ => s!"schema\t{hexOf key}\t{hexOf value}\trefused\t{name}"
   | .write name key value _, .stored => s!"write\t{hexOf key}\t{hexOf value}\tstored\t{name}"
   | .write name key value _, _ => s!"write\t{hexOf key}\t{hexOf value}\trejected\t{name}"
+  | .clear name key, _ => s!"clear\t{hexOf key}\t{name}"
   | .program name key value _, .loaded program =>
       s!"program\t{hexOf key}\t{hexOf value}\tloaded {programText program}\t{name}"
   | .program name key value _, .notLoaded reason =>
@@ -127,15 +128,21 @@ def programsHeader : List String := [
   "# schema <key hex> <value hex> added|refused <name>: as in store-rows-v1.txt.",
   "# write <key hex> <value hex> stored|rejected <name>: the row decodes under the catalog so far and the store",
   "# keeps it, replacing an earlier row with the same key (stored); otherwise the store stays as it was (rejected).",
+  "# clear <key hex> <name>: the store drops the row with this key, if it has one.",
   "# program <key hex> <value hex> <result> <name>: the row loads as a program, or is refused. <result> is",
-  "# loaded <space> <program> <kind> <version> <sha256 hex> <content hex>, or refused <reason>. The first check",
-  "# that fails names the reason: undecodable (the row does not decode under the catalog), not-program (its",
-  "# relation's layout is not the program heading), unknown-kind (kind is not 1), hash-length (the SHA-256 is",
-  "# not 32 bytes), blob-absent (no row of a blob relation in the row's space has that key), blob-mismatch (the",
-  "# blob's content does not hash to it).",
-  "# A relation is a program or blob relation by its schema row: the name program or blob, the same key",
-  "# columns, and value columns that start with the heading's. program: key (program integer), value",
-  "# (kind integer, version integer, sha256 bytes). blob: key (sha256 bytes), value (content bytes).",
+  "# loaded <space> <program> <kind> <version> <sha256 hex> <content length>, or refused <reason>.",
+  "# Relations are known by their schema rows: the name, the same key columns, and value columns that start",
+  "# with the heading's. program: key (program integer), value (kind integer, version integer, sha256 bytes).",
+  "# blob_size: key (sha256 bytes), value (length integer, chunks integer). blob: key (sha256 bytes, chunk",
+  "# integer), value (content bytes). The sha256 is of the whole content. A chunk is at most 49152 bytes;",
+  "# chunk i of a blob of length n holds bytes [49152 i, min(n, 49152 (i + 1))), and the count is ceil(n / 49152).",
+  "# The first check that fails names the reason, in this order: undecodable (the row does not decode under",
+  "# the catalog), not-program (its relation is not a program relation), unknown-kind (kind is not 1),",
+  "# hash-length (the sha256 is not 32 bytes), blob-absent (no blob_size row in the row's space has that key),",
+  "# blob-length (the length is negative or the count is not the canonical count), chunk-extra (a blob row of",
+  "# that key has an index outside 0 to count - 1), chunk-oversize (a chunk is over 49152 bytes),",
+  "# chunk-missing (an index in 0 to count - 1 has no blob row), chunk-length (a chunk is not its canonical",
+  "# length), blob-mismatch (the chunks concatenated in index order do not hash to the key).",
   "# Fields are separated by tabs."
 ]
 
