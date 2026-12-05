@@ -88,6 +88,12 @@ def islandFields (island : List Fact) : Except String (List String) := do
 /-- A payload as `<node>/<turn>`. -/
 def payloadText (payload : Payload) : String := s!"{payload.node}/{payload.turn}"
 
+/-- A predictor state as `<entity>@<corrected-tick>:<base>:<velocity samples, oldest first>`, one per
+    held entity, separated by `;`. -/
+def holdsText (holds : Holds) : String :=
+  ";".intercalate (holds.map fun (entity, track) =>
+    s!"{entity}@{track.correctedTick}:{track.base}:{",".intercalate (track.velocitySamples.map toString)}")
+
 /-- A request as its op and arguments, in netphys call order. -/
 def opFields (request : List Fact) : Except String (List String) :=
   if isInput request then
@@ -177,6 +183,9 @@ def traceLines (trace : Array TraceEvent) : Except String (List String) := do
     | .sync node base reached committed restarted diverged =>
       lines := lines.push ("\t".intercalate ["sync", toString node, s!"from={base}", s!"reached={reached}",
         s!"committed={committed}", s!"restarted={if restarted then 1 else 0}", s!"diverged={if diverged then 1 else 0}"])
+    | .predict node tick holds restarted matched =>
+      lines := lines.push ("\t".intercalate ["predict", toString node, s!"tick={tick}", s!"restarted={flag restarted}",
+        s!"matched={flag matched}", s!"held={holdsText holds}"])
     | .stage node tick payload unresolved =>
       lines := lines.push s!"stage\t{node}\ttick={tick}\tpayload={payloadText payload}\tunresolved={unresolved}"
   return lines.toList

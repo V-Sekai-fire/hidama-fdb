@@ -212,10 +212,12 @@ def validateViolation (cfg : SimConfig) (violated : SimState → Bool) (found : 
   require reducible.isEmpty s!"the counterexample is not 1-minimal (removable steps {reducible}): {shown}"
 
 /-- A planted-false control at the fixed seed: Plausible finds and shrinks a counterexample to `holds`,
-    the replay confirms it, and the breadth-first search gives the shortest one inside the scope. -/
-def violationControl (label : String) (cfg : SimConfig) (violated : SimState → Bool) (scopeName : String)
-    (scope : Budget) (verdict : Verdict) (correct : SimConfig := correctConfig)
-    (holds : Sched → Bool := safeUnder cfg) : Check :=
+    over schedules drawn as `α` draws them, the replay confirms it, and the breadth-first search gives
+    the shortest one inside the scope. -/
+def violationControlOver {α : Type} [Repr α] [Plausible.Shrinkable α] [Plausible.Arbitrary α] (label : String)
+    (cfg : SimConfig)
+    (violated : SimState → Bool) (scopeName : String) (scope : Budget) (verdict : Verdict) (correct : SimConfig)
+    (holds : α → Bool) : Check :=
   { label, run := do
       let (found, shown, shrinks) ← expectCounterexample verdict Sched.parse
       validateViolation cfg violated found shown correct
@@ -228,6 +230,12 @@ def violationControl (label : String) (cfg : SimConfig) (violated : SimState →
       | some path =>
         pure s!"caught, {found.steps.length} steps after {shrinks} shrinks, 1-minimal: {shown}; shortest in the {scopeName}: {path.length} steps {Sched.render { steps := path }}"
       | none => throw <| IO.userError s!"no counterexample in the {scopeName} ({search.explored} states)" }
+
+/-- `violationControlOver` for schedules drawn from the shared weight table. -/
+def violationControl (label : String) (cfg : SimConfig) (violated : SimState → Bool) (scopeName : String)
+    (scope : Budget) (verdict : Verdict) (correct : SimConfig := correctConfig)
+    (holds : Sched → Bool := safeUnder cfg) : Check :=
+  violationControlOver label cfg violated scopeName scope verdict correct holds
 
 def atMostOneWriterNode (fencelessVerdict resettingVerdict countingVerdict : Verdict) : SysNode :=
   { name := "at-most-one-writer", deps := ["lease-gold"],
