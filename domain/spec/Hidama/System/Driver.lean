@@ -278,13 +278,19 @@ structure SysNode where
   controls  : List Check
   fuzz      : Check
 
+/-- Wall time since `started` (from `IO.monoMsNow`), for the step's time budget. -/
+def secondsSince (started : Nat) : IO String := do
+  let elapsed := (← IO.monoMsNow) - started
+  pure s!"{elapsed / 1000}.{elapsed % 1000 / 100} s"
+
 def runCheck (check : Check) : IO Bool := do
+  let started ← IO.monoMsNow
   try
     let detail ← check.run
-    IO.println s!"  ok    {check.label}: {detail}"
+    IO.println s!"  ok    {check.label}: {detail} [{← secondsSince started}]"
     pure true
   catch error =>
-    IO.println s!"  FAIL  {check.label}: {error}"
+    IO.println s!"  FAIL  {check.label}: {error} [{← secondsSince started}]"
     pure false
 
 def runNode (node : SysNode) : IO Bool := do
