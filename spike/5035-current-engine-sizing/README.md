@@ -14,10 +14,17 @@ cost, and how many netphysd nodes and how much FDB commit capacity would the spa
 ## Answer
 
 **A zone on the current engine holds no player at the 64 Hz tick.** One held entity pulls an idle
-zone from 61.3 Hz to 45.5 Hz. One player with 20 held entities pulls it to 10.8 Hz. The tick waits on
-FDB, not on FlowRV: FlowRV costs 0.175 ms per held body-tick, but each held entity adds 3.7 ms to the
-loop's time per tick, because netphysd waits for one FDB transaction per awake cube per tick and one
-per accepted STATE push, in its single loop.
+zone from 61.3 Hz to 45.5 Hz. One player with 20 held entities pulls it to 10.8 Hz.
+
+**The tick is bound by its serial FDB waits, not by CPU.** netphysd runs a zone in one loop, and the
+loop waits for each FDB transaction before it goes on: a snapshot per awake cube per tick, a
+transaction per committed STATE push, and the fenced tick commit. In every loaded run on one or two
+cores, these waits (with the loop's packet work) are 90–97 % of the tick, and FlowRV is 3–10 %
+([the serial FDB fraction](#the-serial-fdb-fraction)). Of the 3.69 ms that each held entity adds per
+tick, 0.175 ms is FlowRV and 3.52 ms is FDB: the cube's snapshot (read version, then 3 reads, one after
+another) takes 3.46 ms at the lab's probe latencies. By Amdahl's law, with a serial fraction s of
+0.90–0.97, making everything else faster or parallel speeds a tick up by at most 1/s = 1.03–1.11 times.
+Only taking the FDB waits off the tick's serial path moves it.
 
 | FlowRV, desk core (Ryzen 7 3800X, WSL2), current engine | one core | two cores | Fly shared-cpu-1x (quota) |
 |---|---:|---:|---:|
@@ -27,24 +34,34 @@ per accepted STATE push, in its single loop.
 | players (20 entities) per zone at the 64 Hz tick | 0 | 0 | 0 |
 | held entities per zone at the 64 Hz tick | 0 | 0 | 0 |
 | held entities per zone at a 15 Hz tick | 10 | 5 (10 in turn with one core) | 0 |
-| loop time added per held entity-tick | 3.7 ms | 4.4 ms | – |
+| serial FDB fraction of a loaded tick (Amdahl bound 1/s) | 0.91–0.96 (≤ 1.10×) | 0.90–0.97 (≤ 1.11×) | – |
+| loop time added per held entity-tick | 3.7 ms (0.175 ms FlowRV, 3.52 ms FDB) | 4.4 ms | – |
 | loop time added per 20-entity player-tick | 96 ms | 105 ms | – |
 | FlowRV time per held body-tick | 0.175 ms | 0.175 ms | – |
 | FlowRV time per resting body-tick | 0.121 ms | 0.121 ms | – |
 | held bodies per zone, FlowRV alone | 64 | 64 | 4 |
 | FDB commits per zone-tick | 1.0 idle, 2.0 at one player, 4.0 at three | same | – |
 
-The two-core column ran while the desk and the lab cluster were busier than for the one-core column
-(load average 6–8 against 4–5, lab commits 140–230/s against 65–125/s). To compare the two sizes on equal
-terms, eight runs took turns between them under one hold of the desk lock (load average 4.5–5.6, lab
-commits 164–212/s). The sizes did not differ. At 10 entities the tick ran at 17.4–18.1 Hz on one core
-and at 18.1–18.7 Hz on two. At 20 entities it ran at 11.0–11.5 Hz and at 10.4–11.4 Hz. The two-core
-column's lower rates came from its busier desk. On equal terms a two-core zone holds the same 10
-entities at a 15 Hz tick as a one-core zone.
+**Two cores do not help, and more cores will not.** The two-core column ran while the desk and the
+lab cluster were busier than for the one-core column (load average 6–8 against 4–5, lab commits
+140–230/s against 65–125/s). To compare the two sizes on equal terms, eight runs took turns between them
+under one hold of the desk lock (load average 4.5–5.6, lab commits 164–212/s). The sizes did not
+differ. At 10 entities the tick ran at 17.4–18.1 Hz on one core and at 18.1–18.7 Hz on two. At 20
+entities it ran at 11.0–11.5 Hz and at 10.4–11.4 Hz. This is Amdahl's law: the zone's loop is one
+thread, and 95–96 % of its tick in these runs is serial FDB waits, so a second core can only give the
+libfdb_c network thread room. netphysd used 1.00 core on one core, because it spins on its
+level-triggered UDP socket while it waits, and at most 1.17 cores on two. So a node's maximum is its
+zone's maximum, and a zone does not scale with cores. The two-core column's lower rates came from its
+busier desk; on equal terms a two-core zone holds the same 10 entities at a 15 Hz tick as a one-core
+zone.
 
-**Per node.** netphysd steps every zone it serves on one loop thread, so a node's maximum is its zone's
-maximum: a second core only gives the libfdb_c network thread room (netphysd used 1.00 core on one
-core and at most 1.17 cores on two).
+**The process-per-island speedup depends on load.** The 2.2–2.6 times reported for one process per
+island held with islands at rest or under light FDB load. Under this spike's load, more cores in one
+island's loop buy at most 1.03–1.11 times. Separate processes do overlap their islands' FDB waits, but
+under load that gain is bounded by the FDB cluster's ceiling (here about 5,900 STATE-shaped
+transactions/s) and, while each loaded loop spins through its waits on a full core, by the node's
+cores. The at-rest figure does not carry over to loaded islands; it needs a measurement under load
+before it is cited.
 
 ### Node counts for 156,716 players (3,134,320 held entities)
 
@@ -52,14 +69,29 @@ One zone per netphysd node; held entities per zone from the runs above. "At the 
 zone keeps at least 97 % of its idle rate: netphysd does not catch up a late tick, so an idle zone runs
 at 61 Hz, not 64.
 
+**Serial-FDB-bound (the current engine).** Measured.
+
 | criterion (FlowRV, desk core (Ryzen 7 3800X, WSL2), current engine) | held entities per zone | netphysd nodes |
 |---|---:|---:|
 | 64 Hz tick, as designed | 0 | none: a zone with one held entity overruns |
 | 15 Hz tick (the STATE rate), one core | 10 | 313,432 |
-| 15 Hz tick, two cores (ramp, busier desk) | 5 | 626,864 |
 | 15 Hz tick, two cores in turn with one core | 10 | 313,432 |
-| FlowRV alone (FDB off the tick path), one core | 64 | 48,974 |
+| 15 Hz tick, two cores (ramp, busier desk) | 5 | 626,864 |
+
+**Serial fraction removed (the Flow-pipelined target).** FlowRV alone, with FDB off the tick's serial
+path.
+
+| criterion (FlowRV, desk core (Ryzen 7 3800X, WSL2), current engine) | held bodies per zone | netphysd nodes |
+|---|---:|---:|
+| FlowRV alone, one core (64 Hz tick, p95) | 64 | 48,974 |
 | FlowRV alone, Fly shared-cpu-1x | 4 | 783,580 |
+
+The second regime is the target of netphysd's port to FDB's Flow runtime (stage 2: pipelined,
+non-blocking commits), together with the readback fix (bug I, [datasource-foundationdb #73](https://github.com/V-Sekai-fire/datasource-foundationdb/pull/73): broadcast
+each tick from the island's memory, not one FDB snapshot per awake cube), serving only the newest push
+of each run ([datasource-foundationdb #70](https://github.com/V-Sekai-fire/datasource-foundationdb/pull/70)) and send-on-divergence ([#163](https://github.com/V-Sekai-fire/hidama-fdb/pull/163): send a held cube's
+pose only when the authority's prediction is wrong). Its numbers are FlowRV's alone; step 10 measures
+the port.
 
 FDB capacity for the same space, as the current engine uses FDB:
 
@@ -221,6 +253,47 @@ ran as well, on any core.
 | 6 | one | 20 | 11.5 | 86.9 | 1.00 | 11.6 | 1.9 / 0.6 / 3.5 | 4.51 5.66 8.08 |
 | 7 | two | 10 | 18.7 | 53.4 | 1.14 | 18.5 | 2.1 / 0.5 / 4.3 | 4.49 5.54 7.96 |
 | 8 | two | 20 | 10.4 | 96.2 | 1.14 | 10.2 | 1.8 / 0.2 / 6.8 | 4.87 5.53 7.88 |
+
+### The serial FDB fraction
+
+Each loaded run's loop time per tick, split into FlowRV compute and the rest. FlowRV is the `tick_cost`
+fits over the zone's cubes (0.175 ms per held cube, 0.121 ms per resting cube). The rest is the loop's
+serial FDB waits and its packet work. The Amdahl bound, 1/s, is the most that any speedup of the rest
+of the tick can give. For the runs in turn, the last column counts the FDB round trips that the code
+makes per tick, at the latencies of the lab's probe in that run: read version + 3 reads per awake cube,
+read version + 3 reads + commit per committed STATE push (one per tick here), and read version + 2 reads
++ commit for the tick. That gives 44–103 ms against the 51–93 ms measured, and 67 ms against 70 ms on
+average. Under the Fly quota the loop is CPU-throttled instead (it spins while it waits on FDB, and the
+spin spends the quota), so those runs are left out.
+
+| runs | size | sessions | entities | awake | loop ms/tick | FlowRV ms/tick | FDB waits and the rest, ms/tick | serial fraction | Amdahl bound | FDB round trips at the probe, ms/tick |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| ramp | one | 1 | 20 | 20 | 92.7 | 3.5 | 89.2 | 0.96 | 1.04× | - |
+| ramp | one | 2 | 20 | 40 | 190.9 | 7.0 | 183.9 | 0.96 | 1.04× | - |
+| ramp | one | 3 | 20 | 60 | 284.7 | 10.5 | 274.2 | 0.96 | 1.04× | - |
+| ramp | one | 4 | 20 | 48 | 245.7 | 14.0 | 231.7 | 0.94 | 1.06× | - |
+| ramp | one | 6 | 20 | 68 | 328.8 | 21.0 | 307.8 | 0.94 | 1.07× | - |
+| ramp | one | 8 | 20 | 88 | 665.7 | 26.4 | 639.4 | 0.96 | 1.04× | - |
+| ramp | one | 12 | 20 | 128 | 532.9 | 38.9 | 494.0 | 0.93 | 1.08× | - |
+| ramp | one | 1 | 1 | 1 | 22.0 | 2.0 | 20.0 | 0.91 | 1.10× | - |
+| ramp | one | 1 | 2 | 2 | 27.3 | 2.0 | 25.3 | 0.93 | 1.08× | - |
+| ramp | one | 1 | 5 | 5 | 38.3 | 2.2 | 36.1 | 0.94 | 1.06× | - |
+| ramp | one | 1 | 10 | 10 | 57.6 | 2.5 | 55.2 | 0.96 | 1.04× | - |
+| ramp | two | 1 | 20 | 20 | 100.7 | 3.5 | 97.2 | 0.97 | 1.04× | - |
+| ramp | two | 2 | 20 | 40 | 181.1 | 7.0 | 174.1 | 0.96 | 1.04× | - |
+| ramp | two | 3 | 20 | 60 | 311.2 | 10.5 | 300.7 | 0.97 | 1.03× | - |
+| ramp | two | 1 | 1 | 1 | 20.4 | 2.0 | 18.4 | 0.90 | 1.11× | - |
+| ramp | two | 1 | 2 | 2 | 29.1 | 2.0 | 27.1 | 0.93 | 1.08× | - |
+| ramp | two | 1 | 5 | 5 | 44.5 | 2.2 | 42.3 | 0.95 | 1.05× | - |
+| ramp | two | 1 | 10 | 10 | 92.9 | 2.5 | 90.4 | 0.97 | 1.03× | - |
+| in turn | one | 1 | 10 | 10 | 55.3 | 2.5 | 52.8 | 0.96 | 1.05× | 62.4 |
+| in turn | one | 1 | 20 | 20 | 91.0 | 3.5 | 87.5 | 0.96 | 1.04× | 102.6 |
+| in turn | one | 1 | 10 | 10 | 57.4 | 2.5 | 54.9 | 0.96 | 1.05× | 43.9 |
+| in turn | one | 1 | 20 | 20 | 86.9 | 3.5 | 83.4 | 0.96 | 1.04× | 89.2 |
+| in turn | two | 1 | 10 | 10 | 55.2 | 2.5 | 52.7 | 0.96 | 1.05× | 48.6 |
+| in turn | two | 1 | 20 | 20 | 88.0 | 3.5 | 84.5 | 0.96 | 1.04× | 76.6 |
+| in turn | two | 1 | 10 | 10 | 53.4 | 2.5 | 51.0 | 0.95 | 1.05× | 50.9 |
+| in turn | two | 1 | 20 | 20 | 96.2 | 3.5 | 92.7 | 0.96 | 1.04× | 63.0 |
 
 ### FDB: the lab cluster's ceiling (`commit_ceiling`)
 
