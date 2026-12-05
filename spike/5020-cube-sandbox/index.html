@@ -302,8 +302,9 @@
     onState: (p) => {
       try {
         if (p.gid === 0) return; // gid 0 names no cube
-        if (!feed.ingest(p)) return; // a stale packet is not a fresh sample
-        sampleClock.record(p.subIndex, p.gid, performance.now());
+        const nowMs = performance.now();
+        if (!feed.ingest(p, nowMs)) return; // a stale packet is not a fresh sample
+        sampleClock.record(p.subIndex, p.gid, nowMs);
         cubeFor(p.subIndex, p.gid);
       } catch (e) { console.error("dropping malformed STATE packet:", e.message); } // one bad packet ≠ a dead link
     },
