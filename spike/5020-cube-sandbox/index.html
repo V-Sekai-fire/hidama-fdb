@@ -127,6 +127,7 @@
   import { quatToCodes } from "./net/rot.mjs";
   import { Holds } from "./net/holds.mjs";
   import { PosePacer } from "./net/pose-pacer.mjs";
+  import { PointerVelocity } from "./net/pointer-velocity.mjs";
   import { registerWebMcpTools } from "./net/webmcp.mjs";
 
   const GRAB_RANGE = 0.28, CUBE = 0.18;
@@ -322,6 +323,7 @@
     if (netStatus !== Status.up) { showBanner(); return false; } // no local grab when the authority is gone
     const { zone, gid, cubeKey } = box.metadata;
     box.metadata.held = "me"; box.material.emissiveColor = color3("--color-good", "#5fc2b6").scale(0.5);
+    box.metadata.vel = BABYLON.Vector3.Zero(); // a hold starts at rest, not with the last hold's velocity
     mine.set(cubeKey, box);
     return holds.grab(zone, gid); // resolves with what Holds decided, as the WebMCP grab reports it
   }
@@ -453,21 +455,31 @@
   })().catch((e) => { xrmsg.textContent = "VR init failed: " + e.message; });
 
   // Desktop pointer grab, so the sandbox is playable without a headset. Moving a held cube sets its
-  // velocity (world units/s, lightly smoothed) so the streamed transform carries the throw.
-  let dragging = null, lastDrag = null, lastDragT = 0;
+  // velocity (world units/s, lightly smoothed, zero once the pointer stops) so the streamed transform
+  // carries the throw.
+  let dragging = null, pointerVelocity = null;
+  // Where the pointer's ray meets the drag plane, or null when it points away from it.
+  function dragPlanePoint() {
+    const ray = scene.createPickingRay(scene.pointerX, scene.pointerY, null, camera);
+    const tt = (1.2 - ray.origin.y) / ray.direction.y;
+    return tt > 0 ? ray.origin.add(ray.direction.scale(tt)) : null;
+  }
+  scene.onBeforeRenderObservable.add(() => { // before the pose goes up
+    if (dragging) dragging.metadata.vel = BABYLON.Vector3.FromArray(pointerVelocity.at(performance.now()));
+  }, undefined, true);
   scene.onPointerObservable.add((pi) => {
     if (pi.type === BABYLON.PointerEventTypes.POINTERDOWN && pi.pickInfo?.hit && pi.pickInfo.pickedMesh?.name.startsWith("cube")) {
-      if (grab(pi.pickInfo.pickedMesh)) { dragging = pi.pickInfo.pickedMesh; camera.detachControl(); lastDrag = dragging.position.clone(); lastDragT = performance.now(); }
+      if (grab(pi.pickInfo.pickedMesh)) {
+        dragging = pi.pickInfo.pickedMesh; camera.detachControl();
+        // The hand starts where the pointer meets the plane: the cube's jump onto it is not a throw.
+        pointerVelocity = new PointerVelocity((dragPlanePoint() ?? dragging.position).asArray(), performance.now());
+      }
     } else if (pi.type === BABYLON.PointerEventTypes.POINTERUP && dragging) {
       release(dragging); dragging = null; camera.attachControl(canvas, true);
     } else if (pi.type === BABYLON.PointerEventTypes.POINTERMOVE && dragging) {
-      const ray = scene.createPickingRay(scene.pointerX, scene.pointerY, null, camera);
-      const tt = (1.2 - ray.origin.y) / ray.direction.y;
-      if (tt > 0) {
-        const next = ray.origin.add(ray.direction.scale(tt));
-        const now = performance.now(), dt = Math.max(1, now - lastDragT) / 1000;
-        if (lastDrag) dragging.metadata.vel = BABYLON.Vector3.Lerp(dragging.metadata.vel || BABYLON.Vector3.Zero(), next.subtract(lastDrag).scale(1 / dt), 0.5);
-        lastDrag = next.clone(); lastDragT = now;
+      const next = dragPlanePoint();
+      if (next) {
+        pointerVelocity.move(next.asArray(), performance.now());
         dragging.position.copyFrom(next);
       }
     }

@@ -131,7 +131,11 @@ origin today, so in a multi-island lab the islands overlap until the guest place
 own position. WebXR (`navigator.xr`
 immersive-VR, local-floor reference space) enters VR on the headset's own browser; controller
 squeeze/trigger grab and throw map to the authority opcodes, with velocity taken from the controller
-delta. A desktop pointer-drag is the non-VR fallback. The look follows the
+delta. A desktop pointer-drag is the non-VR fallback. Its velocity comes from the pointer moves
+(`net/pointer-velocity.mjs`), and is zero once no move has come for `POINTER_STILL_MS` (50 ms), so a
+cube dragged, stopped and released is not thrown. The drag starts from where the pointer meets the
+drag plane, so the cube's jump onto the plane is not taken for a throw. Every grab starts at rest, so a
+hold never carries the velocity of the hold before it. The look follows the
 [contract-design-chibifire](https://github.com/V-Sekai-fire/contract-design-chibifire) tokens
 (`tokens.css`, Observatory scheme).
 
