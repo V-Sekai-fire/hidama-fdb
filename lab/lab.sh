@@ -10,7 +10,8 @@
 #                         node 0; fdb3: three fdbservers, netphysd on node 0 alone)
 #   up [N...]             start the nodes (configure and seed a fresh cluster once); N revives one node
 #   grow                  evolve a running one-node cluster into three nodes, with no wipe
-#   fdb-ladder | probe    the FDB-only kill ladder with recovery times | one status line
+#   fresh-space           clear this lab's zones on the running cluster, reseed them, derive the ghost ring
+#   fdb-ladder | probe | wait-healthy [s]   the FDB-only kill ladder | one status line | wait for tolerance 1
 #   down | wipe --yes     stop every lab unit | and delete the lab's cluster data
 #   kill N | freeze N | thaw N    SIGKILL, freeze or thaw every process of node N at once
 #   status | owners | seed | fdbcli ARGS... | page <dir> | check-offline | observe ARGS... | proof ARGS...
@@ -209,7 +210,29 @@ grow() { # evolve the running one-node cluster into three: new nodes join throug
 	event "configured $LAB_REDUNDANCY"
 	fdbcli "coordinators ${coordinators[*]}"
 	event "coordinators ${coordinators[*]}"
+	cp "$LAB_STATE/tools/fdb.cluster" "$LAB_STATE/fdb.cluster" # new processes start from the new string
 	wait_available 180
+}
+
+key_prefix() { # key_prefix <tag> <zone>: the fdbcli literal of an authority key's first 5 bytes
+	printf '"\\x%02x\\x%02x\\x%02x\\x%02x\\x%02x"' "$1" $((($2 >> 24) & 255)) $((($2 >> 16) & 255)) \
+		$((($2 >> 8) & 255)) $(($2 & 255))
+}
+
+fresh_space() { # a fresh space on the running cluster: clear this lab's zones, reseed, derive the ring again
+	# The FDB cluster stays: other agents' zones live in it. Every authority tag is zone-scoped
+	# (tag | zone | gid) except the node directory (16), which netphysd republishes when it starts.
+	units stop 'hidama-lab-netphysd@*.service' || true
+	local zone tag commands="writemode on"
+	for zone in ${LAB_ZONES//,/ }; do
+		for tag in 2 4 5 9 10 11 12 13 14 15 17; do
+			commands+="; clearrange $(key_prefix "$tag" "$zone") $(key_prefix "$tag" $((zone + 1)))"
+		done
+	done
+	fdbcli "$commands" >/dev/null
+	rm -f "$LAB_STATE/seeded" "$LAB_STATE/topology.env" "$LAB_STATE/seed.log"
+	event "cleared zones $LAB_ZONES"
+	seed_once
 }
 
 fdb_probe() { # one line: available availability-tolerance data-tolerance master-zone (- when unknown)
@@ -288,7 +311,8 @@ wipe() {
 	[ "${1:-}" = "--yes" ] || die "wipe deletes the lab cluster: pass --yes"
 	down
 	rm -rf "$LAB_STATE"/node0 "$LAB_STATE"/node1 "$LAB_STATE"/node2 "$LAB_STATE/tools/fdb.cluster"
-	rm -f "$LAB_STATE/configured" "$LAB_STATE/seeded" "$LAB_STATE/topology.env" "$LAB_STATE/seed.log"
+	rm -f "$LAB_STATE/configured" "$LAB_STATE/seeded" "$LAB_STATE/topology.env" "$LAB_STATE/seed.log" \
+		"$LAB_STATE/fdb.cluster"
 	event "wiped"
 }
 
@@ -391,7 +415,9 @@ install) install_lab ;;
 mode) set_mode "$@" ;;
 up) up "$@" ;;
 grow) grow ;;
+fresh-space) fresh_space ;;
 fdb-ladder) fdb_ladder ;;
+wait-healthy) wait_for "tolerance 1" "${1:-300}" is_tolerant ;;
 probe) fdb_probe ;;
 down) down ;;
 wipe) wipe "$@" ;;
