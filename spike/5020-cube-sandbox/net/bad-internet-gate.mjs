@@ -137,13 +137,15 @@ const BAD = { baseDelayMs: 20, jitterMs: 40, lossRate: 0.05, duplicateRate: 0.05
 // Jitter alone, up to 200 ms: the widest a run of reordered frames spreads here.
 const JITTERY = { baseDelayMs: 20, jitterMs: 200, lossRate: 0.05, duplicateRate: 0.05 };
 
-const frameOf = ({ tick, posUm, vel, hlc, owner = HOLDER, rot = HELD_ROTATION }) => ({
+// `islandTick` is for the gates. The frame carries it on the wire, as `tick`, only when `stamped`: netphysd
+// does not stamp its frames yet.
+const frameOf = ({ tick, posUm, vel, hlc, owner = HOLDER, rot = HELD_ROTATION, stamped = false }) => ({
 	gid: GID, subIndex: ZONE, classOwner: (Class.prop << 24) | owner, hlc, posUm, vel, accel: [0, 0, 0],
-	rot: [...rot], angVel: [0, 0, 0], payload: new Uint8Array(0), tick,
+	rot: [...rot], angVel: [0, 0, 0], payload: new Uint8Array(0), islandTick: tick, ...(stamped && { tick: BigInt(tick) }),
 });
 
 // As netphysd: a push lands in the tick it arrives and its commit bumps the cube's clock, and
-// NetphysSnapshot.h motionSample sends the one-tick step as velocity. `tick` is for the gates: the wire has none.
+// NetphysSnapshot.h motionSample sends the one-tick step as velocity.
 class Authority {
 	constructor(grabPose) {
 		this.hand = new HeldCubePrediction();
@@ -176,7 +178,7 @@ class Viewer {
 	}
 
 	receive(frame, atMs) {
-		const replaced = this.newest && { clock: this.feed.get(ZONE, GID).hlc, tick: this.newest.tick, posUm: this.newest.posUm };
+		const replaced = this.newest && { clock: this.feed.get(ZONE, GID).hlc, tick: this.newest.islandTick, posUm: this.newest.posUm };
 		this.olderRun = replaced && frame.hlc < replaced.clock ? { frames: (this.olderRun?.frames ?? 0) + 1, sinceMs: this.olderRun?.sinceMs ?? atMs } : undefined;
 		if (this.olderRun) {
 			this.longestOlderRun.frames = Math.max(this.longestOlderRun.frames, this.olderRun.frames);
@@ -190,7 +192,7 @@ class Viewer {
 
 	clockStepsBack() { return this.taken.filter(({ frame, replaced }) => replaced && frame.hlc < replaced.clock); }
 
-	tickStepsBack() { return this.taken.filter(({ frame, replaced }) => replaced && frame.tick < replaced.tick); }
+	tickStepsBack() { return this.taken.filter(({ frame, replaced }) => replaced && frame.islandTick < replaced.tick); }
 
 	shown(nowMs) {
 		const track = this.feed.get(ZONE, GID);
@@ -237,7 +239,7 @@ function hold({ seed = 1, hand, ticks, uplink, downlink, healAtTick = Infinity, 
 }
 
 // A cube thrown from 1.2 m at 2 m/s across and 4 m/s up, free under gravity: the clock never moves.
-function flight({ seed, ticks, downlink }) {
+function flight({ seed, ticks, downlink, stamped = false }) {
 	const random = seededRandom(seed);
 	const down = new Path(random, downlink);
 	const viewer = new Viewer();
@@ -247,7 +249,7 @@ function flight({ seed, ticks, downlink }) {
 	let previous = positionAt(0);
 	for (let tick = 0; tick < ticks; tick++) {
 		const posUm = positionAt(tick);
-		down.send(frameOf({ tick, posUm, vel: posUm.map((value, axis) => velocityCode(value - previous[axis])), hlc: 5n, owner: 0 }), tick * TICK_MS);
+		down.send(frameOf({ tick, posUm, vel: posUm.map((value, axis) => velocityCode(value - previous[axis])), hlc: 5n, owner: 0, stamped }), tick * TICK_MS);
 		previous = posUm;
 		for (const { datagram, atMs } of down.arrivals(tick * TICK_MS)) viewer.receive(datagram, atMs);
 	}
@@ -279,7 +281,7 @@ test("eight frames that left before a push and land after its frame, all at once
 	viewer.receive(frameAt(pushTick, 11n), pushTick * TICK_MS + 20);
 	for (let tick = 12; tick < pushTick; tick++) viewer.receive(frameAt(tick, 10n), pushTick * TICK_MS + 21 + (tick - 12) * 0.1);
 	const track = viewer.feed.get(ZONE, GID);
-	assert.equal(track.hlc, 11n, `the track took frame ${viewer.newest.tick} with clock ${track.hlc} as a world reset`);
+	assert.equal(track.hlc, 11n, `the track took frame ${viewer.newest.islandTick} with clock ${track.hlc} as a world reset`);
 	assert.equal(track.posUm[0], BigInt(pushTick) * 15625n);
 });
 
@@ -309,7 +311,7 @@ test("over loss, copies, jitter and stalls, a held cube's track never steps back
 				const stepsBack = viewer.clockStepsBack();
 				if (stepsBack.length) {
 					const [first] = stepsBack;
-					failures.push(`${name}, ${conditionsName}, seed ${seed}: ${stepsBack.length} false resets, the first to frame ${first.frame.tick} (clock ${first.replaced.clock} to ${first.frame.hlc})`);
+					failures.push(`${name}, ${conditionsName}, seed ${seed}: ${stepsBack.length} false resets, the first to frame ${first.frame.islandTick} (clock ${first.replaced.clock} to ${first.frame.hlc})`);
 				}
 			}
 		}
@@ -387,9 +389,9 @@ test("F2, until STATE frames carry the island tick: a reordered or copied frame 
 	for (let seed = 1; seed <= 3 * FUZZ_SEEDS; seed++) {
 		const { viewer, speedUmPerTick } = flight({ seed, ticks: 64, downlink: BAD });
 		for (const { frame, replaced } of viewer.tickStepsBack()) {
-			const ticksBack = replaced.tick - frame.tick;
+			const ticksBack = replaced.tick - frame.islandTick;
 			const jumpUm = distance(replaced.posUm, frame.posUm);
-			assert.ok(ticksBack <= windowTicks, `seed ${seed}: frame ${frame.tick} replaced frame ${replaced.tick}`);
+			assert.ok(ticksBack <= windowTicks, `seed ${seed}: frame ${frame.islandTick} replaced frame ${replaced.tick}`);
 			assert.ok(jumpUm <= Number(ghostBound(speedUmPerTick, CUBE_A_HALF_UM_PER_TICK2, ticksBack)), `seed ${seed}: a ${jumpUm} µm step back`);
 			stepsBack++;
 			worstTicks = Math.max(worstTicks, ticksBack);
@@ -398,6 +400,19 @@ test("F2, until STATE frames carry the island tick: a reordered or copied frame 
 	}
 	assert.ok(stepsBack > 0, "nothing reordered");
 	console.log(`    measured: ${stepsBack} steps back, at most ${worstTicks} ticks (bound ${windowTicks}) and ${Math.round(worstUm)} µm`);
+});
+
+test("F2, once STATE frames carry the island tick: a reordered or copied frame never steps a thrown cube back", () => {
+	let taken = 0;
+	for (const [conditionsName, conditions] of [["stalls", BAD], ["200 ms jitter", JITTERY]]) {
+		for (let seed = 1; seed <= 3 * FUZZ_SEEDS; seed++) {
+			const { viewer } = flight({ seed, ticks: 64, downlink: conditions, stamped: true });
+			const [first] = viewer.tickStepsBack();
+			assert.equal(first, undefined, `${conditionsName}, seed ${seed}: frame ${first?.frame.islandTick} replaced frame ${first?.replaced.tick}`);
+			taken += viewer.taken.length;
+		}
+	}
+	console.log(`    measured: ${taken} frames taken, none behind the newest`);
 });
 
 test("F3a, until a push carries the page's tick: a late or copied push re-bases the hold at most the reorder window back", () => {
