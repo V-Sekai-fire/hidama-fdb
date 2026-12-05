@@ -3,21 +3,21 @@
   "fits": {
    "held": {
     "bodies_at_budget": 90.44023697998705,
-    "bodies_at_fly_budget": 6.684771991984317,
+    "bodies_at_shared_budget": 6.684771991984317,
     "fixed_ms": -0.1925727288517436,
     "marginal_us_per_body_tick": 174.8953038717923
    },
    "held_largest_measured_within_budget_p95": 64,
    "rest": {
     "bodies_at_budget": 132.03956878199352,
-    "bodies_at_fly_budget": 11.074680430337011,
+    "bodies_at_shared_budget": 11.074680430337011,
     "fixed_ms": -0.36454371955567844,
     "marginal_us_per_body_tick": 121.09660662369718
    },
    "rest_largest_measured_within_budget_median": 100,
    "settle_peak_us_per_body_tick": 1642.7144015625
   },
-  "fly": [
+  "shared": [
    {
     "bodies": 1,
     "late_fraction": 0.0125,
@@ -653,20 +653,6 @@
  "marginal_costs": {
   "flowrv_ms_per_held_body_tick": 0.1748953038717923,
   "flowrv_ms_per_resting_body_tick": 0.12109660662369719,
-  "fly": {
-   "entity_ramp_points": [
-    [
-     1,
-     2500.0
-    ],
-    [
-     20,
-     2857.1428571428573
-    ]
-   ],
-   "loop_ms_fixed_with_one_session": 2481.2030075187968,
-   "loop_ms_per_entity_tick": 18.79699248120302
-  },
   "one": {
    "entity_ramp_points": [
     [
@@ -718,6 +704,20 @@
     2.2609265,
     4.585025
    ]
+  },
+  "shared": {
+   "entity_ramp_points": [
+    [
+     1,
+     2500.0
+    ],
+    [
+     20,
+     2857.1428571428573
+    ]
+   ],
+   "loop_ms_fixed_with_one_session": 2481.2030075187968,
+   "loop_ms_per_entity_tick": 18.79699248120302
   },
   "two": {
    "entity_ramp_points": [
@@ -774,20 +774,6 @@
    "snapshot_reads_per_second_needed_at_64_hz": 200596480.0,
    "state_commits_per_second_needed": 47014800
   },
-  "fly": {
-   "flowrv_floor_nodes": 783580,
-   "flowrv_held_bodies_per_zone": 4,
-   "idle_netphysd_cores": 0.06211574989046534,
-   "idle_tick_hz": 22.00682266227898,
-   "relaxed_held_entities_per_zone": 0,
-   "relaxed_nodes": null,
-   "relaxed_players_per_zone": 0,
-   "relaxed_tick_floor_hz": 15,
-   "strict_held_entities_per_zone": 0,
-   "strict_nodes": null,
-   "strict_players_per_zone": 0,
-   "strict_tick_floor_hz": 21.34661798241061
-  },
   "one": {
    "flowrv_floor_nodes": 48974,
    "flowrv_held_bodies_per_zone": 64,
@@ -801,6 +787,20 @@
    "strict_nodes": null,
    "strict_players_per_zone": 0,
    "strict_tick_floor_hz": 59.45055788085577
+  },
+  "shared": {
+   "flowrv_floor_nodes": 783580,
+   "flowrv_held_bodies_per_zone": 4,
+   "idle_netphysd_cores": 0.06211574989046534,
+   "idle_tick_hz": 22.00682266227898,
+   "relaxed_held_entities_per_zone": 0,
+   "relaxed_nodes": null,
+   "relaxed_players_per_zone": 0,
+   "relaxed_tick_floor_hz": 15,
+   "strict_held_entities_per_zone": 0,
+   "strict_nodes": null,
+   "strict_players_per_zone": 0,
+   "strict_tick_floor_hz": 21.34661798241061
   },
   "two": {
    "flowrv_floor_nodes": 48974,
@@ -1064,98 +1064,6 @@
   ]
  },
  "players": {
-  "fly": [
-   {
-    "awake_median": 0,
-    "commits_per_zone_tick": 1.0,
-    "cpu_ms_per_tick": 2.8225678392426667,
-    "cubes": 16,
-    "entities": 20,
-    "feed_per_session_per_second": null,
-    "grabs_committed": null,
-    "grabs_refused": null,
-    "held_feed_hz": null,
-    "hertz": 15,
-    "lab_committed_hz_before": 185.998,
-    "lab_committed_hz_end": 205.399,
-    "lab_probe_ms": {
-     "commit": null,
-     "grv": null,
-     "read": null
-    },
-    "load": "5.28 6.67 6.34",
-    "loop_ms_per_tick": 45.44045341511568,
-    "netphysd_cores": 0.06211574989046534,
-    "sessions": 0,
-    "sessions_up": null,
-    "started": 1796437336.270001,
-    "state_committed_per_second": null,
-    "state_sent_per_second": null,
-    "tick_hz": 22.00682266227898,
-    "tick_source": "window",
-    "zone_commits_per_second": 22.00682266227898
-   },
-   {
-    "awake_median": null,
-    "commits_per_zone_tick": 1.8571428571428572,
-    "cpu_ms_per_tick": 178.69701004357702,
-    "cubes": 20,
-    "entities": 20,
-    "feed_per_session_per_second": 6.8,
-    "grabs_committed": 2,
-    "grabs_refused": 0,
-    "held_feed_hz": 0.35,
-    "hertz": 15,
-    "lab_committed_hz_before": 189.197,
-    "lab_committed_hz_end": 181.999,
-    "lab_probe_ms": {
-     "commit": null,
-     "grv": null,
-     "read": null
-    },
-    "load": "6.32 6.58 6.33",
-    "loop_ms_per_tick": 2857.1428571428573,
-    "netphysd_cores": 0.06254395351525195,
-    "sessions": 1,
-    "sessions_up": 1,
-    "started": 1796437384.4851887,
-    "state_committed_per_second": 0.3,
-    "state_sent_per_second": 30.0,
-    "tick_hz": 0.35,
-    "tick_source": "held feed",
-    "zone_commits_per_second": 0.6499999999999999
-   },
-   {
-    "awake_median": null,
-    "commits_per_zone_tick": 2.0,
-    "cpu_ms_per_tick": 154.46479993670906,
-    "cubes": 16,
-    "entities": 1,
-    "feed_per_session_per_second": 6.4,
-    "grabs_committed": 1,
-    "grabs_refused": 0,
-    "held_feed_hz": 0.4,
-    "hertz": 15,
-    "lab_committed_hz_before": 196.789,
-    "lab_committed_hz_end": 167.998,
-    "lab_probe_ms": {
-     "commit": null,
-     "grv": null,
-     "read": null
-    },
-    "load": "5.00 6.16 6.20",
-    "loop_ms_per_tick": 2500.0,
-    "netphysd_cores": 0.06178591997468363,
-    "sessions": 1,
-    "sessions_up": 1,
-    "started": 1796437461.721868,
-    "state_committed_per_second": 0.4,
-    "state_sent_per_second": 14.9,
-    "tick_hz": 0.4,
-    "tick_source": "held feed",
-    "zone_commits_per_second": 0.8
-   }
-  ],
   "one": [
    {
     "awake_median": 0,
@@ -1516,6 +1424,98 @@
     "tick_hz": 17.34822720610179,
     "tick_source": "window",
     "zone_commits_per_second": 34.84822720610179
+   }
+  ],
+  "shared": [
+   {
+    "awake_median": 0,
+    "commits_per_zone_tick": 1.0,
+    "cpu_ms_per_tick": 2.8225678392426667,
+    "cubes": 16,
+    "entities": 20,
+    "feed_per_session_per_second": null,
+    "grabs_committed": null,
+    "grabs_refused": null,
+    "held_feed_hz": null,
+    "hertz": 15,
+    "lab_committed_hz_before": 185.998,
+    "lab_committed_hz_end": 205.399,
+    "lab_probe_ms": {
+     "commit": null,
+     "grv": null,
+     "read": null
+    },
+    "load": "5.28 6.67 6.34",
+    "loop_ms_per_tick": 45.44045341511568,
+    "netphysd_cores": 0.06211574989046534,
+    "sessions": 0,
+    "sessions_up": null,
+    "started": 1796437336.270001,
+    "state_committed_per_second": null,
+    "state_sent_per_second": null,
+    "tick_hz": 22.00682266227898,
+    "tick_source": "window",
+    "zone_commits_per_second": 22.00682266227898
+   },
+   {
+    "awake_median": null,
+    "commits_per_zone_tick": 1.8571428571428572,
+    "cpu_ms_per_tick": 178.69701004357702,
+    "cubes": 20,
+    "entities": 20,
+    "feed_per_session_per_second": 6.8,
+    "grabs_committed": 2,
+    "grabs_refused": 0,
+    "held_feed_hz": 0.35,
+    "hertz": 15,
+    "lab_committed_hz_before": 189.197,
+    "lab_committed_hz_end": 181.999,
+    "lab_probe_ms": {
+     "commit": null,
+     "grv": null,
+     "read": null
+    },
+    "load": "6.32 6.58 6.33",
+    "loop_ms_per_tick": 2857.1428571428573,
+    "netphysd_cores": 0.06254395351525195,
+    "sessions": 1,
+    "sessions_up": 1,
+    "started": 1796437384.4851887,
+    "state_committed_per_second": 0.3,
+    "state_sent_per_second": 30.0,
+    "tick_hz": 0.35,
+    "tick_source": "held feed",
+    "zone_commits_per_second": 0.6499999999999999
+   },
+   {
+    "awake_median": null,
+    "commits_per_zone_tick": 2.0,
+    "cpu_ms_per_tick": 154.46479993670906,
+    "cubes": 16,
+    "entities": 1,
+    "feed_per_session_per_second": 6.4,
+    "grabs_committed": 1,
+    "grabs_refused": 0,
+    "held_feed_hz": 0.4,
+    "hertz": 15,
+    "lab_committed_hz_before": 196.789,
+    "lab_committed_hz_end": 167.998,
+    "lab_probe_ms": {
+     "commit": null,
+     "grv": null,
+     "read": null
+    },
+    "load": "5.00 6.16 6.20",
+    "loop_ms_per_tick": 2500.0,
+    "netphysd_cores": 0.06178591997468363,
+    "sessions": 1,
+    "sessions_up": 1,
+    "started": 1796437461.721868,
+    "state_committed_per_second": 0.4,
+    "state_sent_per_second": 14.9,
+    "tick_hz": 0.4,
+    "tick_source": "held feed",
+    "zone_commits_per_second": 0.8
    }
   ],
   "two": [

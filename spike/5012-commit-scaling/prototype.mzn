@@ -1,4 +1,4 @@
-% Budget-capped Fly prototype fleet for the µ_cp slope under an MMO-shaped load.
+% Budget-capped prototype fleet for the µ_cp slope under an MMO-shaped load.
 % Async clients hide latency (thousands of in-flight commits per core), so spend the budget on
 % CLUSTER cores to load, not on clients. Minimize $/hr for a fleet that can host the biggest config
 % we want to test (a commit-proxy ladder up to N) plus a small async client tier.

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # node.sh <role> <node> [args...] -- the single launcher for one lab process, in a bubblewrap sandbox.
-# Every systemd unit is a thin wrapper over this script; Fly and CI reuse the script, not the units.
+# Every systemd unit is a thin wrapper over this script; the deploy recipe and CI reuse the script, not the units.
 #
 # Roles started by the units:
 #   fdb N        fdbserver on 127.0.0.1:450(1+N), locality zoneid = machineid = nodeN

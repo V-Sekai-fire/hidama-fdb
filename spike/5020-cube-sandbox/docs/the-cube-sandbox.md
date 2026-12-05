@@ -86,10 +86,10 @@ overshoot. The float port of the same makima in `net/rot.mjs` is only the refere
 contract-entity-packet's `EntityPacket/PropPayload.lean` lays out a prop's payload, `angVel` and the
 tick, and emits `net/entity_prop_payload.mjs`.
 
-The page finds an island's owner through discovery. `disc` names a `/cert-hash` URL (Fly's by default),
+The page finds an island's owner through discovery. `disc` names a `/cert-hash` URL (the page's server host by default, injected at publish),
 and `/owner?zone=N` on the same origin names the owner's `host:port:hashPort`. The page opens
 WebTransport to `https://host:port/zone`, pinned with the hash from `host:hashPort/cert-hash`, which it
-asks in the scheme of `disc`: plain http in the lab, https on Fly. A page with no session starts its
+asks in the scheme of `disc`: plain http in the lab, https in production. A page with no session starts its
 next attempt `RECONNECT_INTERVAL_MS` (500 ms, plus up to 25% jitter) after the last one fails, and never
 backs off. Once discovery names a new owner, the page reaches it one interval after the attempt in
 flight fails. That attempt fails within milliseconds at a closed port, and takes about 9 s when

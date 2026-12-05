@@ -5,7 +5,7 @@ throw the cubes; in the full build, ownership/authority ricochets on contact and
 strict-serializable commit — the store is the referee, so every client converges on one authoritative state.
 
 This is the **self-contained static demo**: a local deterministic cube sim (64 Hz, `v·k + ½·a·k²`), no
-server required. The next step swaps the local sim for the live EntityPacket feed from the Fly gateway
+server required. The next step swaps the local sim for the live EntityPacket feed from the live gateway
 over WebTransport.
 
 - **VR**: open on a WebXR headset (e.g. the Steam Frame's on-device browser) and press **Enter VR** —

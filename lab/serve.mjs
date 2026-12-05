@@ -1,7 +1,7 @@
 // serve.mjs <root> <host> <port> [discovery,...] -- a static file server for the cube-sandbox page, on Node 22
 // with no npm packages. It serves files under <root> only, never a directory listing, and never caches, so a
 // page swap (lab.sh page) is live on the next load. Given the netphysd discovery URLs, it is also the lab's
-// discovery front, as Fly's proxy is for the app: GET /discovery/<path> goes to each discovery in turn and
+// discovery front, as the host's proxy is for the app: GET /discovery/<path> goes to each discovery in turn and
 // the first answer wins, so a page given disc=http://<host>:<port>/discovery/cert-hash still finds an
 // island's owner after the node it first reached is killed.
 import { createServer } from "node:http";

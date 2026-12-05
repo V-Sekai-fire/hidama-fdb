@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # run_bodies.sh <tick_cost> <guest.elf> [cpu] -- tick cost against bodies per zone, one pinned core.
 # Holds the desk lock for the whole sweep; writes data/bodies.tsv and data/bodies-env.txt.
-# Then the Fly shared-cpu-1x emulation: paced held runs under CPUQuota=6.25%, CPUQuotaPeriodSec=80ms.
+# Then the shared-CPU quota emulation (it models the host's shared-cpu-1x): paced held runs under CPUQuota=6.25%, CPUQuotaPeriodSec=80ms.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 tick_cost="${1:?usage: run_bodies.sh <tick_cost> <guest.elf> [cpu]}"
@@ -30,11 +30,11 @@ sweep() {
 			taskset -c "$cpu" "$tick_cost" "$guest" "$scene" "$bodies" "$ticks" | tail -n +2 >>"$out/bodies.tsv"
 		done
 	done
-	printf 'scene\tbodies\ttick\twall_ns\tinstructions\tawake\n' >"$out/bodies-fly-quota.tsv"
+	printf 'scene\tbodies\ttick\twall_ns\tinstructions\tawake\n' >"$out/bodies-shared-quota.tsv"
 	for bodies in 1 2 4 8 16; do
 		systemd-run --user --scope --quiet -p CPUQuota=6.25% -p CPUQuotaPeriodSec=80ms \
-			taskset -c "$cpu" "$tick_cost" "$guest" held "$bodies" 320 --paced 2>>"$out/bodies-fly-quota.log" |
-			tail -n +2 >>"$out/bodies-fly-quota.tsv"
+			taskset -c "$cpu" "$tick_cost" "$guest" held "$bodies" 320 --paced 2>>"$out/bodies-shared-quota.log" |
+			tail -n +2 >>"$out/bodies-shared-quota.tsv"
 	done
 	uptime >>"$out/bodies-env.txt"
 }
