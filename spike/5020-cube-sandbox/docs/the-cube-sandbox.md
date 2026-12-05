@@ -221,8 +221,12 @@ bottom radius and a mid height. A cube is the same at both ends, so its two radi
 with equal radii occludes as one ellipsoid, a sphere scaled along the capsule's axis. A tapered capsule
 occludes as a row of spheres whose radii follow the taper. Each occluder darkens two terms at a receiver
 point. The ambient term is the share of the cosine-weighted hemisphere that the sphere covers, a closed
-form; it fades to 0 at `AMBIENT_REACH_RADII` (4) radii and is never darker than `SKY_MINIMUM_VISIBILITY`
-(0.25). The direct term is the share of a cone toward the sun that the sphere covers. The cone's
+form: the cosine to the sphere times the square of the sine of its angular radius. It has no fixed
+reach. It is cut to 0 only where it is less than `AMBIENT_LEAST_OCCLUSION` (1/255, one step of an
+8-bit color), which is at most `AMBIENT_REACH_RADII` (the square root of 255, about 16) radii from the
+centre. So a held cube darkens the sky light below it at any height: at 1.2 m a cube hides about 0.7% of
+the sky, which is less than one 8-bit step of the final color. The sky shadow is never darker than
+`SKY_MINIMUM_VISIBILITY` (0.25). The direct term is the share of a cone toward the sun that the sphere covers. The cone's
 half-angle is half the sun's source angle (`SUN_SOURCE_ANGLE_DEGREES`, 8), so the penumbra widens as the
 gap from caster to receiver grows. That share comes from a table, `net/cone-occlusion-table.mjs`, which
 `net/cone-occlusion-table-generator.mjs` writes with a fixed quadrature, one slice per cone angle. An
@@ -231,12 +235,16 @@ its angle is kept. The visibilities of the occluders multiply.
 
 The terms are drawn into a target with a quarter of the screen's pixels, half as wide and half as
 high, and the materials of the ground and the cubes read it back with a plain bilinear upscale. The
-target is cut into tiles of 16 pixels. Each frame the page lists, for each tile, the occluders whose
-spheres of influence meet the box around the tile's own pixels, on the ground or on a cube, and a pixel
-evaluates only those. The target draws again only when the view, the light or an occluder changes. Up
-to 32 occluders are drawn, the nearest to the camera (`OCCLUDER_CAP`). A cube never shadows itself.
-The shadows are drawn for the page's own camera only, so immersive VR shows none. There is no shadow
-mesh to pick or to cast a shadow.
+target is cut into tiles of 8 pixels, and each tile has two lists, one for the ground and one for the
+cubes. The ground list holds the occluders whose regions on the ground meet the box around the tile's
+ground. The cube list holds the occluders that can darken a cube face that the camera sees in the tile:
+the sky shadow is bounded on each flat face by the occluder's height over it, as on the ground. A pixel
+evaluates only its own list. The target draws the ground last, so the depth test leaves it unshaded
+under a cube. The target draws again only when the view, the light or an occluder changes. Up to 32
+occluders are drawn, the nearest to the camera (`OCCLUDER_CAP`). A cube never shadows itself.
+Each camera that draws the scene has its own target, tiles and occluders: the page's camera, and in
+immersive VR each eye, with the eye's own off-centre projection. A camera with eyes draws nothing
+itself. There is no shadow mesh to pick or to cast a shadow.
 
 Every held cube shows who holds it: an outline of the cube and a tag above it, both in the holder's
 color. The tag says "you" for this page's player, and for any other player the hex id that the
@@ -282,10 +290,14 @@ each cube's `holderId` beside `heldBy`.
   occluders, draws the quarter-resolution target and holds its shaders.
   `net/cone-occlusion-table-generator.mjs` writes the cone table. `net/capsule-shadow-gate.mjs` runs
   the shader's own occlusion text in node. It checks a sphere on and off the cone's axis, a taper, an
-  ellipsoid, the direct cone toward the sun, the penumbra against distance, the ambient closed form, the
-  table against the generator and the closed-form limits, the cap, and no shadow of a cube on itself.
-  Over a fixed scene and the page's camera, it checks that each tile lists every occluder that darkens
-  its pixels, and that a screen pixel evaluates at most 0.25 occluders on average.
+  ellipsoid, the direct cone toward the sun, the penumbra against distance, the ambient closed form (also
+  1.2 m under a held cube) and its 1/255 reach, the table against the generator and the closed-form
+  limits, the cap, and no shadow of a cube on itself. Over a fixed scene and the page's camera, and
+  again with an off-centre frustum, it checks that each tile's lists hold every occluder that darkens a
+  ground point or a point on a cube face, and that a screen pixel evaluates at most 0.25 occluders on
+  average. In the null engine of the page's scene library (`SCENE_LIBRARY_SCRIPT`), it gives the
+  library's XR camera two eyes from a stand-in session and checks that each eye draws its own target,
+  with its own frustum and the ground last, and that each eye's receivers read only that target.
 - **Probe** — `net/probe.mjs` puts a read-only `globalThis.cubeSandbox` on the page for tests and
   the lab's per-island counts: `islandAuthority()` is the heartbeat report of each island and
   `freezeMeter()` its corrections. `net/probe-gate.mjs` holds its shape.

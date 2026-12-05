@@ -201,7 +201,7 @@
 
   const ground = BABYLON.MeshBuilder.CreateGround("ground", { width: 10, height: 10 }, scene);
   const gmat = new BABYLON.StandardMaterial("gmat", scene); ground.material = gmat;
-  const capsuleShadows = capsuleShadowRenderer(BABYLON, scene, camera, { sun, sky: key, ground, casters: () => [...cubes.values()].map(shadowCaster) });
+  const capsuleShadows = capsuleShadowRenderer(BABYLON, scene, { sun, sky: key, ground, casters: () => [...cubes.values()].map(shadowCaster) });
   const grid = BABYLON.MeshBuilder.CreateGround("grid", { width: 10, height: 10, subdivisions: 20 }, scene);
   grid.position.y = 0.001;
   const gridMat = new BABYLON.StandardMaterial("gm", scene);

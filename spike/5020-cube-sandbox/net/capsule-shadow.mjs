@@ -11,8 +11,8 @@
 // its angle is kept. The visibilities of the occluders multiply.
 //
 // The terms are drawn into a target of a quarter of the screen's pixels, and the ground's and the cubes'
-// materials read it back, scaled up with a plain bilinear filter. The screen is cut into tiles; each tile lists the occluders whose
-// sphere of influence meets the box around its own pixels, and a pixel evaluates only those.
+// materials read it back, scaled up with a plain bilinear filter. The screen is cut into tiles; each tile
+// lists the occluders whose regions of influence meet its own pixels, and a pixel evaluates only those.
 //
 // The shader math is GLSL in OCCLUDER_FUNCTIONS, written in scalar floats only, so the gate runs the same
 // text in node. Everything is in the frame the page draws, in metres, with up +Y.
@@ -23,11 +23,13 @@ import { CONE_HALF_ANGLES_DEGREES, WIDTH as TABLE_WIDTH, HEIGHT as TABLE_HEIGHT 
 
 export const OCCLUDER_CAP = 32; // occluders drawn per frame, the nearest to the camera
 export const SUN_SOURCE_ANGLE_DEGREES = 8; // the one softness tunable; half of it must be a table slice
-export const AMBIENT_REACH_RADII = 4; // the ambient term fades to 0 at this many radii from the centre
+export const AMBIENT_LEAST_OCCLUSION = 1 / 255; // one step of an 8-bit colour: less sky shadow than this is not drawn
+// The sky shadow is at most (radius / distance)^2, so it falls below the least occlusion past this many radii.
+export const AMBIENT_REACH_RADII = Math.sqrt(1 / AMBIENT_LEAST_OCCLUSION);
 export const SKY_MINIMUM_VISIBILITY = 0.25; // the ambient shadow is never darker than this
 export const MINIMUM_MID_HEIGHT = 0.001; // as Godot: a capsule keeps a positive mid_height
 export const TARGET_DIVISOR = 2; // the target is half as wide and half as high as the screen
-export const TILE_PIXELS = 16; // a tile's side, in target pixels
+export const TILE_PIXELS = 8; // a tile's side, in target pixels
 const MOST_SPHERES_PER_CAPSULE = 4;
 const FAR = 100; // metres: how far a tile reaches when the ground under it runs to the horizon
 
@@ -90,19 +92,35 @@ export function capsuleShadowLighting(sunDirection, sunIntensity, skyIntensity) 
 	};
 }
 
-// Where an occluder can darken a receiver: within its ambient reach, or where a cone toward the light from
-// the receiver can meet it. Receivers are never below the ground (y = 0), which ends the direct shadow.
-// In the occluder's sphere space the cone keeps its angle; back in the world it is at most scale times
-// wider. Each region is given as a sphere { centre, radius }.
+// Where an occluder can darken a receiver: where its sky shadow is at least the least occlusion, or where
+// a cone toward the light from the receiver can meet it. Receivers are never below the ground (y = 0),
+// which ends the direct shadow. In the occluder's sphere space the cone keeps its angle; back in the world
+// it is at most scale times wider. Each region is given as a sphere { centre, radius }; groundAmbient and
+// groundDirect hold only the region's points on the ground.
 export function occluderInfluence(occluder, lighting) {
 	const [x, y, z, cone] = lighting.direct, toward = { x, y, z };
-	const bound = occluder.radius * Math.max(1, occluder.scale);
-	const worldCone = Math.min(Math.PI / 2, Math.atan(Math.max(1, occluder.scale) * Math.tan(cone)));
+	const stretch = Math.max(1, occluder.scale), bound = occluder.radius * stretch;
+	// On the ground the facing is at most height / distance in sphere space, where distances are at least
+	// 1 / stretch of the world's, so the sky shadow is at most height * radius^2 * stretch^3 / distance^3.
+	const height = occluder.centre.y;
+	const groundReach = Math.max(bound, Math.cbrt((height * occluder.radius ** 2 * stretch ** 3) / AMBIENT_LEAST_OCCLUSION));
+	const worldCone = Math.min(Math.PI / 2, Math.atan(stretch * Math.tan(cone)));
 	const lowestRise = toward.y * Math.cos(worldCone) - Math.sqrt(Math.max(0, 1 - toward.y * toward.y)) * Math.sin(worldCone);
-	const reach = lowestRise > 0 ? Math.max(0, occluder.centre.y + bound) / lowestRise : FAR;
+	const reach = lowestRise > 0 ? Math.max(0, height + bound) / lowestRise : FAR;
+	const direct = { centre: subtract(occluder.centre, scaled(toward, reach / 2)), radius: reach / 2 + bound + reach * worldCone };
+	// A ground point's cone meets the bounding sphere only if the line from it toward the light passes the
+	// centre within distance * sin(worldCone) + bound. That line crosses the centre's height a horizontal
+	// gap from the centre of at most that over toward.y, and so does the point from where the light
+	// carries the centre down to the ground.
+	const sine = Math.sin(worldCone), fall = Math.abs(height) / toward.y;
+	const groundDirect = toward.y > sine
+		? { centre: subtract(occluder.centre, scaled(toward, height / toward.y)), radius: (fall * sine + bound) / (toward.y - sine) }
+		: direct;
 	return {
 		ambient: { centre: occluder.centre, radius: AMBIENT_REACH_RADII * bound },
-		direct: { centre: subtract(occluder.centre, scaled(toward, reach / 2)), radius: reach / 2 + bound + reach * worldCone },
+		direct,
+		groundAmbient: { centre: { x: occluder.centre.x, y: 0, z: occluder.centre.z }, radius: Math.sqrt(Math.max(0, groundReach ** 2 - height * height)) },
+		groundDirect,
 	};
 }
 
@@ -126,58 +144,109 @@ export function packOccluders(capsules, cameraPosition) {
 }
 
 // The tiles of a target and the occluders each must evaluate. The view is { eye, forward, right, up,
-// tanHalfWidth, tanHalfHeight } in world terms; a pixel's ray is forward + sx * right + sy * up, so a
-// point at view depth z along it is eye + z * ray. Rows count up from the bottom, as GL draws.
-// A tile's pixels lie on the ground (y = 0) or on a receiver's bounding sphere { centre, radius }; the box
-// around them in view space is tested against each occluder's spheres of influence. A tile's list is
-// LIST_TEXELS texels of four bytes: its count, then the indices of its occluders.
+// frustum: { left, right, bottom, top } } in world terms, the frustum's edges as slopes sx and sy; a
+// pixel's ray is forward + sx * right + sy * up, so a point at view depth z along it is eye + z * ray. An
+// eye's frustum may be off centre. Rows count up from the bottom, as GL draws.
+// A tile has two lists: one for its ground pixels (y = 0), and one for its pixels on the receivers, boxes
+// { key, position, rotation, halfExtents }. The box around the tile's ground in view space is tested
+// against each occluder's ground regions; each face of a receiver that the eye sees, against the sky
+// shadow on that face and the direct region of the occluders of other receivers. A list is LIST_TEXELS texels of four
+// bytes: its count, then the indices of its occluders. The lists of every tile for the ground come first,
+// then those for the receivers.
 export const LIST_TEXELS = Math.ceil((1 + OCCLUDER_CAP) / 4);
+export const GROUND_LIST = 0, RECEIVER_LIST = 1;
+// The faces of a box that an eye at the given point sees: { key, centre, normal, sides: [[axis, half]],
+// radius }, with radius that of the sphere around the face.
+const facesSeenFrom = (eye) => (box) => {
+	const basis = quaternionToBasis(box.rotation);
+	const axes = AXES.map((axis, column) => [{ x: basis[0][column], y: basis[1][column], z: basis[2][column] }, box.halfExtents[axis]]);
+	return axes.flatMap(([axis, half], index) => [1, -1].map((sign) => {
+		const normal = scaled(axis, sign), centre = { x: box.position.x + normal.x * half, y: box.position.y + normal.y * half, z: box.position.z + normal.z * half };
+		const sides = axes.filter((_, other) => other !== index);
+		return { key: box.key, centre, normal, sides, radius: Math.hypot(sides[0][1], sides[1][1]) };
+	})).filter((face) => dot(subtract(eye, face.centre), face.normal) > 0);
+};
 export function tileOccluderLists(view, targetWidth, targetHeight, receivers, occluders, lighting) {
 	const tilesAcross = Math.ceil(targetWidth / TILE_PIXELS), tilesUp = Math.ceil(targetHeight / TILE_PIXELS);
-	const lists = new Uint8Array(4 * LIST_TEXELS * tilesAcross * tilesUp);
+	const lists = new Uint8Array(2 * 4 * LIST_TEXELS * tilesAcross * tilesUp);
 	const toView = (point) => { const offset = subtract(point, view.eye); return { x: dot(offset, view.right), y: dot(offset, view.up), z: dot(offset, view.forward) }; };
-	const influences = occluders.map((occluder) => {
-		const { ambient, direct } = occluderInfluence(occluder, lighting);
-		return [{ centre: toView(ambient.centre), radius: ambient.radius }, { centre: toView(direct.centre), radius: direct.radius }];
-	});
-	const receiverSpheres = receivers.map((receiver) => ({ centre: toView(receiver.centre), radius: receiver.radius }));
-	const slope = (pixel, size, tan) => ((2 * pixel) / size - 1) * tan;
-	for (let tileUp = 0; tileUp < tilesUp; tileUp++) for (let tileAcross = 0; tileAcross < tilesAcross; tileAcross++) {
-		const left = slope(tileAcross * TILE_PIXELS, targetWidth, view.tanHalfWidth), right = slope(Math.min(targetWidth, (tileAcross + 1) * TILE_PIXELS), targetWidth, view.tanHalfWidth);
-		const bottom = slope(tileUp * TILE_PIXELS, targetHeight, view.tanHalfHeight), top = slope(Math.min(targetHeight, (tileUp + 1) * TILE_PIXELS), targetHeight, view.tanHalfHeight);
-		let near = Infinity, far = -Infinity;
-		// The ground: depth along a ray is linear in 1/z across the tile, so its extremes are at the corners.
-		let missed = false;
-		for (const sx of [left, right]) for (const sy of [bottom, top]) {
-			const fall = view.forward.y + sx * view.right.y + sy * view.up.y;
-			if (fall < 0 && view.eye.y > 0) { const depth = -view.eye.y / fall; near = Math.min(near, depth); far = Math.max(far, depth); } else missed = true;
-		}
-		if (missed && near < Infinity) far = FAR;
-		if (view.eye.y <= 0) { near = 0; far = FAR; }
-		// A receiver sphere inside the tile's four side planes.
-		for (const sphere of receiverSpheres) {
-			const { x, y, z } = sphere.centre, r = sphere.radius;
-			const outside = (slopeValue, coordinate, sign) => sign * (coordinate - slopeValue * z) / Math.hypot(1, slopeValue) > r;
-			if (z + r <= 0 || outside(left, x, -1) || outside(right, x, 1) || outside(bottom, y, -1) || outside(top, y, 1)) continue;
-			near = Math.min(near, z - r); far = Math.max(far, z + r);
-		}
-		if (near === Infinity) continue;
-		near = Math.max(near, 0);
-		const low = { x: Math.min(left * near, left * far), y: Math.min(bottom * near, bottom * far), z: near };
-		const high = { x: Math.max(right * near, right * far), y: Math.max(top * near, top * far), z: far };
-		const tile = 4 * LIST_TEXELS * (tileUp * tilesAcross + tileAcross);
-		influences.forEach((spheres, index) => {
-			const meets = spheres.some(({ centre, radius }) => {
-				let gap = 0;
-				for (const axis of AXES) {
-					const outsideBy = Math.max(low[axis] - centre[axis], 0, centre[axis] - high[axis]);
-					gap += outsideBy * outsideBy;
-				}
-				return gap <= radius * radius;
-			});
-			if (meets) lists[tile + 1 + lists[tile]++] = index;
+	const { frustum } = view;
+	const edges = (count, size, low, high) => Float64Array.from({ length: count + 1 }, (_, index) => low + ((high - low) * Math.min(size, index * TILE_PIXELS)) / size);
+	const columnEdges = edges(tilesAcross, targetWidth, frustum.left, frustum.right), rowEdges = edges(tilesUp, targetHeight, frustum.bottom, frustum.top);
+	// The tiles whose four side planes a sphere in the world is inside, as [first column, last column,
+	// first row, last row]; the planes split into columns and rows.
+	const tilesAround = ({ centre, radius }) => {
+		const { x, y, z } = toView(centre);
+		if (z + radius <= 0) return [0, -1, 0, -1];
+		const inside = (low, high, coordinate) => (coordinate - low * z) / Math.hypot(1, low) >= -radius && (high * z - coordinate) / Math.hypot(1, high) >= -radius;
+		const span = (edge, coordinate) => {
+			let first = edge.length - 1, last = -1;
+			for (let index = 0; index + 1 < edge.length; index++) if (inside(edge[index], edge[index + 1], coordinate)) { first = Math.min(first, index); last = index; }
+			return [first, last];
+		};
+		return [...span(columnEdges, x), ...span(rowEdges, y)];
+	};
+	const regions = occluders.map((occluder) => occluderInfluence(occluder, lighting));
+	// The occluders a list holds are bits of a mask, so at most 32.
+	const groundMasks = new Uint32Array(tilesAcross * tilesUp), receiverMasks = new Uint32Array(tilesAcross * tilesUp);
+	for (const face of receivers.flatMap(facesSeenFrom(view.eye))) {
+		let mask = 0;
+		occluders.forEach((occluder, index) => {
+			if (occluder.key === face.key) return;
+			// The sky shadow on a flat face: as on the ground, with the occluder's height over the face.
+			const offset = subtract(occluder.centre, face.centre), height = dot(offset, face.normal);
+			const sideways = face.sides.reduce((sum, [side, half]) => sum + Math.max(Math.abs(dot(offset, side)) - half, 0) ** 2, 0);
+			const stretch = Math.max(1, occluder.scale), bound = occluder.radius * stretch;
+			const reach = Math.max(bound, height > 0 ? Math.cbrt((height * occluder.radius ** 2 * stretch ** 3) / AMBIENT_LEAST_OCCLUSION) : 0);
+			const { direct } = regions[index];
+			if (sideways + height * height <= reach * reach || lengthOf(subtract(direct.centre, face.centre)) <= direct.radius + face.radius) mask |= 1 << index;
 		});
+		if (mask === 0) continue;
+		const [firstColumn, lastColumn, firstRow, lastRow] = tilesAround(face);
+		for (let row = firstRow; row <= lastRow; row++) for (let column = firstColumn; column <= lastColumn; column++) receiverMasks[row * tilesAcross + column] |= mask;
 	}
+	// The box in view space around each tile's ground: low x, low y, near, high x, high y, far. The ground
+	// under a tile is a flat quad, so the box around its corners holds it. A tile that reaches the horizon
+	// holds the ground out to FAR.
+	const groundBoxes = new Float64Array(6 * tilesAcross * tilesUp).fill(NaN);
+	for (let row = 0; row < tilesUp; row++) for (let column = 0; column < tilesAcross; column++) {
+		const left = columnEdges[column], right = columnEdges[column + 1], bottom = rowEdges[row], top = rowEdges[row + 1];
+		let lowX = Infinity, lowY = Infinity, highX = -Infinity, highY = -Infinity, near = Infinity, far = -Infinity, missed = false;
+		for (let corner = 0; corner < 4; corner++) {
+			const sx = corner & 1 ? right : left, sy = corner & 2 ? top : bottom;
+			const fall = view.forward.y + sx * view.right.y + sy * view.up.y;
+			if (!(fall < 0 && view.eye.y > 0)) { missed = true; continue; }
+			const depth = -view.eye.y / fall;
+			near = Math.min(near, depth); far = Math.max(far, depth);
+			lowX = Math.min(lowX, sx * depth); highX = Math.max(highX, sx * depth); lowY = Math.min(lowY, sy * depth); highY = Math.max(highY, sy * depth);
+		}
+		if (view.eye.y <= 0) { near = 0; far = FAR; missed = true; } else if (missed && near < Infinity) far = FAR;
+		if (near === Infinity) continue;
+		if (missed) {
+			lowX = Math.min(left * near, left * far); highX = Math.max(right * near, right * far);
+			lowY = Math.min(bottom * near, bottom * far); highY = Math.max(top * near, top * far);
+		}
+		const box = 6 * (row * tilesAcross + column);
+		groundBoxes[box] = lowX; groundBoxes[box + 1] = lowY; groundBoxes[box + 2] = near;
+		groundBoxes[box + 3] = highX; groundBoxes[box + 4] = highY; groundBoxes[box + 5] = far;
+	}
+	regions.forEach(({ groundAmbient, groundDirect }, index) => {
+		for (const sphere of [groundAmbient, groundDirect]) {
+			const { x, y, z } = toView(sphere.centre), radiusSquared = sphere.radius * sphere.radius;
+			const [firstColumn, lastColumn, firstRow, lastRow] = tilesAround(sphere);
+			for (let row = firstRow; row <= lastRow; row++) for (let column = firstColumn; column <= lastColumn; column++) {
+				const tile = row * tilesAcross + column, box = 6 * tile;
+				// A tile with no ground holds NaN, which meets nothing.
+				const gapX = Math.max(groundBoxes[box] - x, 0, x - groundBoxes[box + 3]), gapY = Math.max(groundBoxes[box + 1] - y, 0, y - groundBoxes[box + 4]);
+				const gapZ = Math.max(groundBoxes[box + 2] - z, 0, z - groundBoxes[box + 5]);
+				if (gapX * gapX + gapY * gapY + gapZ * gapZ <= radiusSquared) groundMasks[tile] |= 1 << index;
+			}
+		}
+	});
+	[groundMasks, receiverMasks].forEach((masks, layer) => masks.forEach((mask, tile) => {
+		const at = 4 * LIST_TEXELS * (layer * tilesUp * tilesAcross + tile);
+		for (let index = 0; index < occluders.length; index++) if ((mask >>> index) & 1) lists[at + 1 + lists[at]++] = index;
+	}));
 	return { lists, tilesAcross, tilesUp };
 }
 
@@ -221,7 +290,7 @@ float occluderDirect(float pointX, float pointY, float pointZ, float towardX, fl
 }
 
 float occluderAmbient(float pointX, float pointY, float pointZ, float normalX, float normalY, float normalZ,
-		float centreX, float centreY, float centreZ, float radius, float axisX, float axisY, float axisZ, float scale, float reach) {
+		float centreX, float centreY, float centreZ, float radius, float axisX, float axisY, float axisZ, float scale) {
 	float squash = 1.0 - 1.0 / scale;
 	float offsetX = centreX - pointX;
 	float offsetY = centreY - pointY;
@@ -238,11 +307,13 @@ float occluderAmbient(float pointX, float pointY, float pointZ, float normalX, f
 	float stretchedLength = sqrt(stretchedX * stretchedX + stretchedY * stretchedY + stretchedZ * stretchedZ);
 	float distance = sqrt(offsetX * offsetX + offsetY * offsetY + offsetZ * offsetZ);
 	if (distance <= radius) return 1.0;
-	if (distance >= reach * radius) return 0.0;
 	// The cosine lobe over the sphere's solid angle, over the cosine lobe over the hemisphere.
 	float sine = radius / distance;
 	float facing = clamp((offsetX * stretchedX + offsetY * stretchedY + offsetZ * stretchedZ) / (distance * stretchedLength), 0.0, 1.0);
-	return facing * sine * sine * (1.0 - smoothstep(0.5 * reach * radius, reach * radius, distance));
+	float occlusion = facing * sine * sine;
+	// Less than the least occlusion is not drawn, so the tile lists can end where it falls below that.
+	if (occlusion < ${AMBIENT_LEAST_OCCLUSION}) return 0.0;
+	return occlusion;
 }
 
 float occluderVisibility(float directOcclusion, float ambientOcclusion, float normalDotSun, float sunIntensity, float skyIntensity, float skyMinimumVisibility) {
@@ -287,13 +358,14 @@ varying vec3 worldNormal;
 uniform sampler2D occluders;
 uniform float occluderCount;
 uniform vec2 ownOccluders;
+uniform float listLayer;
 uniform vec4 directCone;
 uniform vec3 tileGrid;
 uniform sampler2D tileLists;
 ${TABLE_LOOKUP}
 ${OCCLUDER_FUNCTIONS}
 vec4 tileListTexel(vec2 tile, float texel) {
-	return floor(texture2D(tileLists, vec2((tile.x * ${LIST_TEXELS}.0 + texel + 0.5) / (tileGrid.x * ${LIST_TEXELS}.0), (tile.y + 0.5) / tileGrid.y)) * 255.0 + 0.5);
+	return floor(texture2D(tileLists, vec2((tile.x * ${LIST_TEXELS}.0 + texel + 0.5) / (tileGrid.x * ${LIST_TEXELS}.0), (listLayer * tileGrid.y + tile.y + 0.5) / (2.0 * tileGrid.y))) * 255.0 + 0.5);
 }
 void main(void) {
 	vec3 normal = normalize(worldNormal);
@@ -301,7 +373,7 @@ void main(void) {
 	float listed = tileListTexel(tile, 0.0).x;
 	float directLeft = 1.0;
 	float ambientLeft = 1.0;
-	// A tile's pixels share its count, so the loop ends for all of them at once.
+	// A tile's pixels of one mesh share its count, so the loop ends for all of them at once.
 	for (int slot = 1; slot <= ${OCCLUDER_CAP}; slot++) {
 		if (float(slot) > listed) break;
 		vec4 texel = tileListTexel(tile, floor(float(slot) / 4.0));
@@ -313,7 +385,7 @@ void main(void) {
 		directLeft *= 1.0 - occluderDirect(worldPosition.x, worldPosition.y, worldPosition.z, directCone.x, directCone.y, directCone.z, directCone.w,
 			sphere.x, sphere.y, sphere.z, sphere.w, axis.x, axis.y, axis.z, axis.w);
 		ambientLeft *= 1.0 - occluderAmbient(worldPosition.x, worldPosition.y, worldPosition.z, normal.x, normal.y, normal.z,
-			sphere.x, sphere.y, sphere.z, sphere.w, axis.x, axis.y, axis.z, axis.w, ${AMBIENT_REACH_RADII}.0);
+			sphere.x, sphere.y, sphere.z, sphere.w, axis.x, axis.y, axis.z, axis.w);
 	}
 	gl_FragColor = vec4(directLeft, ambientLeft, 0.0, 1.0);
 }
@@ -332,70 +404,94 @@ export const RECEIVER_APPLY = `
 // A sampler is never in a uniform buffer, so it is declared with the functions.
 const RECEIVER_DEFINITIONS = "#ifdef CAPSULE_SHADOW\nuniform sampler2D capsuleShadowTarget;\n#endif\n" + OCCLUDER_FUNCTIONS.slice(OCCLUDER_FUNCTIONS.indexOf("float occluderVisibility("));
 
-// The view of a Babylon camera, in the terms of tileOccluderLists.
-function viewOf(BABYLON, camera, aspect) {
-	const tanHalfHeight = Math.tan(camera.fov / 2);
-	const vector = (axis) => { const v = camera.getDirection(axis); return { x: v.x, y: v.y, z: v.z }; };
-	const eye = camera.globalPosition;
-	return { eye: { x: eye.x, y: eye.y, z: eye.z }, forward: vector(BABYLON.Axis.Z), right: vector(BABYLON.Axis.X), up: vector(BABYLON.Axis.Y), tanHalfWidth: tanHalfHeight * aspect, tanHalfHeight };
+// The view of a Babylon camera, in the terms of tileOccluderLists, from its own matrices, so that an
+// eye's off-centre projection is kept. A perspective projection's w is projection[11] times view z: 1 when
+// the camera looks down +z, -1 when it looks down -z.
+export function cameraView(camera) {
+	const world = camera.getViewMatrix().clone().invert().m, projection = camera.getProjectionMatrix().m;
+	const hand = projection[11];
+	const row = (start, sign = 1) => ({ x: sign * world[start], y: sign * world[start + 1], z: sign * world[start + 2] });
+	const across = (edge) => (edge - hand * projection[8]) / projection[0];
+	const upward = (edge) => (edge - hand * projection[9]) / projection[5];
+	return { eye: row(12), right: row(0), up: row(4), forward: row(8, hand), frustum: { left: across(-1), right: across(1), bottom: upward(-1), top: upward(1) } };
 }
 
-// Draws capsule shadows for one camera, the page's own. Other cameras, as in immersive VR, draw none.
+// Draws capsule shadows for every camera that draws the scene: the page's camera, and in immersive VR each
+// eye. A camera with eyes draws nothing itself, so it gets no target. Each camera that draws gets its own
+// target, tiles and occluders, drawn from its own view.
 // casters() gives the boxes that cast and receive: { key, position, rotation, halfExtents, mesh }.
-export function capsuleShadowRenderer(BABYLON, scene, camera, { sun, sky, ground, casters }) {
+export function capsuleShadowRenderer(BABYLON, scene, { sun, sky, ground, casters }) {
 	const engine = scene.getEngine();
 	const tableRgba = new Uint8Array(TABLE_BYTES.length * 4);
 	TABLE_BYTES.forEach((value, index) => tableRgba.set([value, value, value, 255], 4 * index));
 	const table = BABYLON.RawTexture.CreateRGBATexture(tableRgba, TABLE_WIDTH, TABLE_HEIGHT * CONE_HALF_ANGLES_DEGREES.length, scene, false, false, BABYLON.Texture.BILINEAR_SAMPLINGMODE);
 	table.wrapU = table.wrapV = BABYLON.Texture.CLAMP_ADDRESSMODE;
-	const targetSize = () => ({ width: Math.max(1, Math.ceil(engine.getRenderWidth() / TARGET_DIVISOR)), height: Math.max(1, Math.ceil(engine.getRenderHeight() / TARGET_DIVISOR)) });
-	const target = new BABYLON.RenderTargetTexture("capsuleShadowTarget", targetSize(), scene, { generateMipMaps: false, generateDepthBuffer: true });
-	target.activeCamera = camera;
-	target.clearColor = new BABYLON.Color4(1, 1, 1, 1);
-	target.renderList = [];
-	target.wrapU = target.wrapV = BABYLON.Texture.CLAMP_ADDRESSMODE;
-	// The terms change only when the view, the light or an occluder does, so the target draws only then.
-	target.refreshRate = BABYLON.RenderTargetTexture.REFRESHRATE_RENDER_ONCE;
-	camera.customRenderTargets.push(target);
-	let drawn = new Float32Array(0);
-	engine.onResizeObservable.add(() => { target.resize(targetSize()); drawn = new Float32Array(0); });
-	const terms = new BABYLON.ShaderMaterial("capsuleShadowTerms", scene, { vertexSource: TARGET_VERTEX, fragmentSource: TARGET_FRAGMENT }, {
-		attributes: ["position", "normal"],
-		uniforms: ["world", "viewProjection", "occluderCount", "ownOccluders", "directCone", "tileGrid", "coneSlice"],
-		samplers: ["tileLists", "occluders", "coneTable"],
-	});
-	terms.setTexture("coneTable", table);
-	const occluderTexture = BABYLON.RawTexture.CreateRGBATexture(new Float32Array(8 * OCCLUDER_CAP), 2, OCCLUDER_CAP, scene, false, false, BABYLON.Texture.NEAREST_SAMPLINGMODE, BABYLON.Constants.TEXTURETYPE_FLOAT);
-	terms.setTexture("occluders", occluderTexture);
-	let listsTexture = null, packed = { ranges: new Map(), count: 0 }, lighting = capsuleShadowLighting(sun.direction, sun.intensity, sky.intensity);
-	const keyOf = new Map();
-	terms.onBindObservable.add((mesh) => {
-		const own = packed.ranges.get(keyOf.get(mesh)) ?? [-1, -1];
-		terms.getEffect()?.setFloat2("ownOccluders", own[0], own[1]);
-	});
-	scene.onBeforeCameraRenderObservable.add((rendering) => {
-		if (rendering !== camera) return;
+	const unshadowed = BABYLON.RawTexture.CreateRGBATexture(new Uint8Array([255, 255, 255, 255]), 1, 1, scene, false, false, BABYLON.Texture.NEAREST_SAMPLINGMODE);
+	const receivers = [], keyOf = new Map(), views = new Map();
+	let lighting = capsuleShadowLighting(sun.direction, sun.intensity, sky.intensity);
+
+	function createView(camera) {
+		const target = new BABYLON.RenderTargetTexture(`capsuleShadowTarget ${camera.name}`, { width: 1, height: 1 }, scene, { generateMipMaps: false, generateDepthBuffer: true });
+		target.activeCamera = camera;
+		target.clearColor = new BABYLON.Color4(1, 1, 1, 1);
+		target.renderList = [];
+		target.wrapU = target.wrapV = BABYLON.Texture.CLAMP_ADDRESSMODE;
+		// The terms change only when the view, the light or an occluder does, so the target draws only then.
+		target.refreshRate = BABYLON.RenderTargetTexture.REFRESHRATE_RENDER_ONCE;
+		// The ground draws last, so the depth test keeps it from shading where a cube hides it.
+		target.setRenderingOrder(0, (a, b) => (a.getMesh() === ground) - (b.getMesh() === ground));
+		camera.customRenderTargets.push(target);
+		const terms = new BABYLON.ShaderMaterial(`capsuleShadowTerms ${camera.name}`, scene, { vertexSource: TARGET_VERTEX, fragmentSource: TARGET_FRAGMENT }, {
+			attributes: ["position", "normal"],
+			uniforms: ["world", "viewProjection", "occluderCount", "ownOccluders", "listLayer", "directCone", "tileGrid", "coneSlice"],
+			samplers: ["tileLists", "occluders", "coneTable"],
+		});
+		terms.setTexture("coneTable", table);
+		const occluderTexture = BABYLON.RawTexture.CreateRGBATexture(new Float32Array(8 * OCCLUDER_CAP), 2, OCCLUDER_CAP, scene, false, false, BABYLON.Texture.NEAREST_SAMPLINGMODE, BABYLON.Constants.TEXTURETYPE_FLOAT);
+		terms.setTexture("occluders", occluderTexture);
+		const view = { target, terms, occluderTexture, listsTexture: null, packed: { ranges: new Map(), count: 0 }, drawn: new Float32Array(0) };
+		terms.onBindObservable.add((mesh) => {
+			const own = view.packed.ranges.get(keyOf.get(mesh)) ?? [-1, -1];
+			terms.getEffect()?.setFloat2("ownOccluders", own[0], own[1]);
+			terms.getEffect()?.setFloat("listLayer", keyOf.has(mesh) ? RECEIVER_LIST : GROUND_LIST);
+		});
+		for (const mesh of receivers) { target.renderList.push(mesh); target.setMaterialForRendering(mesh, terms); }
+		camera.onDisposeObservable.addOnce(() => {
+			views.delete(camera);
+			for (const disposable of [target, terms, occluderTexture, view.listsTexture]) disposable?.dispose();
+		});
+		views.set(camera, view);
+		return view;
+	}
+
+	// The camera's own framebuffer is bound here, so its viewport gives the pixels it draws.
+	scene.onBeforeCameraRenderObservable.add((camera) => {
+		if (camera.rigCameras.length > 0) return;
+		const view = views.get(camera) ?? createView(camera);
+		const pixels = camera.viewport.toGlobal(engine.getRenderWidth(), engine.getRenderHeight());
+		const width = Math.max(1, Math.ceil(pixels.width / TARGET_DIVISOR)), height = Math.max(1, Math.ceil(pixels.height / TARGET_DIVISOR));
+		if (view.target.getRenderWidth() !== width || view.target.getRenderHeight() !== height) view.target.resize({ width, height });
 		lighting = capsuleShadowLighting(sun.direction, sun.intensity, sky.intensity);
 		const boxes = casters().filter((box) => box.mesh.isVisible);
-		const now = packOccluders(boxes.map(fitCapsuleToBox), camera.globalPosition);
-		const state = Float32Array.from([...camera.getViewMatrix().m, ...camera.getProjectionMatrix().m, ...lighting.direct, now.count, ...now.texels]);
-		if (state.length === drawn.length && state.every((value, index) => value === drawn[index])) return;
-		drawn = state;
-		packed = now;
-		target.resetRefreshCounter();
-		const { width, height } = target.getSize();
-		const receivers = boxes.map((box) => ({ centre: box.position, radius: Math.hypot(box.halfExtents.x, box.halfExtents.y, box.halfExtents.z) }));
-		const { lists, tilesAcross, tilesUp } = tileOccluderLists(viewOf(BABYLON, camera, width / height), width, height, receivers, packed.occluders, lighting);
-		if (!listsTexture || listsTexture.getSize().width !== tilesAcross * LIST_TEXELS || listsTexture.getSize().height !== tilesUp) {
-			listsTexture?.dispose();
-			listsTexture = BABYLON.RawTexture.CreateRGBATexture(lists, tilesAcross * LIST_TEXELS, tilesUp, scene, false, false, BABYLON.Texture.NEAREST_SAMPLINGMODE);
-			terms.setTexture("tileLists", listsTexture);
-		} else listsTexture.update(lists);
-		occluderTexture.update(packed.texels);
-		terms.setFloat("occluderCount", packed.count);
-		terms.setVector4("directCone", new BABYLON.Vector4(...lighting.direct));
-		terms.setVector3("tileGrid", new BABYLON.Vector3(tilesAcross, tilesUp, TILE_PIXELS));
-		terms.setFloat("coneSlice", lighting.slice);
+		const seen = cameraView(camera);
+		const packed = packOccluders(boxes.map(fitCapsuleToBox), seen.eye);
+		const state = Float32Array.from([width, height, ...camera.getViewMatrix().m, ...camera.getProjectionMatrix().m, ...lighting.direct, packed.count, ...packed.texels]);
+		if (state.length === view.drawn.length && state.every((value, index) => value === view.drawn[index])) return;
+		view.drawn = state;
+		view.packed = packed;
+		view.target.resetRefreshCounter();
+		const { lists, tilesAcross, tilesUp } = tileOccluderLists(seen, width, height, boxes, packed.occluders, lighting);
+		const listsSize = view.listsTexture?.getSize();
+		if (!listsSize || listsSize.width !== tilesAcross * LIST_TEXELS || listsSize.height !== 2 * tilesUp) {
+			view.listsTexture?.dispose();
+			view.listsTexture = BABYLON.RawTexture.CreateRGBATexture(lists, tilesAcross * LIST_TEXELS, 2 * tilesUp, scene, false, false, BABYLON.Texture.NEAREST_SAMPLINGMODE);
+			view.terms.setTexture("tileLists", view.listsTexture);
+		} else view.listsTexture.update(lists);
+		view.occluderTexture.update(packed.texels);
+		view.terms.setFloat("occluderCount", packed.count);
+		view.terms.setVector4("directCone", new BABYLON.Vector4(...lighting.direct));
+		view.terms.setVector3("tileGrid", new BABYLON.Vector3(tilesAcross, tilesUp, TILE_PIXELS));
+		view.terms.setFloat("coneSlice", lighting.slice);
 	});
 
 	class CapsuleShadowPlugin extends BABYLON.MaterialPluginBase {
@@ -415,24 +511,25 @@ export function capsuleShadowRenderer(BABYLON, scene, camera, { sun, sky, ground
 		getCustomCode(shaderType) {
 			return shaderType === "fragment" ? { CUSTOM_FRAGMENT_DEFINITIONS: RECEIVER_DEFINITIONS, CUSTOM_FRAGMENT_BEFORE_FOG: RECEIVER_APPLY } : null;
 		}
+		// The camera drawing now reads its own target.
 		bindForSubMesh(uniformBuffer) {
-			const enabled = scene.activeCamera === camera;
+			const camera = scene.activeCamera, view = views.get(camera);
 			const viewport = camera.viewport.toGlobal(engine.getRenderWidth(), engine.getRenderHeight());
-			uniformBuffer.setTexture("capsuleShadowTarget", target);
+			uniformBuffer.setTexture("capsuleShadowTarget", view?.target ?? unshadowed);
 			uniformBuffer.updateFloat4("capsuleShadowViewport", viewport.x, viewport.y, viewport.width, viewport.height);
 			uniformBuffer.updateFloat4("capsuleShadowDirect", ...lighting.direct);
 			uniformBuffer.updateFloat4("capsuleShadowStrength", ...lighting.strength);
-			uniformBuffer.updateFloat("capsuleShadowEnabled", enabled ? 1 : 0);
+			uniformBuffer.updateFloat("capsuleShadowEnabled", view ? 1 : 0);
 		}
 	}
 	const receive = (mesh) => {
 		new CapsuleShadowPlugin(mesh.material);
-		target.renderList.push(mesh);
-		target.setMaterialForRendering(mesh, terms);
+		receivers.push(mesh);
+		for (const { target, terms } of views.values()) { target.renderList.push(mesh); target.setMaterialForRendering(mesh, terms); }
 	};
 	receive(ground);
 	return {
 		addReceiver(mesh, key) { keyOf.set(mesh, key); receive(mesh); },
-		target,
+		targetOf: (camera) => views.get(camera)?.target ?? null,
 	};
 }
