@@ -65,6 +65,18 @@ jobs:
           fi
       - name: Shellcheck the lab scripts
         run: shellcheck -x lab/*.sh
+      - name: Measure a stall across an owner change and to the window's end
+        run: |
+          # Island 7777 stops at tick 11 for 3.5 s; the adopter takes it at epoch 2, still at tick 11, then
+          # goes on. The stall runs from the owner's last advance to the adopter's first one: 3515.6 ms.
+          trace="$(mktemp)"
+          printf 'T\t%s\t%s\t7777\t%s\t%s\t0\t%s\td\t16\t0\n' 1000000 1000 1 1 10 1015625 1015 1 1 11 \
+            4515625 4515 3 2 11 4531250 4531 3 2 12 >"$trace"
+          gap() { node lab/ticks.mjs "$trace" "$@" | node -e 'const s = JSON.parse(require("fs").readFileSync(0, "utf8"));
+            const g = s.islands["7777"].longestGap; console.log(JSON.stringify(g)); console.log(g.ms, !!g.untilWindowEnd)'; }
+          [ "$(gap | tail -n 1)" = "3515.6 false" ]
+          # A window that ends 4469 ms after the last advance, with no tick since, ends inside a longer stall.
+          [ "$(gap --to 9000 | tail -n 1)" = "4469 true" ]
       - name: Verify the lab's systemd user units, as lab.sh install lays them out
         run: |
           # systemd-analyze --user needs a runtime directory, and a runner has no user session.
