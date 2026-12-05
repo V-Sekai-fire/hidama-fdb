@@ -476,37 +476,3 @@ def pinnedNode : SysNode :=
       pure s!"{counts.foldl (· + ·) 0} neighbours, all safe" } }
 
 end Hidama.System
-
-/-- The peak resident set from `/proc/self/status` (Linux), for the step's memory budget. -/
-def peakMemory : IO String := do
-  try
-    let status ← IO.FS.readFile "/proc/self/status"
-    match (status.splitOn "\n").find? (·.startsWith "VmHWM:") with
-    | some line => pure (line.replace "VmHWM:" "").trimAscii.toString
-    | none => pure "unknown"
-  catch _ => pure "unknown"
-
-open Hidama.System in
-def main : IO Unit := do
-  IO.println s!"system witnesses (Plausible seed {plausibleSeed})"
-  let fencelessVerdict ← checkSeeded scheduleInstances scheduleSize (safeUnder fencelessConfig)
-  let resettingVerdict ← checkSeeded scheduleInstances scheduleSize (safeUnder resettingConfig)
-  let countingVerdict ← checkSeeded scheduleInstances scheduleSize (safeUnder countingConfig)
-  let replayVerdict ← checkSeeded scheduleInstances scheduleSize (safeUnder replayConfig)
-  let todayVerdict ← checkSeeded scheduleInstances scheduleSize (safeUnder netphysdTodayConfig)
-  let anyAttemptVerdict ← checkSeeded scheduleInstances scheduleSize fun (s : Sched) =>
-    !(anyAttemptConfig.run s.steps).falseBelief
-  let green ← runDag [guardedCommitNode, leaseGoldNode,
-    atMostOneWriterNode fencelessVerdict resettingVerdict countingVerdict, noFalseFenceNode replayVerdict,
-    appliedMatchesLogNode todayVerdict anyAttemptVerdict, pinnedNode]
-  match resettingVerdict with
-  | .counterexample shown _ =>
-    match Sched.parse shown with
-    | some found =>
-      IO.println "release-reset counterexample as a lease_differential.cpp block:"
-      IO.println (forkReplay found.steps)
-    | none => pure ()
-  | _ => pure ()
-  IO.println s!"system witnesses peak memory {← peakMemory}"
-  unless green do throw <| IO.userError "system witnesses are red"
-  IO.println "all system witnesses resolved as asserted"

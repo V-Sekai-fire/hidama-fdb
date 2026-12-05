@@ -283,6 +283,15 @@ def secondsSince (started : Nat) : IO String := do
   let elapsed := (← IO.monoMsNow) - started
   pure s!"{elapsed / 1000}.{elapsed % 1000 / 100} s"
 
+/-- The peak resident set from `/proc/self/status` (Linux), for the step's memory budget. -/
+def peakMemory : IO String := do
+  try
+    let status ← IO.FS.readFile "/proc/self/status"
+    match (status.splitOn "\n").find? (·.startsWith "VmHWM:") with
+    | some line => pure (line.replace "VmHWM:" "").trimAscii.toString
+    | none => pure "unknown"
+  catch _ => pure "unknown"
+
 def runCheck (check : Check) : IO Bool := do
   let started ← IO.monoMsNow
   try
