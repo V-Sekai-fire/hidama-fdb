@@ -72,6 +72,19 @@
   }
   .stat b { color: var(--color-good); font-weight: var(--font-weight-medium); }
 
+  /* The word is ink because the holder colors reach only 3:1 on the card. No pointer events: the mouse grabs
+     cubes through Babylon's pick. */
+  #holder-tags { position: fixed; inset: 0; z-index: 5; overflow: hidden; pointer-events: none; }
+  .holder-tag {
+    position: absolute; left: 0; top: 0; pointer-events: none; white-space: nowrap;
+    font-family: var(--font-family-mono); font-size: var(--font-size-kicker); padding: 2px 8px; border-radius: 999px;
+    background: var(--color-card); color: var(--color-ink); border: 2px solid var(--holder-color);
+  }
+  .holder-tag::before {
+    content: ""; display: inline-block; width: .6em; height: .6em; margin-right: .4em; border-radius: 50%;
+    background: var(--holder-color);
+  }
+
   /* The authority-state banner. There is no offline mode: the sandbox is either live on the netphys
      authority or visibly errored. The error banner is loud (full width, high contrast) and the scene
      freezes + greys so a dead connection can never masquerade as a working local sim. */
@@ -92,6 +105,7 @@
 </head>
 <body>
   <canvas id="render"></canvas>
+  <div id="holder-tags"></div>
   <div class="banner" id="banner" hidden></div>
   <div class="hud"><div class="card">
     <p class="kicker">hidama · spike 5020</p>
@@ -135,6 +149,7 @@
   import { HeldCubePrediction, tickAt, positionAtTickStartUm } from "./net/held-cube-prediction.mjs";
   import { PointerVelocity } from "./net/pointer-velocity.mjs";
   import { registerWebMcpTools } from "./net/webmcp.mjs";
+  import { holderMarks, holderOf, playerHex } from "./net/holder-mark.mjs";
 
   const GRAB_RANGE = 0.28, CUBE = 0.18;
   const DT = 1 / 64; // 64 Hz, matching the hidama authoritative tick
@@ -443,13 +458,44 @@
   engine.runRenderLoop(() => scene.render());
   addEventListener("resize", () => engine.resize());
 
+  // ── who holds what: an outline and a tag on each held cube, in its holder's color ──────────────────────
+  const holderTags = document.getElementById("holder-tags");
+  const holdView = { player: PLAYER, localHolds: mine, feed: feedView.feed };
+  const TAG_ABOVE = new BABYLON.Vector3(0, CUBE, 0);
+  function placeHolderMark(box, mark) {
+    box.metadata.holderMark?.tag.remove();
+    box.metadata.holderMark = null;
+    if (!mark) { box.disableEdgesRendering(); return; }
+    box.enableEdgesRendering();
+    box.edgesWidth = 3; box.edgesColor = color3(mark.colorToken, "#8a8a8a").toColor4(1);
+    const tag = holderTags.appendChild(document.createElement("span"));
+    tag.className = "holder-tag"; tag.textContent = mark.label; tag.style.setProperty("--holder-color", `var(${mark.colorToken})`);
+    box.metadata.holderMark = { holderId: mark.holderId, tag };
+  }
+  // After the render, so a tag sits where this frame drew its cube. A frozen scene marks nothing: no one moves
+  // a cube while the authority is gone.
+  scene.onAfterRenderObservable.add(() => {
+    const marks = frozen ? new Map() : holderMarks([...cubes.values()].map((box) => box.metadata), holdView);
+    const viewport = camera.viewport.toGlobal(engine.getRenderWidth(), engine.getRenderHeight());
+    const cssPixelsPerPixel = canvas.clientWidth / engine.getRenderWidth();
+    for (const box of cubes.values()) {
+      const mark = marks.get(box.metadata.cubeKey);
+      if (box.metadata.holderMark?.holderId !== mark?.holderId) placeHolderMark(box, mark);
+      if (!mark) continue;
+      const screen = BABYLON.Vector3.Project(box.position.add(TAG_ABOVE), BABYLON.Matrix.IdentityReadOnly, scene.getTransformMatrix(), viewport);
+      const tag = box.metadata.holderMark.tag;
+      tag.hidden = !box.isVisible || screen.z < 0 || screen.z > 1;
+      tag.style.transform = `translate(${screen.x * cssPixelsPerPixel}px, ${screen.y * cssPixelsPerPixel}px) translate(-50%, -100%)`;
+    }
+  });
+
   const statEl = document.getElementById("stat");
   setInterval(() => {
     const held = [...cubes.values()].filter((b) => b.metadata.held).length;
     const islandsInGap = authorityGaps.zonesInGap(performance.now()); // the page keeps predicting their cubes
     const mode = !CONFIG.url ? "<b>no server</b> · frozen"
       : netStatus === Status.up
-      ? `authority <b>online</b>${islandsInGap.length ? ` · gap <b>${islandsInGap.join(", ")}</b>` : ""} · you ${PLAYER.toString(16)}${lastOutcome ? " · " + lastOutcome : ""}`
+      ? `authority <b>online</b>${islandsInGap.length ? ` · gap <b>${islandsInGap.join(", ")}</b>` : ""} · you ${playerHex(PLAYER)}${lastOutcome ? " · " + lastOutcome : ""}`
       : netStatus === Status.connecting ? "connecting to authority…"
       : netStatus === Status.reconnecting ? `reconnecting… · attempt ${client.attempt}`
       : "<b>no WebTransport</b> · frozen";
@@ -584,6 +630,7 @@
       index, zone: box.metadata.zone, gid: box.metadata.gid,
       positionMetres: babylonToWire(box.position, BABYLON.Quaternion.Identity()).posAxes,
       heldBy: { me: "you", remote: "other" }[box.metadata.held] ?? null,
+      holderId: holderOf(box.metadata, holdView) || null,
     }]),
     grab: async (index) => {
       const box = cubeAt(index);

@@ -225,6 +225,21 @@ above the surface. It does not show where a throw lands: a thrown cube flies an 
 the surface from the cubes alone, so no drop ray meets a shadow. A grab never lands on a shadow, and
 no shadow casts a shadow.
 
+Every held cube shows who holds it: an outline of the cube and a tag above it, both in the holder's
+color. The tag says "you" for this page's player, and for any other player the hex id that the
+status line shows. The color is the house's `--measure-*` token at place `id mod 9`, in hue order. It
+depends on the id alone, and these tokens have one value in every scheme, so every page shows a
+player in the same color. Two players can share a color, so the word tells them apart. The holder
+colors reach 3:1 on the tag's card in all three schemes, but not 4.5:1, so the word is ink on the
+card and the color is the ring and the dot. They are lightness 0.62, and at least 0.08 in OKLab from
+the cube bodies' part-mask colors. The page marks its own hold from the hand, because the feed names
+a grab only after it commits and still names the page until its RELEASE commits. It marks every
+other cube from the holder that its newest frame names, so a mark goes when the frames return to
+owner 0: after a RELEASE, or when netphysd releases a hold that lapsed. A frozen scene shows no
+marks. The tags are HTML over the canvas and take no pointer events, so the mouse still grabs
+through Babylon's pick. Inside an immersive VR session only the outline shows. `get_space` gives
+each cube's `holderId` beside `heldBy`.
+
 ## Where the pieces are
 
 - **Client** — this repository: `index.html`, `tokens.css`, `net/*.mjs`.
@@ -257,6 +272,9 @@ no shadow casts a shadow.
 - **Probe** — `net/probe.mjs` puts a read-only `globalThis.cubeSandbox` on the page for tests and
   the lab's per-island counts: `islandAuthority()` is the heartbeat report of each island and
   `freezeMeter()` its corrections. `net/probe-gate.mjs` holds its shape.
+- **Holder mark** — `net/holder-mark.mjs` gives the label and the color of a holder, and the marks
+  for the current holds. `net/holder-mark-gate.mjs` checks them with STATE frames through the real
+  feed, and checks the holder colors against `tokens.css` in all three schemes.
 - **Packaging** — `tools/pack-web-assets.py` writes the site into FDB under `("web", …)`.
 - **Server** — the `fdbserver` HTTP/3 GET handler and the WebTransport authority path live in hidama
   (its edge-transport design and the fdbserver data-plane work); the FDB cluster, OpenBao and the fork
