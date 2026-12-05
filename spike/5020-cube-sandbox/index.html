@@ -277,9 +277,9 @@
     banner.hidden = false;
   }
   function setFrozen(on) { if (frozen === on) return; frozen = on; applyScheme(); }
-  // Lost the authority: drop local holds and freeze the scene. The transport keeps retrying with
-  // backoff (reconnecting), so this is temporary; a success flips straight back to live, and releases
-  // on the authority every cube held when the session dropped.
+  // Lost the authority: drop local holds and freeze the scene. The transport keeps retrying every
+  // RECONNECT_INTERVAL_MS (reconnecting), so this is temporary; a success flips straight back to live,
+  // and releases on the authority every cube held when the session dropped.
   function loseAuthority() {
     revertEveryGrab();
     holds.sessionLost();
@@ -310,7 +310,7 @@
     },
   });
   showBanner(); // connecting/error from the first frame; never a silent local world
-  client.connect(); // the transport auto-reconnects with backoff; no one-shot failure handler needed
+  client.connect(); // the transport reconnects by itself; no one-shot failure handler needed
 
   // ── grab / release / streaming (authoritative) ───────────────────────────────────────────────────
   function nearestCube(p, range) {
