@@ -30,10 +30,10 @@ export class NetphysClient {
 		// The effective owner endpoint for this.config.zone, resolved from discovery each connect and on a
 		// redirect. Starts as the baked gateway so a no-discovery / routing-off deploy is unchanged.
 		this.target = { url: config.url, discoveryUrl: config.discoveryUrl };
-		// A reply carries only its gid, and gids repeat across islands, so each request's island waits
-		// here (oldest first per gid) for the reply that answers it. netphysd answers each request for an
-		// island it hosts once; a request lost or left unanswered ages out, and a dropped session forgets all.
-		this.pendingZones = new Map();
+		// A reply carries only its gid, and gids repeat across islands, so each request's island and action
+		// wait here (oldest first per gid) for the reply that answers it. netphysd answers each request for
+		// an island it hosts once; a request lost or left unanswered ages out, and a dropped session forgets all.
+		this.pendingRequests = new Map();
 		// Replies are routed through here so a REDIRECT is handled by the transport, not the app.
 		this.routeHandlers = {
 			onState: (p) => this.handlers.onState?.(p),
@@ -44,12 +44,12 @@ export class NetphysClient {
 	// A REDIRECT means this node is not the island's owner: re-resolve the owner and reconnect there. Any
 	// other reply is the app's. The guard stops a redirect storm if resolution keeps pointing back.
 	onReply(r) {
-		const zone = this.takePendingZone(r.gid);
+		const request = this.takePendingRequest(r.gid);
 		if (r.outcome === Outcome.REDIRECT) {
 			if (!this.redirecting) { this.redirecting = true; this.reconnectToOwner(); }
 			return;
 		}
-		this.handlers.onReply?.({ ...r, zone });
+		this.handlers.onReply?.({ ...r, zone: request?.zone, action: request?.action });
 	}
 
 	now() { return performance.now(); }
@@ -57,28 +57,28 @@ export class NetphysClient {
 	// The open requests for `gid`, oldest first, without those older than REPLY_TIMEOUT_MS.
 	openRequests(gid) {
 		const nowMs = this.now();
-		const open = (this.pendingZones.get(gid) ?? []).filter((request) => nowMs - request.sentAtMs <= REPLY_TIMEOUT_MS);
-		if (open.length) this.pendingZones.set(gid, open); else this.pendingZones.delete(gid);
+		const open = (this.pendingRequests.get(gid) ?? []).filter((request) => nowMs - request.sentAtMs <= REPLY_TIMEOUT_MS);
+		if (open.length) this.pendingRequests.set(gid, open); else this.pendingRequests.delete(gid);
 		return open;
 	}
 
-	// The island of the oldest open request for `gid`; undefined when none is open, so a late reply
-	// never acts on a guessed island.
-	takePendingZone(gid) {
+	// The oldest open request for `gid`; undefined when none is open, so a late reply never acts on a
+	// guessed island.
+	takePendingRequest(gid) {
 		const open = this.openRequests(gid);
 		const answered = open.shift();
-		if (!open.length) this.pendingZones.delete(gid);
-		return answered?.zone;
+		if (!open.length) this.pendingRequests.delete(gid);
+		return answered;
 	}
 
-	rememberPendingZone(gid, zone) {
-		this.pendingZones.set(gid, [...this.openRequests(gid), { zone, sentAtMs: this.now() }]);
+	rememberPendingRequest(gid, zone, action) {
+		this.pendingRequests.set(gid, [...this.openRequests(gid), { zone, action, sentAtMs: this.now() }]);
 	}
 
 	async reconnectToOwner() {
 		try { await this.transport?.close(); } catch (_e) { /* already gone */ }
 		this.transport = null; this.writer = null;
-		this.pendingZones.clear();
+		this.pendingRequests.clear();
 		if (!this.closed) this.connect();
 	}
 
@@ -137,7 +137,7 @@ export class NetphysClient {
 	// single pending timer even when both the failed write and wt.closed report the same drop.
 	scheduleReconnect() {
 		this.transport = null; this.writer = null;
-		this.pendingZones.clear();
+		this.pendingRequests.clear();
 		if (this.closed || this.retryTimer) return;
 		const delay = this.backoffMs();
 		this.attempt++;
@@ -148,7 +148,7 @@ export class NetphysClient {
 	// Fire one GRAB/TAKE/RELEASE/RESET for a cube of island `zone`; drops silently when the link is down.
 	async send(action, gid, player, zone = this.config.zone) {
 		if (!this.writer) return false;
-		this.rememberPendingZone(gid, zone);
+		this.rememberPendingRequest(gid, zone, action);
 		try { await this.writer.write(encodeRequest(action, zone, gid, player)); return true; }
 		catch (_e) { this.onDrop(); return false; }
 	}
