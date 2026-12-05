@@ -689,10 +689,14 @@ def SimState.checkpointTick (s : SimState) : Nat := (s.checkpoint.map (·.tick))
 def SimState.retainedOps (cfg : SimConfig) (s : SimState) : List LogEntry :=
   s.log.filter fun e => e.tick + cfg.opLogWindow > s.checkpointTick
 
-/-- The checkpoint the owner's tick commit writes at `tick`: its world there. It carries the poses
-    only, as fork `leaseAdoptCheckpoint` writes the cube transforms and the digest. -/
-def checkpointAt (_cfg : SimConfig) (log : List LogEntry) (tick : Nat) : IslandWorld :=
-  { worldAt log tick with holds := [] }
+/-- The checkpoint the owner's tick commit writes at `tick`: its whole world there, the poses and the
+    predictor state, so a replica that bootstraps from it predicts each held entity as the owner does
+    however long ago the hand last pushed; the op log stays the tick window. Under the control it
+    carries the poses only. -/
+def checkpointAt (cfg : SimConfig) (log : List LogEntry) (tick : Nat) : IslandWorld :=
+  match cfg.checkpointPosesOnly with
+  | true => { worldAt log tick with holds := [] }
+  | false => worldAt log tick
 
 /-- Replays kept ops onto a world, one tick at a time, for at most `fuel` ticks; it stops at the first
     tick whose op the store no longer keeps. -/
