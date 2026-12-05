@@ -206,7 +206,7 @@ async function pageAndAuthority() {
 	});
 	holds.sessionUp();
 	const page = {
-		grab: (zone, gid) => { inHand.add(`${zone}:${gid}`); holds.grab(zone, gid); },
+		grab: (zone, gid) => { inHand.add(`${zone}:${gid}`); return holds.grab(zone, gid); },
 		release: (zone, gid) => { inHand.delete(`${zone}:${gid}`); holds.release(zone, gid); },
 	};
 	const deliver = (reply) => routeDatagram(reply, client.routeHandlers);
@@ -299,6 +299,40 @@ test("replies held up longer than REPLY_TIMEOUT_MS leave the authority holding n
 	heldUp.forEach(deliver);
 	settle();
 	assertAgreement(7777, 9);
+});
+
+// What a grab told its caller by now, or "UNDECIDED": awaiting a decision that never comes would end the run
+// silently, with no test failed.
+const decisionNow = (decision) => Promise.race([decision, Promise.resolve("UNDECIDED")]);
+
+test("a re-grab confirmed by a COMMITTED paired with a stale RELEASE tells its caller COMMITTED", async () => {
+	const { page, timers, serve, settle, RELEASE_RETRY_MS } = await pageAndAuthority();
+	page.grab(7777, 9);
+	serve();
+	page.release(7777, 9);
+	serve({ request: "lost" });
+	timers.advance(RELEASE_RETRY_MS);
+	serve();
+	const decision = page.grab(7777, 9);
+	serve(); // its COMMITTED pairs with the retry's open RELEASE
+	settle();
+	assert.equal(await decisionNow(decision), "COMMITTED", "the WebMCP grab would report a failure while the page holds the cube");
+});
+
+test("a grab the page lets go of tells its caller why: the outcome, or NO_REPLY", async () => {
+	const { holds, timers, reply, REPLY_TIMEOUT_MS } = await holdsUnderTest();
+	const denied = holds.grab(7777, 3);
+	reply(Op.GRAB, 7777, 3, Outcome.DENIED);
+	const unanswered = holds.grab(7778, 5);
+	timers.advance(REPLY_TIMEOUT_MS);
+	assert.deepEqual([await decisionNow(denied), await decisionNow(unanswered)], ["DENIED", "NO_REPLY"]);
+});
+
+test("a grab still waiting when the session drops tells its caller NO_REPLY", async () => {
+	const { holds } = await holdsUnderTest();
+	const decision = holds.grab(7777, 1);
+	holds.sessionLost();
+	assert.equal(await decisionNow(decision), "NO_REPLY");
 });
 
 await run();
