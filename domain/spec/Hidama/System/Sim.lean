@@ -181,13 +181,15 @@ inductive StoreOutcome where
 
 /-- One event of a recorded run, in the order the run made it. A transaction is named by its node
     and that node's request sequence; a refused begin has no sequence. `retry` names the request a
-    begin replays after `commitUnknown`. -/
+    begin replays after `commitUnknown`. A read and a commit carry the island's stored facts, not a
+    decoded record, because a release that resets the epoch clears the lease and leaves only the
+    tick; a failed read carries none. -/
 inductive TraceEvent where
   | step (step : Step)
-  | read (node : Nat) (record : Option Record) (misses : Nat)
+  | read (node : Nat) (island : Option (List Fact)) (misses : Nat)
   | begin (node sequence : Nat) (request : List Fact) (retry : Option Nat)
   | refused (node : Nat) (request : List Fact) (retry : Option Nat)
-  | commit (node sequence : Nat) (stored : StoreOutcome) (told : ReplyOutcome) (record : Option Record)
+  | commit (node sequence : Nat) (stored : StoreOutcome) (told : ReplyOutcome) (island : List Fact)
   | dropCommit (node sequence : Nat)
   | dropReply (node sequence : Nat)
   | reply (node sequence : Nat) (told : ReplyOutcome) (received : Bool)
@@ -416,7 +418,7 @@ def tickNode (cfg : SimConfig) (s : SimState) (index : Nat) : SimState :=
       | false, false => clocked
     let s := s.setNode index viewed
     let s := match ghost with
-      | true => s.note cfg fun _ => .read node.id (recordOfFacts viewed.view) viewed.misses
+      | true => s.note cfg fun _ => .read node.id (some viewed.view) viewed.misses
       | false => s
     match cfg.ownerLoop.runsWorld with
     | true => ownerTurn cfg s index viewed
@@ -463,7 +465,7 @@ def complete (cfg : SimConfig) (s : SimState) (source sequence : Nat) (request :
   let answer (state : SimState) (outcome : ReplyOutcome) (view : List Fact) : SimState :=
     { state with pending := state.pending ++ [.reply source sequence request outcome view] }
   let reached (state : SimState) (stored : StoreOutcome) (told : ReplyOutcome) : SimState :=
-    state.note cfg fun _ => .commit source sequence stored told (recordOfStore state.store cfg.island)
+    state.note cfg fun _ => .commit source sequence stored told (islandFacts leaseSchema state.store (toString cfg.island))
   match (s.node (source - 1)).cut, injected with
   | true, _ => s.note cfg fun _ => .dropCommit source sequence
   | false, some false => answer (reached s .lost .unknown) .unknown []

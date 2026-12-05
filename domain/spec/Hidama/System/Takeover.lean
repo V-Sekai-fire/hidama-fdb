@@ -94,8 +94,8 @@ def takeoverOutcomes (cfg : SimConfig) (run : SimState) : List TakeoverOutcome :
       if isTakeover request then
         let live := (takeoverNow request).any (· < current.lease.expiry)
         found := found.push ((node, sequence), { step, live, committed := false, conflicted := false })
-    | .commit node sequence stored _ record =>
-      if stored == .applied then current := record.getD current
+    | .commit node sequence stored _ island =>
+      if stored == .applied then current := (recordOfFacts island).getD current
       found := found.map fun (key, outcome) =>
         if key == (node, sequence) then
           (key, { outcome with committed := stored == .applied, conflicted := stored == .conflict })
