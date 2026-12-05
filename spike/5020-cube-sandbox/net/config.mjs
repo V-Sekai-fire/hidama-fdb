@@ -5,20 +5,29 @@
 // bake a constant that rotation would stale, the hash is fetched at connect time from the discovery
 // endpoint. A manual ?cert=<base64url sha-256> still wins when given (trusted dev cert / no discovery).
 
-const params = new URLSearchParams(globalThis.location?.search ?? "");
+import { DEFAULT_DELTA_FAIL_TICKS } from "./ghost-bound.mjs";
 
-export const CONFIG = Object.freeze({
-	// The netphys authority's WebTransport session path is /zone; a Fly deploy only swaps this host.
-	url: params.get("gw") ?? "https://cube-sandbox.fly.dev/zone",
-	// Discovery endpoint serving {"serverCertificateHashes":[{"algorithm","value"}]} for the pin.
-	discoveryUrl: params.get("disc") ?? "https://cube-sandbox.fly.dev/cert-hash",
-	// Optional manual pin; wins over discovery when set. Empty => fetch from discoveryUrl.
-	certHashB64Url: params.get("cert") ?? "",
-	zone: Number(params.get("zone") ?? 7777) >>> 0,
-	// Honor the island-owner routing (discovery /owner + WT redirect). On by default when a discovery
-	// endpoint is configured; ?route=0 pins the client to the baked gateway (dev / single node).
-	route: (params.get("route") ?? "1") !== "0",
-});
+const positiveWholeNumberOr = (text, fallback) => (/^[1-9][0-9]*$/.test(text ?? "") ? Number(text) : fallback);
+
+export function configFrom(search) {
+	const params = new URLSearchParams(search);
+	return Object.freeze({
+		// The netphys authority's WebTransport session path is /zone; a Fly deploy only swaps this host.
+		url: params.get("gw") ?? "https://cube-sandbox.fly.dev/zone",
+		// Discovery endpoint serving {"serverCertificateHashes":[{"algorithm","value"}]} for the pin.
+		discoveryUrl: params.get("disc") ?? "https://cube-sandbox.fly.dev/cert-hash",
+		// Optional manual pin; wins over discovery when set. Empty => fetch from discoveryUrl.
+		certHashB64Url: params.get("cert") ?? "",
+		zone: Number(params.get("zone") ?? 7777) >>> 0,
+		// Honor the island-owner routing (discovery /owner + WT redirect). On by default when a discovery
+		// endpoint is configured; ?route=0 pins the client to the baked gateway (dev / single node).
+		route: (params.get("route") ?? "1") !== "0",
+		// δ_fail of the ghost bound a correction is held to, until the lab measures its own.
+		deltaFailTicks: positiveWholeNumberOr(params.get("delta_fail_ticks"), DEFAULT_DELTA_FAIL_TICKS),
+	});
+}
+
+export const CONFIG = configFrom(globalThis.location?.search ?? "");
 
 // The discovery /owner?zone=N URL, derived from the cert-hash discovery endpoint on the same origin.
 export function ownerUrlOf(config, zone) {
