@@ -27,6 +27,8 @@ Node `replica-prediction`, with gold, invariant, planted-false control and seede
   search gives the shortest one.
 * fuzz — on a seeded corpus with GRABs and pushes, replicas bootstrap held entities' predictions from
   checkpoints, nodes take the island over while entities are held, and the control mispredicts.
+
+Node `replica-prediction-pins` pins the shortest counterexample of the checkpoint with the poses only.
 -/
 namespace Hidama.System
 
@@ -174,5 +176,22 @@ def replicaPredictionNode (posesOnlyVerdict : Verdict) : SysNode :=
       require (takes > 0) "no node took the island over while an entity was held on the corpus"
       require (mispredicting > 0) "the poses-only checkpoint never mispredicted on the corpus"
       pure s!"{handCorpus.length} schedules, {checked.length} predictions checked, {pushed} with a push's sample: {bootstraps} bootstraps from a checkpoint with a held entity, {takes} takes of the island with one; the control mispredicts on {mispredicting}" } }
+
+/-! ## replica-prediction-pins -/
+
+/-- The shortest counterexample of the checkpoint with the poses only, from the breadth-first search of
+    the prediction scope; Plausible's shrink at seed 0x5EED is also 10 steps, with the GRAB in tick 1.
+    A claims the island and commits tick 1; the GRAB of entity 1 lands in tick 2, and the checkpoint at
+    tick 2 has no hold. B reads tick 2 as a new replica and bootstraps from that checkpoint, so it holds
+    nothing while A holds entity 1. -/
+def pinnedPosesOnly : String :=
+  "[tick(A) deliver(0) deliver(0) tick(A) deliver(0) deliver(0) grab(1) tick(A) deliver(0) tick(B)]"
+
+def replicaPredictionPins : List Pin := [
+  { name := "checkpoint with the poses only", config := posesOnlyConfig, violated := (·.mispredicted),
+    schedule := pinnedPosesOnly, correct := replicaBootstrapConfig }]
+
+def replicaPredictionPinsNode : SysNode :=
+  pinsNode "replica-prediction-pins" ["replica-prediction"] replicaPredictionPins
 
 end Hidama.System
