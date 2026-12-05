@@ -3,9 +3,9 @@ import Hidama.System.Chain
 # hidama — the `takeover-witnesses` executable
 
 Runs the witnesses of the minimal cluster's mechanisms at the fixed Plausible seed: the fenced
-takeover and its pin (`Hidama.System.Takeover`), then the speculative chain (`Hidama.System.Chain`),
-and reports the peak memory. It is a step of its own in CI, after `system-witnesses`, so these
-searches have their own time budget.
+takeover and its pin (`Hidama.System.Takeover`), then the speculative chain and its pin
+(`Hidama.System.Chain`), and reports the peak memory. It is a step of its own in CI, after
+`system-witnesses`, so these searches have their own time budget.
 -/
 open Hidama.System in
 def main : IO Unit := do
@@ -14,7 +14,8 @@ def main : IO Unit := do
     !(keepsEpochConfig.run s.steps).splitBrain
   let restagedVerdict ← checkSeeded scheduleInstances scheduleSize fun (s : Sched) =>
     !(restagingConfig.run s.steps).restaged
-  let green ← runDag [fencedTakeoverNode keepsEpochVerdict, takeoverPinsNode, speculativeChainNode restagedVerdict]
+  let green ← runDag [fencedTakeoverNode keepsEpochVerdict, takeoverPinsNode, speculativeChainNode restagedVerdict,
+    chainPinsNode]
   IO.println s!"takeover witnesses peak memory {← peakMemory}"
   unless green do throw <| IO.userError "takeover witnesses are red"
   IO.println "all takeover witnesses resolved as asserted"

@@ -168,4 +168,19 @@ def speculativeChainNode (restagedVerdict : Verdict) : SysNode :=
         s!"a world dropped {mostDiscarded} staged ticks, more than the chain depth"
       pure s!"{scheduleCorpus.length} schedules, {staged.length} ticks staged, {pendingStages} while a commit was pending; {drops.length} worlds dropped, {discarding} with staged ticks (at most {mostDiscarded}); {takeovers} takeovers committed; the control commits a tick it did not stage there on {restaged}" } }
 
+/-! ## chain-pins -/
+
+/-- The shortest counterexample of the owner that re-stages, from the breadth-first search of the
+    chain scope; Plausible's shrink at seed 0x5EED is the same 8 steps. A stages ticks 1 and 2, and
+    its wait for tick 1 times out. It drops both and stages a different tick 1, which commits, so
+    the first committed tick is not the first tick A staged. -/
+def pinnedRestaging : String :=
+  "[tick(A) deliver(0) deliver(0) tick(A) tick(A) tick(A) tick(A) deliver(1)]"
+
+def chainPins : List Pin := [
+  { name := "owner that re-stages after a conflict", config := restagingConfig, violated := (·.restaged),
+    schedule := pinnedRestaging, correct := chainConfig }]
+
+def chainPinsNode : SysNode := pinsNode "chain-pins" ["speculative-chain"] chainPins
+
 end Hidama.System
