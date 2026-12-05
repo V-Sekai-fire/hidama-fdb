@@ -115,7 +115,7 @@
   <script type="module">
   // The cube sandbox is authoritative-only: the fdbserver netphys store (S0) is the referee. Every cube
   // is rendered from the STATE EntityPacket feed, dead-reckoned between samples by the shared predictors
-  // (net/predict.mjs dispUm + net/rot.mjs predictRotCodes). Grab/throw send GRAB/RELEASE opcodes and the
+  // (net/predict.mjs dispUm + net/entity_predict_rot.mjs). Grab/throw send GRAB/RELEASE opcodes and the
   // held cube's transform is streamed upstream. There is NO local physics simulation and NO offline
   // fallback: when the authority is unreachable or fails, the scene freezes, greys, and shows a loud
   // error banner, so a dead connection can never look like a working world.

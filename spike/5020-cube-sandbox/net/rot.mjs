@@ -223,8 +223,8 @@ export function sphericalMakimaInterpolateInTime(pFrom, pTo, pPre, pPost, pPrePr
  * above. s0..s3 are the orientations reconstructed from the swing-twist `rot` code history at ticks
  * L-3, L-2, L-1, L. The active segment is L-1(from) → L(to); post and post_post are clamped to L
  * (coincident time, Godot's track-end handling via akima_extrapolate). Unit tick spacing puts L+lag
- * at weight = 1 + lag; lag = 0 returns L exactly. Float (log/exp/slerp); the integer determinism note
- * is in the PR (client ghost — only linear position must agree to the micrometre).
+ * at weight = 1 + lag; lag = 0 returns L exactly. Float, so nothing on the page calls it: it is the
+ * reference net/rotation-gate.mjs measures the integer kernel (net/entity_predict_rot.mjs) against.
  */
 export function predictOrientation(s0, s1, s2, s3, lag) {
 	return sphericalMakimaInterpolateInTime(s2, s3, s1, s3, s0, s3, 1 + lag, 1, -1, 1, -2, 1);

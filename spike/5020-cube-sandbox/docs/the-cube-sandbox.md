@@ -72,19 +72,16 @@ The EntityPacket is 100 little-endian bytes (`spec/Hidama/EntityPacket.lean`):
 `codesToBasis`/`basisToCodes`, which pivot on the canonical orthonormal 3×3 matrix — the quaternion
 is derived from it only for the makima and Babylon rendering); no euler/Tait-Bryan angles are used.
 `angVel` is a rotation-vector rate
-in the spare `payload` region (bytes 62–67). The ghost predictor dead-reckons orientation on the
-quaternion sphere S³ with a verbatim port of Godot's `Animation::spherical_makima_interpolate_in_time`
-(`net/rot.mjs`) — the real modified-Akima spherical interpolator (`makima_interpolate_in_time` /
-`makima_tangent` / `akima_extrapolate` in log space, with `log`/`exp`/`slerp`/`get_nearest_log` and
-`Basis(q).get_rotation_quaternion` from `quaternion.cpp`/`basis.cpp`), **not** Godot's Catmull
-`spherical_cubic_interpolate` and **not** a per-axis linear makima. It is fed the six quaternion
-samples reconstructed from the `rot`-code history (the newest clamped as the post keys, Godot's
-track-end handling) and extrapolates the lag ahead. `makima_tangent` is ratio-identical to the
-position predictor's `tang()`, so rotation and position share the same modified-Akima weighting. The
-`log`/`exp`/`slerp` are float — acceptable for a client ghost the next authoritative snapshot
-reconciles (only position must match the authority to the micrometre; the wire orientation is the
-exact integer swing-twist codes). The authoritative `EntityPacket.lean` spec models the same packet
-and should gain the matching angular-velocity payload field to stay in sync.
+in the spare `payload` region (bytes 62–67). The viewer predicts orientation with Godot's
+`Animation::spherical_makima_interpolate_in_time` in whole numbers: contract-entity-packet's
+`EntityPacket/PredictRot.lean`, emitted as BigInt JavaScript (`net/entity_predict_rot.mjs`) and as C
+for the authority, so both compute the same codes. It takes the newest four `rot` samples and the
+ticks between them, and a spacing of 0 marks a sample the track does not have yet. Quaternions are fixed
+point, CORDIC gives the angles, and the tangent is the position predictor's `tang()`. No float predictor
+runs on the page. The float port of the same makima in `net/rot.mjs` is only the reference that
+`net/rotation-gate.mjs` measures the kernel against: within 2 codes at lags up to 16. The
+authoritative `EntityPacket.lean` spec models the same packet and should gain the matching
+angular-velocity payload field to stay in sync.
 
 The page finds an island's owner through discovery. `disc` names a `/cert-hash` URL (Fly's by default),
 and `/owner?zone=N` on the same origin names the owner's `host:port:hashPort`. The page opens
@@ -146,6 +143,9 @@ hold never carries the velocity of the hold before it. The look follows the
   `spec/Hidama/EntityPacket.lean` and `EntityPacket/Predict.lean`; `net/selftest.mjs` checks them
   offline (the spec vectors, a round-trip, predictor odd-symmetry). `net/space-view.mjs` checks that
   requests and replies name their island.
+- **Rotation predictor** — `net/entity_predict_rot.mjs` and `net/predict_rot_golden.csv`, emitted by
+  contract-entity-packet and copied unchanged (2f942af). Update them by copying again, never by
+  editing; `net/rotation-gate.mjs` holds the copy to the golden rows.
 - **Packaging** — `tools/pack-web-assets.py` writes the site into FDB under `("web", …)`.
 - **Server** — the `fdbserver` HTTP/3 GET handler and the WebTransport authority path live in hidama
   (its edge-transport design and the fdbserver data-plane work); the FDB cluster, OpenBao and the fork
