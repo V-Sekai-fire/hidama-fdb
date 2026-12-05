@@ -449,21 +449,23 @@ def neighbours (steps : List Step) (seed : UInt64) : List (List Step) :=
     let inserted := pickStep (draw / 64 % stepWeightTotal) (draw / 16 % 4) stepKinds
     [steps.eraseIdx position, steps.take position ++ [inserted] ++ steps.drop position]
 
-def pinnedNode : SysNode :=
-  { name := "pinned-counterexamples", deps := ["at-most-one-writer", "no-false-fence", "applied-matches-log"],
+/-- A node of pinned schedules: under its correct configuration each history folds to the store and
+    stays safe, its seeded neighbours too; under its control each breaks the property, 1-minimal. -/
+def pinsNode (name : String) (deps : List String) (pinned : List Pin) : SysNode :=
+  { name, deps,
     gold := { label := "gold: under its correct configuration each pinned history folds to the store", run := do
-      let epochs ← pins.mapM fun pin => do
+      let epochs ← pinned.mapM fun pin => do
         let s ← parsePinned pin.schedule
         let run := pin.correct.run s.steps
         require (pin.correct.historyGold run) s!"the {pin.name} pin's history does not fold to the store"
         pure s!"{pin.name}: tick epochs {run.log.map (·.epoch)}"
       pure (", ".intercalate epochs) },
     invariant := { label := "invariant: each pinned schedule is safe under its correct configuration", run := do
-      for pin in pins do
+      for pin in pinned do
         let s ← parsePinned pin.schedule
         require (safeUnder pin.correct s) s!"the {pin.name} pin is unsafe under its correct configuration"
-      pure s!"{pins.length} pins safe" },
-    controls := pins.map fun pin =>
+      pure s!"{pinned.length} pins safe" },
+    controls := pinned.map fun pin =>
       { label := s!"control: the {pin.name} pin breaks the property", run := do
           let s ← parsePinned pin.schedule
           validateViolation pin.config pin.violated s pin.schedule pin.correct
@@ -475,7 +477,7 @@ def pinnedNode : SysNode :=
           let worlds := (run.nodes.filter (·.worldUp)).map fun node => (node.id, node.applied.map renderPayload)
           pure s!"broken ({", ".intercalate run.brokenProperties}), 1-minimal, (writer, epoch) log {writers}, logged payloads {run.log.map (renderPayload ·.payload)}, worlds (node, applied) {worlds}, believed but not landed (writer, epoch, tick, payload) {unlanded}, fenced (node, epoch, lease held) {fences}" },
     fuzz := { label := "fuzz: seeded neighbours of each pin stay safe under its correct configuration", run := do
-      let counts ← pins.mapM fun pin => do
+      let counts ← pinned.mapM fun pin => do
         let s ← parsePinned pin.schedule
         let near := neighbours s.steps plausibleSeed.toUInt64
         let unsafeNear := countWhere near fun steps => !(pin.correct.run steps).safe
@@ -483,5 +485,8 @@ def pinnedNode : SysNode :=
           s!"{unsafeNear} neighbours of the {pin.name} pin are unsafe under its correct configuration"
         pure near.length
       pure s!"{counts.foldl (· + ·) 0} neighbours, all safe" } }
+
+def pinnedNode : SysNode :=
+  pinsNode "pinned-counterexamples" ["at-most-one-writer", "no-false-fence", "applied-matches-log"] pins
 
 end Hidama.System

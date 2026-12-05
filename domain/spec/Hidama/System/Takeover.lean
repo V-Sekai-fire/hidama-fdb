@@ -21,6 +21,9 @@ Node `fenced-takeover`, with gold, invariant, planted-false control and seeded f
 * fuzz — on the seeded corpus islands are taken over, some while the old lease is live, some
   takeovers conflict because the owner committed, ghosts' reads fail, and the control splits the
   brain.
+
+Node `takeover-pins` pins the shortest split brain of the takeover that keeps the epoch, as the
+pinned counterexamples of the system witnesses are pinned.
 -/
 namespace Hidama.System
 
@@ -159,5 +162,19 @@ def fencedTakeoverNode (keepsEpochVerdict : Verdict) : SysNode :=
       require (failed > 0) "no ghost read failed on the corpus"
       require (split > 0) "a takeover that keeps the epoch never split the brain on the corpus"
       pure s!"{scheduleCorpus.length} schedules, {outcomes.length} takeovers begun, {committed} committed ({live} while the old lease was live), {conflicted} conflicted; {failed} ghost reads failed; the control splits the brain on {split}" } }
+
+/-! ## takeover-pins -/
+
+/-- The shortest split brain of the takeover that keeps the epoch, from the breadth-first search of
+    the takeover scope (Plausible's shrink at seed 0x5EED is 13 steps). A writes tick 1 under epoch 1;
+    B takes the island over and keeps epoch 1; B writes tick 2 under epoch 1. -/
+def pinnedKeepsEpoch : String :=
+  "[tick(A) deliver(0) deliver(0) tick(A) deliver(0) tick(B) tick(B) tick(B) deliver(1) deliver(1) tick(B) deliver(1)]"
+
+def takeoverPins : List Pin := [
+  { name := "takeover that keeps the epoch", config := keepsEpochConfig, violated := (·.splitBrain),
+    schedule := pinnedKeepsEpoch, correct := takeoverConfig }]
+
+def takeoverPinsNode : SysNode := pinsNode "takeover-pins" ["fenced-takeover"] takeoverPins
 
 end Hidama.System
