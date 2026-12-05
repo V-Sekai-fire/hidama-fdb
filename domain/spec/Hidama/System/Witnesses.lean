@@ -6,8 +6,9 @@ Witness-DAG nodes, each with gold, invariant, planted-false controls and seeded 
 
 * `guarded-commit` — the write form over `Storage`: a claim commits, two writers begun on one
   snapshot cannot both commit, and an untracked read (the control) loses an update.
-* `lease-gold` — the rule-evaluated lease matches the `IslandLease` fold op by op; the epoch stays
-  monotone across release. Controls: the fence removed, and a release that restarts the epoch.
+* `lease-gold` — the rule-evaluated lease matches the `IslandLease` fold op by op, the takeover
+  included; the epoch stays monotone across release. Controls: the fence removed, a release that
+  restarts the epoch, and a takeover that keeps the epoch.
 * `at-most-one-writer` — under crash, partition, drop and `commitUnknown` schedules, no two nodes
   commit a tick under one island epoch, no node believes a commit that did not land, and the
   serialized history folds to the store. The same two controls must split the brain, and a driver
@@ -153,6 +154,7 @@ def opKind : Op → String
   | .transfer .. => "transfer"
   | .commit .. => "commit"
   | .release .. => "release"
+  | .takeover .. => "takeover"
 
 def leaseGoldNode : SysNode :=
   { name := "lease-gold", deps := ["guarded-commit"],
@@ -165,19 +167,24 @@ def leaseGoldNode : SysNode :=
         opCorpus.length },
     controls := [opGoldControl "control: fence removed diverges from the fold" (leaseProgram .removed .monotone),
                  opGoldControl "control: release resets the epoch to 1 diverges from the fold"
-                   (leaseProgram .ownerAndEpoch .resetsToOne)],
+                   (leaseProgram .ownerAndEpoch .resetsToOne),
+                 opGoldControl "control: a takeover that keeps the epoch diverges from the fold"
+                   (leaseProgram .ownerAndEpoch .monotone .keepsEpoch)],
     fuzz := { label := "fuzz: seeded op corpus, clean, every op kind both written and refused, controls diverge", run := do
       require (opCorpus.all fun s => opGold leaseProgram s.start s.ops) "a seeded op schedule diverged"
       let outcomes := opCorpus.flatMap foldOutcomes
-      let tally := ["claim", "renew", "transfer", "commit", "release"].map fun kind =>
+      let tally := ["claim", "renew", "transfer", "commit", "release", "takeover"].map fun kind =>
         let ofKind := outcomes.filter (opKind ·.1 == kind)
         (kind, countWhere ofKind (·.2), countWhere ofKind (!·.2))
       let oneSided := tally.filter fun (_, writes, refusals) => writes == 0 || refusals == 0
       let fenceless := countWhere opCorpus fun s => !opGold (leaseProgram .removed .monotone) s.start s.ops
       let resetting := countWhere opCorpus fun s => !opGold (leaseProgram .ownerAndEpoch .resetsToOne) s.start s.ops
+      let keeping := countWhere opCorpus fun s =>
+        !opGold (leaseProgram .ownerAndEpoch .monotone .keepsEpoch) s.start s.ops
       require oneSided.isEmpty s!"op kinds the corpus never both writes and refuses (kind, writes, refusals): {oneSided}"
-      require (fenceless > 0 && resetting > 0) s!"a control never diverged on the corpus ({fenceless}, {resetting})"
-      pure s!"{opCorpus.length} op schedules, (kind, writes, refusals) {tally}; controls diverge on {fenceless} and {resetting}" } }
+      require (fenceless > 0 && resetting > 0 && keeping > 0)
+        s!"a control never diverged on the corpus ({fenceless}, {resetting}, {keeping})"
+      pure s!"{opCorpus.length} op schedules, (kind, writes, refusals) {tally}; controls diverge on {fenceless}, {resetting} and {keeping}" } }
 
 /-! ## at-most-one-writer -/
 
@@ -383,6 +390,8 @@ where
     | .commit me e prevTick now ttl =>
       s!"int o = netphys::leaseCommitTick(tx, ZONE, {me}, {e}, {prevTick}, {now}, {ttl}, \{}).get();"
     | .release me e => s!"bool w = netphys::leaseRelease(tx, ZONE, {me}, {e}).get();"
+    | .takeover me o e t now ttl =>
+      s!"bool w = netphys::leaseTakeover(tx, ZONE, {me}, {o}, {e}, {t}, {now}, {ttl}).get();"
   result : Op → String
     | .claim .. => "c.claimed"
     | .commit .. => "o == netphys::LEASE_COMMITTED"
@@ -440,21 +449,23 @@ def neighbours (steps : List Step) (seed : UInt64) : List (List Step) :=
     let inserted := pickStep (draw / 64 % stepWeightTotal) (draw / 16 % 4) stepKinds
     [steps.eraseIdx position, steps.take position ++ [inserted] ++ steps.drop position]
 
-def pinnedNode : SysNode :=
-  { name := "pinned-counterexamples", deps := ["at-most-one-writer", "no-false-fence", "applied-matches-log"],
+/-- A node of pinned schedules: under its correct configuration each history folds to the store and
+    stays safe, its seeded neighbours too; under its control each breaks the property, 1-minimal. -/
+def pinsNode (name : String) (deps : List String) (pinned : List Pin) : SysNode :=
+  { name, deps,
     gold := { label := "gold: under its correct configuration each pinned history folds to the store", run := do
-      let epochs ← pins.mapM fun pin => do
+      let epochs ← pinned.mapM fun pin => do
         let s ← parsePinned pin.schedule
         let run := pin.correct.run s.steps
         require (pin.correct.historyGold run) s!"the {pin.name} pin's history does not fold to the store"
         pure s!"{pin.name}: tick epochs {run.log.map (·.epoch)}"
       pure (", ".intercalate epochs) },
     invariant := { label := "invariant: each pinned schedule is safe under its correct configuration", run := do
-      for pin in pins do
+      for pin in pinned do
         let s ← parsePinned pin.schedule
         require (safeUnder pin.correct s) s!"the {pin.name} pin is unsafe under its correct configuration"
-      pure s!"{pins.length} pins safe" },
-    controls := pins.map fun pin =>
+      pure s!"{pinned.length} pins safe" },
+    controls := pinned.map fun pin =>
       { label := s!"control: the {pin.name} pin breaks the property", run := do
           let s ← parsePinned pin.schedule
           validateViolation pin.config pin.violated s pin.schedule pin.correct
@@ -466,7 +477,7 @@ def pinnedNode : SysNode :=
           let worlds := (run.nodes.filter (·.worldUp)).map fun node => (node.id, node.applied.map renderPayload)
           pure s!"broken ({", ".intercalate run.brokenProperties}), 1-minimal, (writer, epoch) log {writers}, logged payloads {run.log.map (renderPayload ·.payload)}, worlds (node, applied) {worlds}, believed but not landed (writer, epoch, tick, payload) {unlanded}, fenced (node, epoch, lease held) {fences}" },
     fuzz := { label := "fuzz: seeded neighbours of each pin stay safe under its correct configuration", run := do
-      let counts ← pins.mapM fun pin => do
+      let counts ← pinned.mapM fun pin => do
         let s ← parsePinned pin.schedule
         let near := neighbours s.steps plausibleSeed.toUInt64
         let unsafeNear := countWhere near fun steps => !(pin.correct.run steps).safe
@@ -475,38 +486,7 @@ def pinnedNode : SysNode :=
         pure near.length
       pure s!"{counts.foldl (· + ·) 0} neighbours, all safe" } }
 
+def pinnedNode : SysNode :=
+  pinsNode "pinned-counterexamples" ["at-most-one-writer", "no-false-fence", "applied-matches-log"] pins
+
 end Hidama.System
-
-/-- The peak resident set from `/proc/self/status` (Linux), for the step's memory budget. -/
-def peakMemory : IO String := do
-  try
-    let status ← IO.FS.readFile "/proc/self/status"
-    match (status.splitOn "\n").find? (·.startsWith "VmHWM:") with
-    | some line => pure (line.replace "VmHWM:" "").trimAscii.toString
-    | none => pure "unknown"
-  catch _ => pure "unknown"
-
-open Hidama.System in
-def main : IO Unit := do
-  IO.println s!"system witnesses (Plausible seed {plausibleSeed})"
-  let fencelessVerdict ← checkSeeded scheduleInstances scheduleSize (safeUnder fencelessConfig)
-  let resettingVerdict ← checkSeeded scheduleInstances scheduleSize (safeUnder resettingConfig)
-  let countingVerdict ← checkSeeded scheduleInstances scheduleSize (safeUnder countingConfig)
-  let replayVerdict ← checkSeeded scheduleInstances scheduleSize (safeUnder replayConfig)
-  let todayVerdict ← checkSeeded scheduleInstances scheduleSize (safeUnder netphysdTodayConfig)
-  let anyAttemptVerdict ← checkSeeded scheduleInstances scheduleSize fun (s : Sched) =>
-    !(anyAttemptConfig.run s.steps).falseBelief
-  let green ← runDag [guardedCommitNode, leaseGoldNode,
-    atMostOneWriterNode fencelessVerdict resettingVerdict countingVerdict, noFalseFenceNode replayVerdict,
-    appliedMatchesLogNode todayVerdict anyAttemptVerdict, pinnedNode]
-  match resettingVerdict with
-  | .counterexample shown _ =>
-    match Sched.parse shown with
-    | some found =>
-      IO.println "release-reset counterexample as a lease_differential.cpp block:"
-      IO.println (forkReplay found.steps)
-    | none => pure ()
-  | _ => pure ()
-  IO.println s!"system witnesses peak memory {← peakMemory}"
-  unless green do throw <| IO.userError "system witnesses are red"
-  IO.println "all system witnesses resolved as asserted"

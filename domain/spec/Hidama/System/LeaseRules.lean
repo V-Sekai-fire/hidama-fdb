@@ -3,15 +3,18 @@ import Hidama.System.GuardedCommit
 # hidama — the island lease as rules over facts
 
 The island lease of `IslandLease.lean` written in the logic language: claim, renew, transfer, the
-per-tick commit and release, each a guard plus a fact delta for the guarded-commit write form. The
-fence `owner == me ∧ epoch == e` is a join: the request's owner and epoch must match the stored
-lease. The claim follows the fork's `leaseClaim`: it is refused while another owner's lease is live,
-and the expiry is checked against the claimant's tick. Tick order (`succ`, `lt`, `num`) and node
-inequality (`neq`) are seed facts, because the engine has no arithmetic builtin.
+per-tick commit, release and the fenced takeover, each a guard plus a fact delta for the
+guarded-commit write form. The fence `owner == me ∧ epoch == e` is a join: the request's owner and
+epoch must match the stored lease. The claim follows the fork's `leaseClaim`: it is refused while
+another owner's lease is live, and the expiry is checked against the claimant's tick. The takeover
+does not wait for the expiry: it joins the owner, epoch and tick the ghost read with the stored ones
+and bumps the epoch. Tick order (`succ`, `lt`, `num`) and node inequality (`neq`) are seed facts,
+because the engine has no arithmetic builtin.
 
-Two planted-false variants exist for the controls: `Fence.removed` drops the fence from every owner
-write, and `ReleaseMode.resetsToOne` clears the lease on release as fork `main`'s `leaseRelease`
-does, so the next claim restarts at epoch 1.
+Three planted-false variants exist for the controls: `Fence.removed` drops the fence from every owner
+write, `ReleaseMode.resetsToOne` clears the lease on release as fork `main`'s `leaseRelease` does, so
+the next claim restarts at epoch 1, and `TakeoverMode.keepsEpoch` takes the lease over under the old
+owner's epoch.
 
 The node decision rules are data too: which request a node sends from its view of the island.
 -/
@@ -27,6 +30,11 @@ inductive Fence where
 inductive ReleaseMode where
   | monotone
   | resetsToOne
+  deriving Repr, DecidableEq
+
+inductive TakeoverMode where
+  | bumpsEpoch
+  | keepsEpoch
   deriving Repr, DecidableEq
 
 /-- `lease(island, owner, epoch, expiry)` and `state(island, tick)`; owner 0 is nobody. -/
@@ -56,7 +64,7 @@ def fencedLease : Fence → String → String → Atom × String × String
   | .ownerAndEpoch, me, epoch => (positive "lease" ["I", me, epoch, "X"], me, epoch)
   | .removed, _, _ => (positive "lease" ["I", "Owner", "Epoch", "X"], "Owner", "Epoch")
 
-def transactionRules (fence : Fence) (release : ReleaseMode) : List Rule :=
+def transactionRules (fence : Fence) (release : ReleaseMode) (takeover : TakeoverMode) : List Rule :=
   let (renewLease, renewOwner, renewEpoch) := fencedLease fence "Me" "E0"
   let (transferLease, _, transferEpoch) := fencedLease fence "From" "E0"
   let (commitLease, commitOwner, commitEpoch) := fencedLease fence "Me" "E0"
@@ -64,6 +72,9 @@ def transactionRules (fence : Fence) (release : ReleaseMode) : List Rule :=
   let tombstone := match release with
     | .monotone => [clause (positive "assert_lease" ["I", "0", "E1", "0"]) [positive "release" ["I", "E1"]]]
     | .resetsToOne => []
+  let (takeoverEpoch, bump) := match takeover with
+    | .bumpsEpoch => ("E1", [positive "succ" ["E0", "E1"]])
+    | .keepsEpoch => ("E0", [])
   plusRules ++ [hasLeaseRule,
     clause (positive "held_by_other" ["I", "Me", "Now"])
       [positive "lease" ["I", "O", "E", "X"], positive "neq" ["O", "Me"], positive "lt" ["Now", "X"]],
@@ -86,15 +97,20 @@ def transactionRules (fence : Fence) (release : ReleaseMode) : List Rule :=
        positive "succ" ["P", "T1"], positive "plus" ["Now", "Ttl", "X1"]],
     clause (positive "release" ["I", "E1"])
       [positive "req_release" ["Me", "I", "E0"], releaseLease, positive "succ" [releaseEpoch, "E1"]],
+    clause (positive "takeover" ["I", "Me", takeoverEpoch, "X1"])
+      ([positive "req_takeover" ["Me", "I", "O", "E0", "T", "Now", "Ttl"], positive "lease" ["I", "O", "E0", "X"],
+        positive "state" ["I", "T"], positive "neq" ["O", "Me"]] ++ bump ++ [positive "plus" ["Now", "Ttl", "X1"]]),
     clause (positive "ok" ["I"]) [positive "claim" ["I", "Me", "E", "X"]],
     clause (positive "ok" ["I"]) [positive "renew" ["I", "O", "E", "X"]],
     clause (positive "ok" ["I"]) [positive "transfer" ["I", "To", "E", "X"]],
     clause (positive "ok" ["I"]) [positive "commit" ["I", "O", "E", "X", "T"]],
     clause (positive "ok" ["I"]) [positive "release" ["I", "E"]],
+    clause (positive "ok" ["I"]) [positive "takeover" ["I", "Me", "E", "X"]],
     clause (positive "assert_lease" ["I", "Me", "E", "X"]) [positive "claim" ["I", "Me", "E", "X"]],
     clause (positive "assert_lease" ["I", "O", "E", "X"]) [positive "renew" ["I", "O", "E", "X"]],
     clause (positive "assert_lease" ["I", "To", "E", "X"]) [positive "transfer" ["I", "To", "E", "X"]],
     clause (positive "assert_lease" ["I", "O", "E", "X"]) [positive "commit" ["I", "O", "E", "X", "T"]],
+    clause (positive "assert_lease" ["I", "Me", "E", "X"]) [positive "takeover" ["I", "Me", "E", "X"]],
     clause (positive "assert_state" ["I", "T"]) [positive "commit" ["I", "O", "E", "X", "T"]],
     clause (positive "retract_lease" ["I"]) [positive "release" ["I", "E"]] ] ++ tombstone
 
@@ -106,8 +122,9 @@ def leaseNodeLimit : Nat := 3
 
 def leaseSeed : List Fact := tickOrder leaseHorizon ++ nodeInequality leaseNodeLimit
 
-def leaseProgram (fence : Fence := .ownerAndEpoch) (release : ReleaseMode := .monotone) : Program :=
-  { schema := leaseSchema, rules := transactionRules fence release, seed := leaseSeed }
+def leaseProgram (fence : Fence := .ownerAndEpoch) (release : ReleaseMode := .monotone)
+    (takeover : TakeoverMode := .bumpsEpoch) : Program :=
+  { schema := leaseSchema, rules := transactionRules fence release takeover, seed := leaseSeed }
 
 /-- What a node sends, from its view of the island (`lease`/`state` facts) plus `me`, `now`,
     `island`: commit while it holds the lease, claim when the lease is free, expired or absent,
@@ -121,6 +138,17 @@ def nodeRules : List Rule := [hasLeaseRule,
      positive "now" ["Now"], negative "live" ["I", "Now"]],
   clause (positive "send_claim" ["I"]) [positive "island" ["I"], negative "has_lease" ["I"]],
   clause (positive "send_release" ["I", "E"]) [positive "me" ["Me"], positive "lease" ["I", "Me", "E", "X"]] ]
+
+/-- A ghost takes a live lease over from another node once its reads saw the owner, epoch and tick
+    unchanged `miss_threshold` times in a row. The node keeps the count (`misses`). -/
+def sendTakeoverRule : Rule :=
+  clause (positive "send_takeover" ["I", "O", "E", "T"])
+    [positive "me" ["Me"], positive "lease" ["I", "O", "E", "X"], positive "neq" ["O", "Me"],
+     positive "neq" ["O", "0"], positive "now" ["Now"], positive "live" ["I", "Now"], positive "state" ["I", "T"],
+     positive "misses" ["M"], positive "miss_threshold" ["N"], negative "lt" ["M", "N"]]
+
+/-- The node rules of a ghost: the merged rules and the takeover. -/
+def ghostNodeRules : List Rule := nodeRules ++ [sendTakeoverRule]
 
 /-- The free island: owner 0, epoch 0, expiry 0, tick 0 (the fold's free record). -/
 def freeIsland (island : String) : List Fact :=

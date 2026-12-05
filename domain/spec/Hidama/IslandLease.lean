@@ -20,7 +20,7 @@ history, with no adapter plumbing. The gate shows it runs; the proof shows it al
 
 ## The one primitive
 A lease `("island_lease", island) → (owner, epoch, expiry)` in FDB. `claim` / `renew` /
-`transfer` / `commit` / `release` are single **serializable** FDB transactions (FDB's commit *is*
+`transfer` / `commit` / `release` / `takeover` are single **serializable** FDB transactions (FDB's commit *is*
 the agreement — no Paxos/Raft of our own). The committed txns therefore form one total order; each
 reads the lease as of its own serialization point. We model that order as a `List Op` folded by
 `apply`, and the per-txn fence check as the guard inside `apply`. Serializability is thus not an
@@ -41,14 +41,18 @@ owner's writes are therefore CAS-rejected. A claim is refused while another owne
 (`now < expiry`, the fork's `leaseClaim` policy), so `expiry` governs failover *latency*
 (TTL-dominated — the Python finding), never correctness; the fence is the `epoch`, not the `expiry`.
 A release hands the island to nobody (owner 0) and bumps the epoch like a transfer, so the epoch
-never restarts and the next claim bumps from the released epoch.
+never restarts and the next claim bumps from the released epoch. A `takeover` does not wait for the
+expiry: a ghost that read the owner's committed tick stop advancing takes the island over in one txn
+that requires the owner, epoch and tick it read and bumps the epoch, so it fences the old owner the
+way a claim does, while that owner's lease is still live.
 
 ## Theorems (all proved, no `sorry`)
 1. `at_most_one_writer` — split-brain freedom: no two owners commit at the same epoch, including
    under (a) a false-positive claim against an alive-but-slow owner (`slow_owner_fenced`) and
    (b) a returning SIGKILLed owner (`returning_owner_fenced`). The correctness crux.
    `claim_writes_iff` states the claim policy; `claim_after_release` states that a claim after a
-   release bumps past the released epoch.
+   release bumps past the released epoch. `takeover_writes_iff` states the takeover policy, and
+   `takeover_fences_owner` (c) that a takeover fences the old owner whatever its expiry.
 2. `merge_step_det` / `step_deterministic` — the merged step is a function of the merged state;
    `merge_bit_identical` is that bit-identity as a concrete Lean equality.
 3. `failover_resume` — resuming from durable state yields the same trajectory as the un-killed
@@ -85,13 +89,17 @@ structure Record where
       epoch, so `frm` is fenced out.
     * `commit` — the gated per-tick write: hold the lease (owner + epoch) AND CAS the tick.
     * `release` — the owner hands the island to nobody (owner 0, expiry 0); fenced; it bumps the
-      epoch like a transfer, so the epoch stays monotone across a release. -/
+      epoch like a transfer, so the epoch stays monotone across a release.
+    * `takeover` — a ghost takes the island over from `owner` without waiting for the expiry: it
+      requires the stored owner, epoch and tick to be the ones the ghost read, and an owner other
+      than itself, and **bumps the epoch**; the tick is kept. -/
 inductive Op where
   | claim    (me : Nat) (now ttl : Nat)
   | renew    (me epoch now ttl : Nat)
   | transfer (frm to epoch now ttl : Nat)
   | commit   (me epoch prevTick now ttl : Nat)
   | release  (me epoch : Nat)
+  | takeover (me owner epoch tick now ttl : Nat)
   deriving Repr, DecidableEq
 
 /-- The serialized effect of one txn on the durable record. The `Bool` is whether the txn *wrote*
@@ -118,6 +126,11 @@ def apply (r : Record) : Op → Record × Bool
       if r.lease.owner = me ∧ r.lease.epoch = e then
         ({ r with lease := { r.lease with owner := 0, epoch := r.lease.epoch + 1, expiry := 0 } }, true)
       else (r, false)
+  | .takeover me o e t now ttl =>
+      if r.lease.owner = o ∧ r.lease.epoch = e ∧ r.tick = t ∧ o ≠ me then
+        ({ lease := { r.lease with owner := me, epoch := r.lease.epoch + 1, expiry := now + ttl },
+           tick := r.tick }, true)
+      else (r, false)
 
 /-- The record after a txn. -/
 def applyOp (r : Record) (op : Op) : Record := (apply r op).1
@@ -143,6 +156,7 @@ theorem epoch_mono_step (r : Record) (op : Op) :
   · split <;> simp_all                    -- transfer: epoch + 1 (success) or unchanged
   · split <;> simp_all                    -- commit: epoch unchanged
   · split <;> simp_all                    -- release: epoch + 1 (success) or unchanged
+  · split <;> simp_all                    -- takeover: epoch + 1 (success) or unchanged
 
 /-- A serialized sequence never lowers the epoch. -/
 theorem epoch_mono (r : Record) (ops : List Op) :
@@ -164,6 +178,7 @@ theorem step_epoch_fixes_owner (r : Record) (op : Op)
   · split <;> simp_all <;> omega -- transfer: success bumps epoch (contra h); failure keeps owner
   · split <;> simp_all           -- commit: owner unchanged
   · split <;> simp_all <;> omega -- release: success bumps epoch (contra h); failure keeps owner
+  · split <;> simp_all <;> omega -- takeover: success bumps epoch (contra h); failure keeps owner
 
 /-- If a whole sequence leaves the epoch fixed, it leaves the owner fixed too. -/
 theorem run_epoch_fixes_owner (r : Record) (ops : List Op)
@@ -255,6 +270,26 @@ theorem claim_after_release (r : Record) (me e s now ttl : Nat)
   simp only [writes, applyOp, apply]
   split at h <;> simp_all
 
+/-- **The takeover policy.** A takeover writes iff the stored owner, epoch and tick are the ones the
+    ghost read and the owner is not the ghost; the expiry plays no part. -/
+theorem takeover_writes_iff (r : Record) (me o e t now ttl : Nat) :
+    writes r (.takeover me o e t now ttl) = true ↔
+      r.lease.owner = o ∧ r.lease.epoch = e ∧ r.tick = t ∧ o ≠ me := by
+  simp only [writes, apply]
+  split <;> simp_all
+
+/-- **(c) a takeover before the TTL.** A ghost takes the island over from owner `o` at epoch `e`,
+    whatever `o`'s expiry; `o`'s next commit under `e` is fenced: it writes nothing. -/
+theorem takeover_fences_owner (r : Record) (me o e t now ttl p now2 ttl2 : Nat)
+    (h : writes r (.takeover me o e t now ttl) = true) :
+    writes (applyOp r (.takeover me o e t now ttl)) (.commit o e p now2 ttl2) = false := by
+  have hguard := (takeover_writes_iff r me o e t now ttl).1 h
+  apply stale_epoch_rejected
+  simp only [applyOp, apply]
+  split
+  · dsimp only; omega   -- the takeover wrote epoch e + 1
+  · contradiction       -- the guard held
+
 /-- **(a) false-positive claim against an alive-but-slow owner.** Owner `o` is merely slow and
     missed its renewal, so its lease has expired; a standby `s` claims (bumping the epoch). When
     `o`'s commit — still naming the old epoch — is serialized after the claim, it is fenced: it
@@ -302,6 +337,13 @@ private def r0 : Record := { lease := { island := 0, owner := 7, epoch := 1, exp
 #guard writes r0 (.release 8 1) == false
 #guard (applyOp r0 (.release 7 1)).lease.owner == 0
 #guard (applyOp (applyOp r0 (.release 7 1)) (.claim 9 0 1000)).lease.epoch == 3
+-- a takeover needs the owner, epoch and tick the ghost read, not an expired lease: at now 500, with
+-- 7's lease live to 1000, it is admitted and bumps the epoch; once the tick moved it is refused; and
+-- no node takes an island over from itself
+#guard writes r0 (.takeover 9 7 1 0 500 1000) == true
+#guard (applyOp r0 (.takeover 9 7 1 0 500 1000)).lease.epoch == 2
+#guard writes r0 (.takeover 9 7 1 1 500 1000) == false
+#guard writes r0 (.takeover 7 7 1 0 500 1000) == false
 -- split-brain scenario end to end: owner 7 commits, standby 9 claims after 7's lease expired
 -- (false positive: 7 is slow, not dead), owner 7's stale-epoch commit is rejected, new owner 9
 -- commits at the new epoch.
@@ -309,6 +351,12 @@ private def r0 : Record := { lease := { island := 0, owner := 7, epoch := 1, exp
   let s1 := applyOp r0 (.commit 7 1 0 0 1000)          -- 7 commits tick 0→1 at epoch 1
   let s2 := applyOp s1 (.claim 9 1000 1000)            -- 9 claims → epoch 2
   (writes s2 (.commit 7 1 1 0 1000) == false) &&       -- 7 is fenced (still thinks epoch 1)
+  (writes s2 (.commit 9 2 1 0 1000) == true)           -- 9 commits at epoch 2
+-- the same with a takeover before the TTL: 9 takes over at now 500 while 7's lease runs to 1000
+#guard
+  let s1 := applyOp r0 (.commit 7 1 0 0 1000)          -- 7 commits tick 0→1 at epoch 1
+  let s2 := applyOp s1 (.takeover 9 7 1 1 500 1000)    -- 9 read (7, 1, tick 1) unchanged → epoch 2
+  (writes s2 (.commit 7 1 1 0 1000) == false) &&       -- 7 is fenced
   (writes s2 (.commit 9 2 1 0 1000) == true)           -- 9 commits at epoch 2
 
 /-! ## The abstract deterministic sim (bodies, islands, merge, step)

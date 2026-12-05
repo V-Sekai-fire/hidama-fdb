@@ -45,6 +45,8 @@ def requestOfOp (island : Nat) (op : Op) : List Fact :=
   | .commit me e prevTick now ttl =>
     [fact "req_commit" [toString me, i, toString e, toString prevTick, toString now, toString ttl]]
   | .release me e => [fact "req_release" [toString me, i, toString e]]
+  | .takeover me o e t now ttl =>
+    [fact "req_takeover" [toString me, i, toString o, toString e, toString t, toString now, toString ttl]]
 
 /-- The fold op a request stands for; `none` for anything that is not a lease op. -/
 def opOfRequest (request : List Fact) : Option Op :=
@@ -56,6 +58,8 @@ def opOfRequest (request : List Fact) : Option Op :=
       some (.transfer frm dst e now ttl)
     | "req_commit", [some me, some _, some e, some p, some now, some ttl] => some (.commit me e p now ttl)
     | "req_release", [some me, some _, some e] => some (.release me e)
+    | "req_takeover", [some me, some _, some o, some e, some t, some now, some ttl] =>
+      some (.takeover me o e t now ttl)
     | _, _ => none
 
 /-- The rules' verdict on one op: did it write, and the store afterwards. -/
