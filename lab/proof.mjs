@@ -275,9 +275,10 @@ const ZONE = 7777; // Morton places it on node 0 (node ID 1), and node 2 (node I
 const DELTA_FAIL_MS = (31 * 1000) / 64; // increment 3: the 390 ms tlog stall plus the 6-tick latency floor
 const A_HALF = 9.81 / 2;
 const OWNERS = { 7777: 1, 7778: 2, 7801: 2, 7802: 3 }; // node IDs, as Morton places the lab's islands in mode three
-// [label, node, islands it throws in]. A page on main draws only the islands of the node it is connected to, so
-// each node gets a page; the two players share ZONE.
-const PAGES = [["A", 0, [ZONE]], ["B", 0, [ZONE]], ["N1", 1, [7778, 7801]], ["N2", 2, [7802]]];
+// [label, node, islands it throws in]. A page on main draws only the islands of the node it is connected to, and
+// it resets only the islands it already draws or its own zone, so each island gets a page that names it: a
+// quiet island sends a late page no snapshot (bug G). The two players share ZONE.
+const PAGES = [["A", 0, [ZONE]], ["B", 0, [ZONE]], ["N1", 1, [7778]], ["N1b", 1, [7801]], ["N2", 2, [7802]]];
 const CUBE = 6; // values per drawn cube in a frame row: zone, gid, x, y, z, held (0 free, 1 by this page, 2 by another)
 const nodeUrl = (base, node, zone) => { // the same page, pinned to another node's gateway
 	const url = new URL(base);
@@ -375,9 +376,9 @@ async function failoverPhase(name, spec, { url, engine, out, headless }) {
 		pages = [];
 		for (const [label, node, zones] of PAGES) pages.push(await lab.player(label, node ? nodeUrl(url, node, zones[0]) : url));
 		for (const page of pages) await waitOnline(page);
-		// One RESET per node's page wakes every cube of its islands, so each page draws them all (a page that joins
-		// a quiet island gets no snapshot if its session comes up late: bug G). A lost RESET is sent again.
-		const resetters = pages.filter((page, i) => i === 0 || PAGES[i][1] !== PAGES[i - 1][1]);
+		// One RESET per island, from the page that names it, wakes every cube there so that each page draws them
+		// all. A lost RESET is sent again.
+		const resetters = pages.filter((page, i) => i === 0 || PAGES[i][2][0] !== PAGES[i - 1][2][0]);
 		for (let i = 0; i < 60; i++) {
 			if (i % 10 === 0) for (const page of resetters) await callTool(page.page, "reset_world").catch(() => null);
 			drawn = await Promise.all(pages.map(drawnOf));
