@@ -12,7 +12,11 @@ because FDB's serializable commit is trusted as the consensus. Reorder and delay
 choice of which pending event to deliver.
 
 A node ticks its own clock, refreshes its view when it has none, and lets the node rules pick a
-request: commit while it holds the lease, claim when the lease is free, expired or absent. `begin`
+request: commit while it holds the lease, claim when the lease is free, expired or absent. With
+ghosts (`missThreshold > 0`) a node without a world reads the island on each of its ticks; a read
+that sees the owner, epoch and tick of its last read is a miss, and once the misses reach the
+threshold while the lease is another node's and live, the rules send a takeover. A read that fails
+because the node is cut neither counts nor resets. `begin`
 runs on the live store at the tick; the commit is a separate event, so other commits interleave and
 the read set is validated for real. A reply that never arrives, or arrives after the node gave up
 waiting, leaves the node to time out and act on a stale view — the stale writes the fence must stop.
@@ -56,8 +60,10 @@ structure Attempt where
   payload  : Payload
   deriving Repr, DecidableEq
 
-/-- A node. The last five fields are an owner loop's world: whether it runs, the epoch it holds, the
-    payloads it has stepped through, how many turns it stepped, and its unresolved attempt. -/
+/-- A node. `worldUp` to `attempt` are an owner loop's world: whether it runs, the epoch it holds, the
+    payloads it has stepped through, how many turns it stepped, and its unresolved attempt. The last
+    two are a ghost's: the owner, epoch and tick its last successful read saw, and its misses,
+    counted up to the threshold. -/
 structure NodeState where
   id       : Nat
   up       : Bool := true
@@ -73,6 +79,8 @@ structure NodeState where
   applied  : List Payload := []
   turns    : Nat := 0
   attempt  : Option Attempt := none
+  observed : Option (Nat × Nat × Nat) := none
+  misses   : Nat := 0
 
 /-- How a node's transaction driver treats a `commitUnknown` reply. `reread` believes nothing and
     reads the island again before it acts. `countAsSuccess` is a planted-false control: it takes its
@@ -225,8 +233,11 @@ inductive Decision where
   | exhausted (query : String)
 
 def decisionDb (cfg : SimConfig) (node : NodeState) : Db :=
+  let ghost := match cfg.missThreshold with
+    | 0 => []
+    | threshold => [fact "misses" [toString node.misses], fact "miss_threshold" [toString threshold]]
   { facts := cfg.program.seed ++ node.view ++
-      [fact "me" [toString node.id], fact "now" [toString node.now], fact "island" [toString cfg.island]],
+      [fact "me" [toString node.id], fact "now" [toString node.now], fact "island" [toString cfg.island]] ++ ghost,
     rules := cfg.decisionRules }
 
 def chooseRequest (cfg : SimConfig) (node : NodeState) : Decision :=
@@ -242,7 +253,15 @@ def chooseRequest (cfg : SimConfig) (node : NodeState) : Decision :=
     match queryAll db "send_claim" 1 with
     | none => .exhausted "send_claim"
     | some ([island] :: _) => .send [fact "req_island" [island], fact "req_claim" [me, island, now, ttl]]
-    | some _ => .idle
+    | some _ =>
+      match cfg.missThreshold with
+      | 0 => .idle
+      | _ =>
+        match queryAll db "send_takeover" 4 with
+        | none => .exhausted "send_takeover"
+        | some ([island, owner, epoch, tick] :: _) =>
+          .send [fact "req_island" [island], fact "req_takeover" [me, island, owner, epoch, tick, now, ttl]]
+        | some _ => .idle
 
 /-! ## Steps -/
 
@@ -363,9 +382,21 @@ def ownerTurn (cfg : SimConfig) (s : SimState) (index : Nat) (node : NodeState) 
     | .idle => s
     | .exhausted query => s.addError query
 
+/-- A ghost's read of the island: its view becomes the stored island. A read that sees the owner,
+    epoch and tick of the last one is a miss; one that sees a change starts the count again at 0. -/
+def ghostRead (cfg : SimConfig) (s : SimState) (node : NodeState) : NodeState :=
+  let view := islandFacts leaseSchema s.store (toString cfg.island)
+  match recordOfFacts view with
+  | some r =>
+    let seen := (r.lease.owner, r.lease.epoch, r.tick)
+    let misses := if node.observed == some seen then min (node.misses + 1) cfg.missThreshold else 0
+    { node with view, observed := some seen, misses }
+  | none => { node with view }
+
 def tickNode (cfg : SimConfig) (s : SimState) (index : Nat) : SimState :=
   let node := s.node index
   let clocked := { node with now := min (node.now + 1) cfg.clockLimit }
+  let ghost := cfg.missThreshold > 0 && !node.worldUp
   match node.up, node.waiting, node.cut with
   | false, _, _ => s.setNode index clocked
   | true, true, _ =>
@@ -373,11 +404,20 @@ def tickNode (cfg : SimConfig) (s : SimState) (index : Nat) : SimState :=
       (s.setNode index (timedOut cfg { clocked with waiting := false, waited := 0 })).note cfg fun _ =>
         .timeout node.id node.sequence
     else s.setNode index { clocked with waited := clocked.waited + 1 }
-  | true, false, true => s.setNode index clocked
+  | true, false, true =>
+    let s := s.setNode index clocked
+    match ghost with
+    | true => s.note cfg fun _ => .read node.id none node.misses
+    | false => s
   | true, false, false =>
-    let viewed := if clocked.view.isEmpty
-      then { clocked with view := islandFacts leaseSchema s.store (toString cfg.island) } else clocked
+    let viewed := match ghost, clocked.view.isEmpty with
+      | true, _ => ghostRead cfg s clocked
+      | false, true => { clocked with view := islandFacts leaseSchema s.store (toString cfg.island) }
+      | false, false => clocked
     let s := s.setNode index viewed
+    let s := match ghost with
+      | true => s.note cfg fun _ => .read node.id (recordOfFacts viewed.view) viewed.misses
+      | false => s
     match cfg.ownerLoop.runsWorld with
     | true => ownerTurn cfg s index viewed
     | false =>
@@ -453,13 +493,18 @@ def replayRequest (cfg : SimConfig) (s : SimState) (index : Nat) (request : List
   | .denied _, true => refusedCommit cfg s index request begun (some sequence)
   | _, _ => settleBegin cfg s index request (some sequence) begun
 
-/-- A claim committed under an owner loop: the node loads its world from the durable state, the log up
-    to the claimed tick, under the claimed epoch. -/
+/-- A claim or a takeover: once committed, it hands the node the island. -/
+def takesIsland (request : List Fact) : Bool :=
+  request.any fun requested => requested.rel == "req_claim" || requested.rel == "req_takeover"
+
+/-- A claim or takeover committed under an owner loop: the node loads its world from the durable
+    state, the log up to the tick it took, under the epoch it took, and stops being a ghost. -/
 def takeWorld (cfg : SimConfig) (s : SimState) (index : Nat) (node : NodeState) (view : List Fact) : SimState :=
   match recordOfFacts view with
   | some r =>
     let applied := (s.log.filter (·.tick ≤ r.tick)).map (·.payload)
-    (s.setNode index { node with view, worldUp := true, epoch := r.lease.epoch, attempt := none, applied }).note cfg
+    (s.setNode index { node with view, worldUp := true, epoch := r.lease.epoch, attempt := none, applied,
+                                 observed := none, misses := 0 }).note cfg
       fun _ => .world node.id true r.lease.epoch applied
   | none => s.addError "claim view decode"
 
@@ -488,7 +533,7 @@ def receive (cfg : SimConfig) (s : SimState) (destination sequence : Nat) (reque
     | false, .unknown, _ => replayRequest cfg (s.setNode index settled) index request sequence
     | false, .conflict, _ => s.setNode index { settled with view := [] }
     | true, .committed, _ =>
-      match isTickCommit request, request.any (·.rel == "req_claim") with
+      match isTickCommit request, takesIsland request with
       | true, _ => believe view
       | false, true => takeWorld cfg s index settled view
       | false, false => s.setNode index { settled with view }
@@ -529,7 +574,8 @@ def SimState.step (cfg : SimConfig) (s : SimState) (step : Step) : SimState :=
   | .crash node =>
     let crashed := (s.node (node % cfg.nodeCount))
     let s := updateNode cfg s node fun n =>
-      { n with up := false, view := [], waiting := false, waited := 0, worldUp := false, applied := [], attempt := none }
+      { n with up := false, view := [], waiting := false, waited := 0, worldUp := false, applied := [], attempt := none,
+               observed := none, misses := 0 }
     match crashed.worldUp with
     | true => s.note cfg fun _ => .world crashed.id false 0 []
     | false => s
@@ -623,9 +669,12 @@ def digestNode (acc : UInt64) (n : NodeState) : UInt64 :=
   let a := digestLog (digestFacts (digestNat (digestNat a n.waited) n.sequence) n.view) n.believed
   let a := n.applied.foldl digestPayload (digestNat (digestNat (digestBool a n.worldUp) n.epoch) n.applied.length)
   let a := digestNat a n.turns
-  match n.attempt with
-  | none => fnvB a 0
-  | some attempt => digestPayload (digestNat (digestNat (fnvB a 1) attempt.epoch) attempt.prevTick) attempt.payload
+  let a := match n.attempt with
+    | none => fnvB a 0
+    | some attempt => digestPayload (digestNat (digestNat (fnvB a 1) attempt.epoch) attempt.prevTick) attempt.payload
+  match n.observed with
+  | none => a
+  | some (owner, epoch, tick) => digestNat (digestNat (digestNat (digestNat a owner) epoch) tick) n.misses
 def digestEvent (acc : UInt64) : Event → UInt64
   | .completion source sequence request txn =>
     let a := digestFacts (digestNat (digestNat (fnvB acc 1) source) sequence) request
