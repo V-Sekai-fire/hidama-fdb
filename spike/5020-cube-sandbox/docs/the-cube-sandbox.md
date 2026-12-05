@@ -103,6 +103,13 @@ A STATE packet's `subIndex` is its island's zone, and gids repeat across islands
 every cube by (zone, gid). A request names its cube's island. A reply names no island, so the client
 pairs it with the island and action of the oldest open request for that gid.
 
+The page tells the authority's datagrams apart by exact size, then by class byte (byte 51, the top
+of `classOwner`). A 100-byte datagram is an EntityPacket. If its class is `command` (128) and its
+type (the low 16 bits of `subIndex`) is 1, it is a node's heartbeat. A command of any other type, or
+an unlisted class byte, reaches no handler, because a command reuses the pose bytes as data. Any other
+class is STATE. A 5-byte datagram is a reply, and a datagram of any other size reaches no handler.
+The page does not read heartbeats yet: the router only keeps them out of the STATE feed.
+
 netphysd keeps a hold until a RELEASE commits, so every grab and release goes through
 `net/holds.mjs`. It sends RELEASE whenever the page lets go of a cube: when a GRAB is not COMMITTED
 or gets no reply in time, when a COMMITTED arrives after the page gave up, when a RELEASE gets no
@@ -162,7 +169,8 @@ hold never carries the velocity of the hold before it. The look follows the
 - **Codec + predictor** — `net/entity-packet.mjs` and `net/predict.mjs`, ports of hidama's
   `spec/Hidama/EntityPacket.lean` and `EntityPacket/Predict.lean`; `net/selftest.mjs` checks them
   offline (the spec vectors, a round-trip, predictor odd-symmetry). `net/space-view.mjs` checks that
-  requests and replies name their island.
+  requests and replies name their island, and `net/datagram-gate.mjs` that each datagram reaches its
+  handler, or none.
 - **Rotation predictor** — `net/entity_predict_rot.mjs` and `net/predict_rot_golden.csv`, emitted by
   contract-entity-packet and copied unchanged (2f942af). Update them by copying again, never by
   editing; `net/rotation-gate.mjs` holds the copy to the golden rows.

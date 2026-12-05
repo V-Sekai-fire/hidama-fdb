@@ -1,9 +1,13 @@
 // WebTransport client to the fdbserver netphys authority (S0). Datagrams only: the client sends
-// 13-byte GRAB/TAKE/RELEASE requests and receives two datagram kinds back, told apart by length —
-// a 100-byte EntityPacket on the STATE feed, or a 5-byte authority reply to a request. The fz_ca
-// self-signed leaf is pinned with serverCertificateHashes, so no public CA is needed.
+// 13-byte GRAB/TAKE/RELEASE requests and receives three datagram kinds back, told apart by size and
+// then by class: a 100-byte EntityPacket on the STATE feed, a 100-byte heartbeat (a command of type 1),
+// or a 5-byte authority reply to a request. The fz_ca self-signed leaf is pinned with
+// serverCertificateHashes, so no public CA is needed.
 
-import { SIZE, Class, Outcome, decode, decodeReply, encode, encodeRequest } from "./entity-packet.mjs";
+import {
+	SIZE, OFF, REPLY_SIZE, Class, CommandType, Outcome,
+	decode, decodeReply, encode, encodeRequest, splitClassOwner, splitCommandSubIndex,
+} from "./entity-packet.mjs";
 import { resolveCertHashes, resolveOwner } from "./config.mjs";
 
 export const Status = Object.freeze({ down: "down", connecting: "connecting", reconnecting: "reconnecting", up: "up" });
@@ -28,10 +32,27 @@ function limitDatagramAge(datagrams) {
 	} catch (_e) { /* refused: the session works without it */ }
 }
 
-// Sort an incoming datagram to the right handler purely by its length (the wire has no tag byte).
+// Sort an incoming datagram to its handler by its exact size, then by its class: the wire has no tag
+// byte. A datagram of any other size reaches no handler, so it can never become a cube or a reply.
 export function routeDatagram(bytes, handlers) {
-	if (bytes.length >= SIZE) handlers.onState?.(decode(bytes));
-	else if (bytes.length >= 5) handlers.onReply?.(decodeReply(bytes));
+	switch (bytes.length) {
+		case SIZE: routePacket(bytes, handlers); break;
+		case REPLY_SIZE: handlers.onReply?.(decodeReply(bytes)); break;
+		default: break;
+	}
+}
+
+// A command reuses the pose bytes as data, so of the commands only the heartbeat is read, and an
+// unlisted class byte is no class.
+function routePacket(bytes, handlers) {
+	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+	switch (splitClassOwner(view.getUint32(OFF.CLASS_OWNER, true))?.cls) {
+		case undefined: break;
+		case Class.command:
+			if (splitCommandSubIndex(view.getUint32(OFF.SUB_INDEX, true))?.type === CommandType.heartbeat) handlers.onHeartbeat?.(bytes);
+			break;
+		default: handlers.onState?.(decode(bytes)); break;
+	}
 }
 
 export class NetphysClient {
