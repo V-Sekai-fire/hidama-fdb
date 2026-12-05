@@ -39,6 +39,8 @@ renumber it.
 
 | 5030 | [`spike/5030-positional-key-netphys/`](../../spike/5030-positional-key-netphys/README.md) — the Morton (Z-order) `PositionalKey` keyspace for the netphys authority store: one C encode (`positional_key.h`) byte-exact with `domain/spec/Hidama/PositionalKey.lean` (ported from `V-Sekai-fire/contract-spatial-oracle`), checked against the Lean `#guard` oracle, and proved sound on three axes against a live local fork FDB — deterministic Z-order (double-run + `-O0`/`-O2` bit-identical), shard-spread (max-bucket 0.010 vs a monotonic key's 1.000; touches every storage team), AOI locality (one range read, recall 1.0 / precision 1.0 vs a hashed key's 0.008). The single-key authority invariant (holds/owner/clock) is preserved; the `V-Sekai-fire/datasource-foundationdb` wire-up applies `posAuthKey` to TF_TAG=10 + body rows, config-gated. The encode is the shared source of truth the Stage-F island→node placement router reuses | 2026-12-03 |
 
+| 5035 | [`spike/5035-current-engine-sizing/`](../../spike/5035-current-engine-sizing/README.md) — the first sizing of the game server on the current engine: FlowRV time per body-tick, the netphysd tick rate against players and held entities at one core, two cores and the Fly shared-cpu-1x quota, FDB commits per zone-tick and the lab cluster's ceiling, and the node counts for a 156,716-player space | 2026-12-05 |
+
 ## Retired
 
 None.

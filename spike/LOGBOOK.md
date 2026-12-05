@@ -540,3 +540,39 @@ The single-key authority invariant is preserved (positional component added to T
 only, not to holds/owner/clock). `positional_key.h` is the single source of truth the
 `V-Sekai-fire/datasource-foundationdb` wire-up and the Stage-F island→node placement router reuse.
 Evidence under `evidence/`.
+
+---
+
+## 2026-12-05 — RFD66606-5035 — the first sizing of the game server on the current engine
+
+**Question.** How many bodies and players does one netphysd zone hold on the current engine (FlowRV
+stepping the MuJoCo guest, `datasource-foundationdb` `9bae96a`), how many FDB commits does a zone tick
+cost, and what node count and FDB capacity would a 156,716-player space (20 entities each at 15 Hz)
+need?
+
+**Apparatus.** `spike/5035-current-engine-sizing/`: `tick_cost` drives the guest through netphysd's own
+`stepWorldTick` (no FDB); `netphys_loadclient` (datasource-foundationdb PR #63) ramps sessions and held
+entities against one netphysd on the lab FDB at three sizes (one core, two cores, Fly shared-cpu-1x as
+`CPUQuota=6.25%` per 80 ms); `commit_ceiling` runs netphysd's three transaction shapes from K threads.
+Every run held the desk lock.
+
+**Observation** (FlowRV, desk core (Ryzen 7 3800X, WSL2), current engine).
+- FlowRV: 0.175 ms per held body-tick, 0.121 ms per resting body-tick; 64 held bodies stay inside the
+  15.625 ms budget at p95, 4 under the Fly quota.
+- netphysd: an idle zone ticks at 61.3 Hz on 0.19 core. One held entity takes it to 45.5 Hz, one
+  20-entity player to 10.8 Hz: 3.7 ms more loop time per held entity-tick, 96 ms per player-tick. Two
+  cores do not help: in eight runs that took turns under one hold of the desk lock, 20 entities ticked
+  at 11.0–11.5 Hz on one core and at 10.4–11.4 Hz on two. Under the Fly quota the idle zone ticks at 22 Hz and one session takes it to 0.4 Hz.
+- FDB: 1.0 commits per zone-tick idle, 2.0 at one player, 4.0 at three. The lab cluster (3 processes,
+  double, ssd-2) saturates at about 16,200 blind commits/s and 5,900 STATE-shaped transactions/s
+  (four to eight client processes of 120 threads each); one client process ran 9,939 snapshot-shaped
+  transactions/s.
+
+**Result.** No player fits a zone at the 64 Hz tick: the loop waits on one FDB snapshot per awake cube
+per tick, one FDB transaction per accepted STATE and one fenced tick commit, and the wait spins on the
+level-triggered UDP socket. For 3,134,320 held entities: no node count at 64 Hz; 313,432 one-core nodes
+at a 15 Hz tick; 48,974 with FDB off the tick path (FlowRV alone). As the engine uses FDB today, the
+space needs 47.0M STATE commits/s: 8,028 times the lab's STATE-shaped ceiling and 117.5 times one
+logical database's 400K. Gaps named: no avatar
+pose relay, no interest management (all-to-all feed), one datagram slot each way, 256 bodies per zone.
+Step 10 measures again on the one engine.
