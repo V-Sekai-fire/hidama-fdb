@@ -1,7 +1,10 @@
 // page-metrics.mjs <raw.json> <page> <zone> [--from ms] [--to ms] -- what one page drew of one island through
 // a failover phase, from the records proof.mjs failover keeps (<phase>.raw.json): the frame rate, the longest
 // run of frames with no drawn motion, the largest correction, the time offline, the longest silence of the
-// island's STATE feed and any hlc that went back. Node 22, no npm packages; proof.mjs imports the functions.
+// island's STATE feed and any hlc that went back.
+// page-metrics.mjs work <raw.json> <ticks.json> <zone> [--from ms] [--to ms] -- the work the island's owner did
+// per tick, from those records and ticks.mjs's summary of the observer trace for the same window.
+// Node 22, no npm packages; proof.mjs imports the functions.
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
@@ -108,6 +111,60 @@ export function agreement(framesA, framesB, zone, from, to, stride = 6) {
 	return { restingSamples: gaps.length, p50M: round(quantile(gaps, 0.5), 3), p99M: round(quantile(gaps, 0.99), 3), maxM: round(gaps.at(-1) ?? null, 3) };
 }
 
+// The work one island's owner did per tick in [from, to]. island is ticks.mjs's summary of the observer trace
+// for that window: the tick rate, the tick interval and the owner changes. The owner sends each tick's
+// broadcasts to every page connected to it, so per owner the page that saw the most of them counts. Up to the
+// fork's readback fix, every broadcast is one FDB read transaction of the tick. A successful throw commits a
+// GRAB and a RELEASE, and each of them publishes one more packet, a snapshot of its cube. Every committed op
+// moves the cube's clock, which FDB keeps across owners: the moves that are not a GRAB or a RELEASE are
+// committed pushes. A denied push moves no clock, so it is not counted.
+export function islandWork(data, throws, zone, from, to, island) {
+	if (!island?.hz) return null;
+	const seconds = (to - from) / 1000;
+	const cuts = [from, ...island.ownerChanges.map((change) => change.atMs).filter((at) => at > from && at < to), to];
+	let packets = 0;
+	const packetsFrom = [];
+	for (let k = 0; k + 1 < cuts.length; k++) {
+		const last = k + 2 === cuts.length;
+		let best = null;
+		for (const [label, { datagrams }] of Object.entries(data)) {
+			let count = 0;
+			for (let i = 0; i + 7 < datagrams.length; i += 8) {
+				const at = datagrams[i];
+				if (datagrams[i + 1] === zone && at >= cuts[k] && (at < cuts[k + 1] || (last && at === to))) count++;
+			}
+			if (count && (!best || count > best.count)) best = { label, count };
+		}
+		if (best) {
+			packets += best.count;
+			packetsFrom.push(best.label);
+		}
+	}
+	const before = new Map(), first = new Map(), top = new Map(); // gid -> clock
+	for (const { datagrams } of Object.values(data)) {
+		for (let i = 0; i + 7 < datagrams.length; i += 8) {
+			const [at, z, gid, hlcMs, hlcCount] = datagrams.slice(i, i + 5);
+			if (z !== zone || at > to) continue;
+			const clock = hlcMs * 65536 + hlcCount;
+			if (at < from) before.set(gid, Math.max(before.get(gid) ?? clock, clock));
+			else {
+				if (!first.has(gid) || at < first.get(gid).at) first.set(gid, { at, clock });
+				top.set(gid, Math.max(top.get(gid) ?? clock, clock));
+			}
+		}
+	}
+	let ops = 0;
+	for (const [gid, clock] of top) ops += Math.max(0, clock - (before.get(gid) ?? first.get(gid).clock));
+	const control = 2 * throws.filter((t) => t.ok && t.zone === zone && t.at >= from && t.at <= to).length;
+	const broadcastsPerS = Math.max(0, packets - control) / seconds, pushesPerS = Math.max(0, ops - control) / seconds;
+	return {
+		ticksPerS: island.hz, tickMs: { p50: island.p50, p90: island.p90, max: island.max },
+		broadcastsPerTick: round(broadcastsPerS / island.hz, 2), broadcastsPerS: round(broadcastsPerS),
+		committedPushesPerTick: round(pushesPerS / island.hz, 2), committedPushesPerS: round(pushesPerS),
+		committedGrabReleasePerS: round(control / seconds), packetsFrom,
+	};
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
 	const args = process.argv.slice(2);
 	const option = (name) => {
@@ -116,6 +173,17 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 	};
 	const from = option("--from") ?? 0;
 	const to = option("--to") ?? Infinity;
+	if (args[0] === "work") {
+		const [, rawPath, ticksPath, zone] = args;
+		if (!rawPath || !ticksPath || !zone || !Number.isFinite(to)) {
+			console.error("usage: page-metrics.mjs work <raw.json> <ticks.json> <zone> [--from ms] --to ms");
+			process.exit(64);
+		}
+		const raw = JSON.parse(readFileSync(rawPath, "utf8"));
+		const island = JSON.parse(readFileSync(ticksPath, "utf8")).islands?.[zone];
+		console.log(JSON.stringify(islandWork(raw.data, raw.throws ?? [], Number(zone), from, to, island)));
+		process.exit(0);
+	}
 	const [rawPath, page, zone] = args;
 	if (!rawPath || !page || !zone) {
 		console.error("usage: page-metrics.mjs <raw.json> <page> <zone> [--from ms] [--to ms]");
