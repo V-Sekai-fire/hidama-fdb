@@ -150,9 +150,14 @@ def window_cpu(cpu_file, start, end, clock_ticks):
     return (samples[-1][1] - samples[0][1]) / clock_ticks / (samples[-1][0] - samples[0][0])
 
 
-def players():
+def mean_of(samples, key):
+    values = [sample[key] for sample in samples if sample.get(key) is not None]
+    return statistics.mean(values) if values else None
+
+
+def players(pattern="players/*/runs.jsonl"):
     results = defaultdict(list)
-    for runs in sorted(DATA.glob("players/*/runs.jsonl")):
+    for runs in sorted(DATA.glob(pattern)):
         folder = runs.parent
         for line in runs.read_text().splitlines():
             run = json.loads(line)
@@ -196,6 +201,11 @@ def players():
                     "feed_per_session_per_second": client.get("feed_per_session_per_second"),
                     "lab_committed_hz_end": committed[-1] if committed else None,
                     "lab_committed_hz_before": committed[0] if committed else None,
+                    "lab_probe_ms": {
+                        name: None if mean_of(workload, key) is None else 1000.0 * mean_of(workload, key)
+                        for name, key in (("grv", "probe_grv_s"), ("read", "probe_read_s"), ("commit", "probe_commit_s"))
+                    },
+                    "started": run["started"],
                     "load": run["load"],
                 }
             )
@@ -318,8 +328,13 @@ def node_counts(player_runs, ceiling, body_summary):
     return counts
 
 
+def show(value, digits=1):
+    return "-" if value is None else f"{value:.{digits}f}"
+
+
 def main():
     summary = {"label": LABEL, "bodies": bodies(), "players": players(), "commit_ceiling": commit_ceiling()}
+    summary["one_and_two_cores_interleaved"] = players("players-ab/*/runs.jsonl")
     summary["marginal_costs"] = marginal_costs(summary["players"], summary["bodies"].get("fits", {}))
     summary["node_counts"] = node_counts(summary["players"], summary["commit_ceiling"], summary["bodies"])
     (DATA / "summary.json").write_text(json.dumps(summary, indent=1, sort_keys=True) + "\n")
@@ -342,14 +357,26 @@ def main():
         )
         print("|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
         for run in sorted(runs, key=lambda item: (item["entities"] != TARGET_ENTITIES, item["sessions"], item["entities"])):
-            def show(value, digits=1):
-                return "-" if value is None else f"{value:.{digits}f}"
             print(
                 f"| {run['sessions']} | {run['entities']} | {run['grabs_committed'] or 0} | {show(run['tick_hz'])}"
                 f"{TICK_SOURCE_MARKS.get(run['tick_source'], '')} | {show(run['loop_ms_per_tick'])} "
                 f"| {show(run['netphysd_cores'], 2)} | {show(run['state_sent_per_second'])} "
                 f"| {show(run['state_committed_per_second'])} | {show(run['held_feed_hz'])} "
                 f"| {show(run['commits_per_zone_tick'], 2)} | {show(run['lab_committed_hz_end'])} |"
+            )
+    interleaved = sorted(
+        (run | {"size": size} for size, runs in summary["one_and_two_cores_interleaved"].items() for run in runs),
+        key=lambda item: item["started"],
+    )
+    if interleaved:
+        print("\n## one core and two cores, interleaved (one session)")
+        print("| order | size | entities | tick Hz | loop ms/tick | netphysd cores | STATE committed/s | lab probe read version / read / commit ms | load |")
+        print("|---:|---|---:|---:|---:|---:|---:|---|---|")
+        for order, run in enumerate(interleaved, 1):
+            probe = " / ".join("-" if value is None else f"{value:.1f}" for value in run["lab_probe_ms"].values())
+            print(
+                f"| {order} | {run['size']} | {run['entities']} | {show(run['tick_hz'])} | {show(run['loop_ms_per_tick'])} "
+                f"| {show(run['netphysd_cores'], 2)} | {show(run['state_committed_per_second'])} | {probe} | {run['load']} |"
             )
     print("\n## commit ceiling")
     print("| shape | processes | threads each | transactions/s | retries | p50 ms | p99 ms |")
