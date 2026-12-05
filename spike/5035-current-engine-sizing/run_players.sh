@@ -2,9 +2,9 @@
 # run_players.sh <loadclient> <one|two|fly> <entities> <hertz> <sessions...>
 # One locked run per session count: a fresh zone on a fresh t5-netphysd (node_under_test.sh), the load
 # client on cores 4-5, the lab's fdbservers moved off cores 4-7 for the run. Sessions 0 is the idle
-# baseline (no client). Per run it keeps, under data/players/<size>/: the client's JSON line, netphysd's
-# CPU samples, its journal (the 64-tick debug lines are the tick evidence) and the lab cluster's
-# workload counters. analyze.py reads them.
+# baseline (no client). Per run it keeps, under data/players/<size>/ (or $T5_PLAYERS_OUT/<size>/): the
+# client's JSON line, netphysd's CPU samples, its journal (the 64-tick debug lines are the tick evidence)
+# and the lab cluster's workload counters and latency probe. analyze.py reads them.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 usage="usage: run_players.sh <loadclient> <one|two|fly> <entities> <hertz> <sessions...>"
@@ -19,7 +19,7 @@ lock="$HOME/.local/state/hidama-lab/desk.lock"
 seconds="${T5_SECONDS:-20}"
 warmup="${T5_WARMUP:-5}"
 client_cpus="${T5_CLIENT_CPUS:-4,5}"
-out="$here/data/players/$size"
+out="${T5_PLAYERS_OUT:-$here/data/players}/$size"
 mkdir -p "$out"
 
 next_zone() { # zones 9001..9060 are seeded (seed + seed_players); each run takes a fresh one
@@ -29,16 +29,19 @@ next_zone() { # zones 9001..9060 are seeded (seed + seed_players); each run take
 	echo "$zone"
 }
 
-workload() { # the lab cluster's committed/started transaction rates and process count, one JSON line
+workload() { # the lab cluster's transaction rates, latency probe and process count, one JSON line
 	timeout 20 "$fdbcli" -C "$state/fdb.cluster" --exec 'status json' 2>/dev/null | python3 -c '
 import json, sys, time
 s = json.load(sys.stdin)["cluster"]
 w = s.get("workload", {}).get("transactions", {})
 o = s.get("workload", {}).get("operations", {})
+p = s.get("latency_probe", {})
 print(json.dumps({"time": time.time(), "committed_hz": w.get("committed", {}).get("hz"),
     "started_hz": w.get("started", {}).get("hz"), "conflicted_hz": w.get("conflicted", {}).get("hz"),
     "reads_hz": o.get("reads", {}).get("hz"), "writes_hz": o.get("writes", {}).get("hz"),
     "processes": len(s.get("processes", {})),
+    "probe_grv_s": p.get("transaction_start_seconds"), "probe_read_s": p.get("read_seconds"),
+    "probe_commit_s": p.get("commit_seconds"),
     "redundancy": s.get("configuration", {}).get("redundancy_mode")}))' || echo '{}'
 }
 
