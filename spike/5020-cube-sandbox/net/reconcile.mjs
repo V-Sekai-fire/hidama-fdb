@@ -20,11 +20,13 @@ const UM_PER_TICK_PER_CODE = V_MAX_UM_PER_TICK / Number(RAW_MAX);
 // rest: no extrapolation, snap to the authoritative pose, hold still. 24 codes ≈ 0.024 m/s, well under
 // any real grab/throw (~0.1 m/s ≈ 100 codes), so moving cubes still dead-reckon normally.
 const REST_VEL_CODE = 24;
-// Datagrams reorder, so a packet whose hlc is behind the newest accepted one is stale and dropped. A world
-// reset restarts the clock and sends older clocks a frame a tick for at least the 50 ticks its cubes take
-// to settle, while reordered frames land within the path's jitter or as one burst. So a run of older
-// clocks STALE_RUN_LIMIT long that has lasted RESTART_AFTER_MS starts a new epoch. The island tick on the
-// wire will order frames and retire this rule.
+// Datagrams reorder. A frame whose island tick is behind the newest taken for its cube is stale and
+// dropped. Frames that tie, as every frame does from a sender that does not stamp the tick, are ordered
+// by the clock: one whose hlc is behind the newest accepted one is stale too. A world reset restarts the
+// clock and sends older clocks a frame a tick for at least the 50 ticks its cubes take to settle, while
+// reordered frames land within the path's jitter or as one burst. So a run of older clocks
+// STALE_RUN_LIMIT long that has lasted RESTART_AFTER_MS starts a new epoch. Once netphysd stamps the
+// tick, a newer tick with an older clock will mark the restart and retire this rule.
 const STALE_RUN_LIMIT = 8;
 export const RESTART_AFTER_MS = 250;
 const maxAbs3 = (v) => Math.max(Math.abs(v[0]), Math.abs(v[1]), Math.abs(v[2]));
@@ -32,7 +34,9 @@ const maxAbs3 = (v) => Math.max(Math.abs(v[0]), Math.abs(v[1]), Math.abs(v[2]));
 // A rolling view of one cube from the feed: the last acked position plus the code history the
 // predictors need (three velocity triples for dispUm, four rotation triples for predictRotCodes).
 class CubeTrack {
-	constructor() {
+	constructor(zone) {
+		this.zone = zone;
+		this.newestTick = 0n; // the island tick of the newest frame taken; 0 until one is stamped
 		this.posUm = [0n, 0n, 0n];
 		this.velHist = [[0, 0, 0], [0, 0, 0], [0, 0, 0]]; // L-2, L-1, L
 		this.rotHist = [[0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0]]; // L-3..L
@@ -48,6 +52,8 @@ class CubeTrack {
 
 	// Returns false when the packet was stale and left the track untouched. `nowMs` is when it arrived.
 	ingest(packet, nowMs = 0) {
+		const tick = BigInt(packet.tick ?? 0);
+		if (this.seen && tick < this.newestTick) return false;
 		if (this.seen && BigInt(packet.hlc) < this.hlc) {
 			if (this.staleRun++ === 0) this.staleSinceMs = nowMs;
 			if (this.staleRun < STALE_RUN_LIMIT || nowMs - this.staleSinceMs < RESTART_AFTER_MS) return false;
@@ -62,6 +68,7 @@ class CubeTrack {
 		const co = splitClassOwner(packet.classOwner);
 		this.ownerId = co ? co.owner : this.ownerId;
 		this.hlc = BigInt(packet.hlc);
+		this.newestTick = tick;
 		this.seen = true;
 		return true;
 	}
@@ -106,11 +113,17 @@ export class SandboxState {
 	track(zone, gid) {
 		const k = SandboxState.key(zone, gid);
 		let t = this.tracks.get(k);
-		if (!t) { t = new CubeTrack(); this.tracks.set(k, t); }
+		if (!t) { t = new CubeTrack(zone >>> 0); this.tracks.set(k, t); }
 		return t;
 	}
 
 	ingest(packet, nowMs) { return this.track(packet.subIndex, packet.gid).ingest(packet, nowMs); }
+
+	// The island's ticks may have started again (the page reconnected, or the island's epoch went down), so
+	// each cube of `zone`, or of every island, takes its next frame whatever its tick.
+	forgetTicks(zone) {
+		for (const track of this.tracks.values()) if (zone === undefined || track.zone === zone >>> 0) track.newestTick = 0n;
+	}
 
 	// The track for one island's cube, or undefined if unseen.
 	get(zone, gid) { return this.tracks.get(SandboxState.key(zone, gid)); }

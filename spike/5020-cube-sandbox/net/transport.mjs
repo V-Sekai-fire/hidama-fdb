@@ -9,6 +9,8 @@ import {
 	decode, decodeReply, encode, encodeRequest, splitClassOwner,
 } from "./entity-packet.mjs";
 import { decodeIslandHeartbeat } from "./entity_heartbeat.mjs";
+import { writePropPayload } from "./entity_prop_payload.mjs";
+import { pushTickAt } from "./held-cube-prediction.mjs";
 import { resolveCertHashes, resolveOwner } from "./config.mjs";
 
 export const Status = Object.freeze({ down: "down", connecting: "connecting", reconnecting: "reconnecting", up: "up" });
@@ -190,7 +192,9 @@ export class NetphysClient {
 
 	// Push the transform of a cube this session holds: a full 100-byte EntityPacket upstream. The
 	// authority verifies the sender owns the gid (STATE op), commits it, and rebroadcasts on the feed.
-	async sendState(gid, player, posUm, vel, rot, zone = this.config.zone) {
+	// The push carries the page's tick at `nowMs`, when its pose was taken, so the authority can order
+	// and space the pushes it receives.
+	async sendState(gid, player, posUm, vel, rot, zone = this.config.zone, nowMs = this.now()) {
 		if (!this.writer) return false;
 		// subIndex carries the island zone back to the authority (it stamped it on the STATE feed), so a
 		// multi-island node routes this push to the right island -- the (subIndex, gid) contract.
@@ -198,6 +202,7 @@ export class NetphysClient {
 			gid, posUm, vel, accel: [0, 0, 0], hlc: 0n,
 			classOwner: (Class.prop << 24) | (player & 0xffffff), subIndex: zone >>> 0, rot, payload: new Uint8Array(0),
 		});
+		writePropPayload(bytes, { angVel: [0, 0, 0], tick: pushTickAt(nowMs) });
 		try { await this.writer.write(bytes); return true; } catch (_e) { this.onDrop(); return false; }
 	}
 

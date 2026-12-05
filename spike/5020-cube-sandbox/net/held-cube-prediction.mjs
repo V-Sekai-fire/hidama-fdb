@@ -20,6 +20,8 @@ const wrapInt16 = (code) => ((((code + 32768) % 65536) + 65536) % 65536) - 32768
 
 // The page's tick at `nowMs` (performance.now()). Lag is counted in whole ticks on each end.
 export const tickAt = (nowMs) => Math.floor(nowMs / TICK_MS);
+// A push's tick on the wire counts the same ticks from 1, because 0 means the push is not stamped.
+export const pushTickAt = (nowMs) => BigInt(tickAt(nowMs) + 1);
 
 // A frame lands anywhere inside a tick, and the prediction, like the authority's sample a push corrects,
 // is for the tick's start. The hand's position at `nowMs` (µm per axis) moved back along its velocity
