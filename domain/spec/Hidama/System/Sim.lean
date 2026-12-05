@@ -104,6 +104,10 @@ structure NodeState where
   ahead    : List Attempt := []
   observed : Option (Nat × Nat × Nat) := none
   misses   : Nat := 0
+  /-- The harness's own tally, not the node's: the successful reads in a row that saw the island
+      unchanged, up to the threshold. `takeoverAfterMisses` holds each takeover to it, so a replica
+      whose `misses` counts anything else is caught. -/
+  unchangedReads : Nat := 0
   /-- The client inputs the owner began and has still to apply, oldest first. -/
   holds    : List InputHold := []
   /-- The owner's per-island input counter, so each input it begins has its own sequence. -/
@@ -175,6 +179,9 @@ structure SimConfig where
   /-- A planted-false control: the owner applies a client input as soon as it began the input
       transaction, before it has read the commit back as durable. -/
   applyUncommittedInput : Bool := false
+  /-- A planted-false control: a replica's failed read counts as a miss, so an outage of the store
+      counts towards a takeover. -/
+  countsFailedReads : Bool := false
   /-- Whether a run records its trace (`SimState.trace`), for the schedules file. Searches never do. -/
   record          : Bool := false
 
@@ -249,6 +256,8 @@ structure SimState where
   history  : List (List Fact × Bool) := []
   errors   : List String := []
   verdicts : List FenceVerdict := []
+  /-- Takeovers a replica began before `miss_threshold` successful reads saw the island unchanged. -/
+  earlyTakeovers : Nat := 0
   trace    : Array TraceEvent := #[]
 
 namespace SimState
@@ -327,7 +336,11 @@ def settleBegin (cfg : SimConfig) (s : SimState) (index : Nat) (request : List F
     s.note cfg fun _ => .begin node.id sequence request retry
   | .exhausted query => s.addError query
 
+/-- A fresh request (a replay goes through `replayRequest`). A takeover is checked against the
+    harness's tally of the replica's unchanged reads before it begins. -/
 def issue (cfg : SimConfig) (s : SimState) (index : Nat) (request : List Fact) : SimState :=
+  let early := request.any (·.rel == "req_takeover") && (s.node index).unchangedReads < cfg.missThreshold
+  let s := if early then { s with earlyTakeovers := s.earlyTakeovers + 1 } else s
   settleBegin cfg s index request none (begin cfg.program request s.store)
 
 /-- Input transactions carry their trace sequence in a range above the lease transactions' so the two
@@ -502,8 +515,10 @@ def replicaRead (cfg : SimConfig) (s : SimState) (node : NodeState) : NodeState 
   match recordOfFacts view with
   | some r =>
     let seen := (r.lease.owner, r.lease.epoch, r.tick)
-    let misses := if node.observed == some seen then min (node.misses + 1) cfg.missThreshold else 0
-    { node with view, observed := some seen, misses }
+    let unchanged := node.observed == some seen
+    let misses := if unchanged then min (node.misses + 1) cfg.missThreshold else 0
+    let unchangedReads := if unchanged then min (node.unchangedReads + 1) cfg.missThreshold else 0
+    { node with view, observed := some seen, misses, unchangedReads }
   | none => { node with view }
 
 def tickNode (cfg : SimConfig) (s : SimState) (index : Nat) : SimState :=
@@ -656,7 +671,7 @@ def takeWorld (cfg : SimConfig) (s : SimState) (index : Nat) (node : NodeState) 
   | some r =>
     let applied := (s.log.filter (·.tick ≤ r.tick)).map (·.payload)
     (s.setNode index { node with view, worldUp := true, epoch := r.lease.epoch, attempt := none, ahead := [],
-                                 applied, observed := none, misses := 0 }).note cfg
+                                 applied, observed := none, misses := 0, unchangedReads := 0 }).note cfg
       fun _ => .world node.id true r.lease.epoch applied
   | none => s.addError "claim view decode"
 
@@ -727,7 +742,7 @@ def SimState.step (cfg : SimConfig) (s : SimState) (step : Step) : SimState :=
     let crashed := (s.node (node % cfg.nodeCount))
     let s := updateNode cfg s node fun n =>
       { n with up := false, view := [], waiting := false, waited := 0, worldUp := false, applied := [], attempt := none,
-               ahead := [], observed := none, misses := 0 }
+               ahead := [], observed := none, misses := 0, unchangedReads := 0 }
     match crashed.worldUp with
     | true => s.note cfg fun _ => .world crashed.id false 0 []
     | false => s
@@ -799,9 +814,15 @@ def inputsDurableWhenApplied (s : SimState) : Bool :=
     | none => true
     | some (node, seq) => s.inputLog.any fun i => i.node == node && i.seq == seq && i.due == e.tick
 
+/-- Every takeover a replica begins follows `miss_threshold` successful reads in a row that saw the
+    island's owner, epoch and tick unchanged. A failed read neither counts nor resets, so an outage
+    of the store, where every read fails, never brings a replica nearer a takeover. It is vacuous
+    with no replicas. -/
+def takeoverAfterMisses (s : SimState) : Bool := s.earlyTakeovers == 0
+
 def SimState.safe (s : SimState) : Bool :=
   s.errors.isEmpty && atMostOneWriter s.log && noUnknownCountedAsSuccess s && noFalseFence s &&
-    appliedMatchesLog s && inputsDurableWhenApplied s
+    appliedMatchesLog s && inputsDurableWhenApplied s && takeoverAfterMisses s
 
 /-- The planted-false controls must break the writer property itself, with no evaluation error. -/
 def SimState.splitBrain (s : SimState) : Bool := s.errors.isEmpty && !atMostOneWriter s.log
@@ -822,6 +843,10 @@ def SimState.restaged (s : SimState) : Bool := s.errors.isEmpty && !committedMat
 /-- A committed tick applied an input that is not durable, with no evaluation error. -/
 def SimState.undurableInput (s : SimState) : Bool := s.errors.isEmpty && !inputsDurableWhenApplied s
 
+/-- A replica began a takeover before its successful reads saw the island unchanged enough times,
+    with no evaluation error. -/
+def SimState.earlyTakeover (s : SimState) : Bool := s.errors.isEmpty && !takeoverAfterMisses s
+
 /-- Some property breaks, with no evaluation error. -/
 def SimState.broken (s : SimState) : Bool := s.errors.isEmpty && !s.safe
 
@@ -829,7 +854,7 @@ def SimState.broken (s : SimState) : Bool := s.errors.isEmpty && !s.safe
 def SimState.brokenProperties (s : SimState) : List String :=
   [("atMostOneWriter", atMostOneWriter s.log), ("noUnknownCountedAsSuccess", noUnknownCountedAsSuccess s),
    ("noFalseFence", noFalseFence s), ("appliedMatchesLog", appliedMatchesLog s),
-   ("inputsDurableWhenApplied", inputsDurableWhenApplied s)].filterMap fun (name, holds) =>
+   ("inputsDurableWhenApplied", inputsDurableWhenApplied s), ("takeoverAfterMisses", takeoverAfterMisses s)].filterMap fun (name, holds) =>
     if holds then none else some name
 
 def SimConfig.historyGold (cfg : SimConfig) (s : SimState) : Bool :=
@@ -877,7 +902,9 @@ def digestNode (acc : UInt64) (n : NodeState) : UInt64 :=
   let a := if n.inputSeq == 0 then a else digestNat (fnvB a 4) n.inputSeq
   match n.observed with
   | none => a
-  | some (owner, epoch, tick) => digestNat (digestNat (digestNat (digestNat a owner) epoch) tick) n.misses
+  | some (owner, epoch, tick) =>
+    let a := digestNat (digestNat (digestNat (digestNat a owner) epoch) tick) n.misses
+    if n.unchangedReads == n.misses then a else digestNat (fnvB a 6) n.unchangedReads
 def digestEvent (acc : UInt64) : Event → UInt64
   | .completion source sequence request txn =>
     let a := digestFacts (digestNat (digestNat (fnvB acc 1) source) sequence) request
@@ -906,6 +933,7 @@ def SimState.digest (s : SimState) : UInt64 :=
     | [] => a
     | entries => entries.foldl (fun b e => digestNat (digestNat (digestNat b e.node) e.seq) e.due)
         (digestNat (fnvB a 5) entries.length)
+  let a := if s.earlyTakeovers == 0 then a else digestNat (fnvB a 6) s.earlyTakeovers
   digestVerdicts a s.verdicts
 
 /-- A configuration and the schedule it runs under (the `FlowRVSmp.Harness` pattern). -/
