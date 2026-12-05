@@ -55,6 +55,8 @@ jobs:
         run: shellcheck -x lab/*.sh
       - name: Verify the lab's systemd user units
         run: |
+          # systemd-analyze --user needs a runtime directory, and a runner has no user session.
+          export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-$(mktemp -d)}"
           mkdir -p "$HOME/.config/systemd/user"
           cp lab/units/* "$HOME/.config/systemd/user/"
           systemd-analyze --user verify hidama-lab-fdb@0.service hidama-lab-netphysd@0.service \
