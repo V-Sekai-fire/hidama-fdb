@@ -2,6 +2,8 @@
 <html lang="en" data-theme="observatory">
 <head>
 <meta charset="utf-8" />
+<!-- The Pages workflow fills content with the server host at publish; empty here on purpose. -->
+<meta name="hidama-server" content="" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <title>Cube Sandbox — hidama</title>
 <!-- House design system: V-Sekai-fire/contract-design-chibifire (DTCG, OKLab). tokens.css is the
@@ -121,7 +123,7 @@
   // fallback: when the authority is unreachable or fails, the scene freezes, greys, and shows a loud
   // error banner, so a dead connection can never look like a working world.
   import { V_MAX_UM_PER_TICK, Op, outcomeName } from "./net/entity-packet.mjs";
-  import { CONFIG } from "./net/config.mjs";
+  import { CONFIG, SERVER_MISSING_MESSAGE } from "./net/config.mjs";
   import { NetphysClient, Status } from "./net/transport.mjs";
   import { AuthorityGaps } from "./net/authority-gaps.mjs";
   import { FeedView } from "./net/feed-view.mjs";
@@ -265,6 +267,12 @@
   const banner = document.getElementById("banner");
 
   function showBanner() {
+    if (!CONFIG.url) {
+      banner.className = "banner error";
+      banner.textContent = SERVER_MISSING_MESSAGE;
+      banner.hidden = false;
+      return;
+    }
     switch (netStatus) {
       case Status.up:
         banner.hidden = true; return;
@@ -321,7 +329,7 @@
     },
   });
   showBanner(); // connecting/error from the first frame; never a silent local world
-  client.connect(); // the transport reconnects by itself; no one-shot failure handler needed
+  if (CONFIG.url) client.connect(); // the transport reconnects by itself; no one-shot failure handler needed
 
   // ── grab / release / streaming (authoritative) ───────────────────────────────────────────────────
   function nearestCube(p, range) {
@@ -438,7 +446,8 @@
   setInterval(() => {
     const held = [...cubes.values()].filter((b) => b.metadata.held).length;
     const islandsInGap = authorityGaps.zonesInGap(performance.now()); // the page keeps predicting their cubes
-    const mode = netStatus === Status.up
+    const mode = !CONFIG.url ? "<b>no server</b> · frozen"
+      : netStatus === Status.up
       ? `authority <b>online</b>${islandsInGap.length ? ` · gap <b>${islandsInGap.join(", ")}</b>` : ""} · you ${PLAYER.toString(16)}${lastOutcome ? " · " + lastOutcome : ""}`
       : netStatus === Status.connecting ? "connecting to authority…"
       : netStatus === Status.reconnecting ? `reconnecting… · attempt ${client.attempt}`
