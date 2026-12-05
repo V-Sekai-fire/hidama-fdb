@@ -23,7 +23,8 @@ reused in spirit, not imported, to keep this CI package Mathlib-free):
   controls. Authority is *takeable* (throw-into-stack), so `controls` may move between players.
 * **holds** — an *exclusive grab*, a satellite relation present-iff grabbed. "Ownership is stronger
   than authority": while a player **holds** an object, no other player may take `holds` **or**
-  `controls`. Release drops `holds` (control may linger until the object is at rest).
+  `controls`. Release drops `holds` and hands `controls` back to the server: the server simulates a
+  thrown object, so the thrower keeps no authority over it.
 
 The policy is one predicate — a take is denied iff the object is held by *another* player — checked
 against the tracked read-set, so concurrent grabs serialize: exactly one commits, the rest conflict
@@ -100,8 +101,12 @@ def takeAuthorityTxn (base live : Store) (zone gid taker : UInt32) (pt : Nat) : 
         | (.ok, s') => .committed s'
         | _ => .conflict
 
-/-- **Release** the grab on `(zone, gid)`: only the current holder may, and `holds` is cleared
-    (control stays with the holder until the object comes to rest — a separate authority step). -/
+/-- The server authority's player id: the `controls` of an object no player controls. -/
+def SERVER : UInt32 := 0
+
+/-- **Release** the grab on `(zone, gid)`: only the current holder may. `holds` is cleared and
+    `controls` goes back to the server, which simulates the thrown object from here; the same
+    `Holds`/`Owner`/`Clock` read set as a grab. -/
 def releaseTxn (base live : Store) (zone gid player : UInt32) (pt : Nat) : Outcome :=
   match EntityEtnf.read base zone gid with
   | none => .denied
@@ -112,16 +117,17 @@ def releaseTxn (base live : Store) (zone gid player : UInt32) (pt : Nat) : Outco
       | some h' =>
         let t0 := txnBegin base
         let (_, t1) := Txn.read t0 (holdsKey zone gid)
-        let (_, t2) := Txn.read t1 (key .clock zone gid)
-        let t3 := Txn.clear t2 (holdsKey zone gid)
-        let t4 := Txn.set t3 (key .clock zone gid) (beBytes 6 h'.l ++ beBytes 2 h'.c)
-        match Txn.commit t4 live with
+        let (_, t2) := Txn.read t1 (key .owner zone gid)
+        let (_, t3) := Txn.read t2 (key .clock zone gid)
+        let t4 := Txn.clear t3 (holdsKey zone gid)
+        let t5 := Txn.set t4 (key .owner zone gid) (u32le SERVER)
+        let t6 := Txn.set t5 (key .clock zone gid) (beBytes 6 h'.l ++ beBytes 2 h'.c)
+        match Txn.commit t6 live with
         | (.ok, s') => .committed s'
         | _ => .conflict
 
 -- ── controls: the authority-ricochet scenario, as the serializable store sees it ────────────────
 
-private def SERVER : UInt32 := 0
 private def mkCube (owner : UInt32) : EntityEtnf.Ent :=
   { cls := .node, owner := owner, posUm := (100, 100, 100), rot := (0, 0, 0), vel := (0, 0, 0),
     accel := (0, 0, 0), hlc := Hlc.pack ⟨1000, 0⟩, subIndex := 0,
@@ -159,6 +165,17 @@ private def s0 : Store := EntityEtnf.assert [] 1 5 (mkCube SERVER)
           (match releaseTxn s1 s1 1 5 9 1000 with | .denied => true | _ => false)
           && (match releaseTxn s1 s1 1 5 7 1000 with
               | .committed s2 => readHolds s2 1 5 == none | _ => false)
+        | _ => false)
+-- Release hands `controls` back to the server with `holds`: the server simulates the thrown cube, so
+-- the thrower keeps no authority over it, and its next state commit (a hand-pose push) is denied.
+#guard (match grabTxn s0 s0 1 5 7 1000 with
+        | .committed s1 =>
+          (match releaseTxn s1 s1 1 5 7 1000 with
+           | .committed s2 =>
+             (match EntityEtnf.read s2 1 5 with | some e => e.owner == SERVER | none => false)
+             && (match CommitTxn.commitTickTxn s2 s2 1 5 7 (200, 200, 200) (0, 0, 0) (0, 0, 0) (0, 0, 0) 1001 with
+                 | .denied => true | _ => false)
+           | _ => false)
         | _ => false)
 
 end Hidama.Authority
