@@ -1,10 +1,11 @@
-import Hidama.System.ReplicaBootstrap
+import Hidama.System.ReplicaPrediction
 /-!
 # hidama — the schedules file (`corpus/system-schedules-v1.txt`)
 
 The schedules the fork's C++ gates replay through a fault-injecting `MemTxn`: every pinned
 counterexample under its control and under its correct configuration, and the known-answer
-schedules of the takeover, the speculative chain, client inputs, the miss count and replica bootstrap, each with the trace of its recorded run. `system-witnesses --write <path>`
+schedules of the takeover, the speculative chain, client inputs, the miss count, replica bootstrap
+and replica prediction, each with the trace of its recorded run. `system-witnesses --write <path>`
 writes the file; a plain run regenerates it and fails when the committed file differs, so the file
 cannot drift from the model. The header of the file states format 1.
 -/
@@ -63,7 +64,8 @@ def configLine (cfg : SimConfig) : Except String String := do
     s!"takeover={takeover}", s!"miss-threshold={cfg.missThreshold}", s!"chain-depth={cfg.chainDepth}",
     s!"input-delay={cfg.inputDelay}", s!"counts-failed-reads={if cfg.countsFailedReads then 1 else 0}",
     s!"checkpoint-every={cfg.checkpointEvery}", s!"op-log-window={cfg.opLogWindow}",
-    s!"replica-starts-from-seed={if cfg.replicaStartsFromSeed then 1 else 0}"])
+    s!"replica-starts-from-seed={if cfg.replicaStartsFromSeed then 1 else 0}",
+    s!"checkpoint-poses-only={if cfg.checkpointPosesOnly then 1 else 0}"])
 
 /-! ## The trace -/
 
@@ -88,6 +90,20 @@ def islandFields (island : List Fact) : Except String (List String) := do
 /-- A payload as `<node>/<turn>`. -/
 def payloadText (payload : Payload) : String := s!"{payload.node}/{payload.turn}"
 
+/-- A predictor state as `<entity>@<corrected-tick>:<base>:<velocity samples, oldest first>`, one per
+    held entity, separated by `;`. -/
+def holdsText (holds : Holds) : String :=
+  ";".intercalate (holds.map fun (entity, track) =>
+    s!"{entity}@{track.correctedTick}:{track.base}:{",".intercalate (track.velocitySamples.map toString)}")
+
+/-- A tick's hold ops as a `hand=` field, in the order the tick applies them: `grab:<entity>:<pose>` or
+    `sample:<entity>:<value>`; none when the tick has no hold op. -/
+def handFields : List HandOp → List String
+  | [] => []
+  | hand => [s!"hand={",".intercalate (hand.map fun op => match op with
+      | .grab entity pose => s!"grab:{entity}:{pose}"
+      | .sample entity value => s!"sample:{entity}:{value}")}"]
+
 /-- A request as its op and arguments, in netphys call order. -/
 def opFields (request : List Fact) : Except String (List String) :=
   if isInput request then
@@ -97,7 +113,8 @@ def opFields (request : List Fact) : Except String (List String) :=
   else
   let payload := match payloadOfRequest request with
     | { node := 0, .. } => []
-    | p => s!"payload={payloadText p}" :: (match p.input with | none => [] | some (n, seq) => [s!"input={n}/{seq}"])
+    | p => s!"payload={payloadText p}" :: (match p.input with | none => [] | some (n, seq) => [s!"input={n}/{seq}"]) ++
+        handFields p.hand
   match opOfRequest request with
   | some (.claim me now ttl) => pure ["claim", s!"me={me}", s!"now={now}", s!"ttl={ttl}"]
   | some (.renew me e now ttl) => pure ["renew", s!"me={me}", s!"epoch={e}", s!"now={now}", s!"ttl={ttl}"]
@@ -177,8 +194,12 @@ def traceLines (trace : Array TraceEvent) : Except String (List String) := do
     | .sync node base reached committed restarted diverged =>
       lines := lines.push ("\t".intercalate ["sync", toString node, s!"from={base}", s!"reached={reached}",
         s!"committed={committed}", s!"restarted={if restarted then 1 else 0}", s!"diverged={if diverged then 1 else 0}"])
+    | .predict node tick holds restarted matched =>
+      lines := lines.push ("\t".intercalate ["predict", toString node, s!"tick={tick}", s!"restarted={flag restarted}",
+        s!"matched={flag matched}", s!"held={holdsText holds}"])
     | .stage node tick payload unresolved =>
-      lines := lines.push s!"stage\t{node}\ttick={tick}\tpayload={payloadText payload}\tunresolved={unresolved}"
+      lines := lines.push ("\t".intercalate (["stage", toString node, s!"tick={tick}", s!"payload={payloadText payload}",
+        s!"unresolved={unresolved}"] ++ handFields payload.hand))
   return lines.toList
 
 /-! ## Blocks and the file -/
@@ -196,7 +217,8 @@ def blockLines (case : ScheduleCase) : Except String (List String) := do
   let logLines := run.log.map fun entry =>
     "\t".intercalate (["log", s!"writer={entry.writer}", s!"epoch={entry.epoch}", s!"tick={entry.tick}"] ++
       (if entry.payload.node == 0 then [] else [s!"payload={payloadText entry.payload}"]) ++
-      (match entry.payload.input with | none => [] | some (n, seq) => [s!"input={n}/{seq}"]))
+      (match entry.payload.input with | none => [] | some (n, seq) => [s!"input={n}/{seq}"]) ++
+      handFields entry.payload.hand)
   pure ([s!"schedule\t{case.name}", s!"about\t{case.about}", ← configLine case.config, expect,
       "\t".intercalate ("steps" :: sched.steps.map renderStep),
       "\t".intercalate ("start" :: start)] ++
@@ -253,9 +275,18 @@ def replicaCases : List ScheduleCase := [
   { name := "replica/after-takeover", config := replicaBootstrapConfig, schedule := replicaAfterTakeover,
     about := "B takes the island over and A drops its world; after B commits ticks 2 and 3, A reads as a new replica and bootstraps from the checkpoint at tick 2" }]
 
+def predictionCases : List ScheduleCase := [
+  { name := "prediction/still-hand", config := replicaBootstrapConfig, schedule := stillHand,
+    about := "the GRAB of entity 1 lands at tick 1 and the hand pushes at ticks 2, 4 and 5, then stays still; B reads tick 8 as a new replica and bootstraps the hold table and entity 1's hand track from the checkpoint at tick 8" },
+  { name := "prediction/still-hand-poses-only", config := posesOnlyConfig, schedule := stillHand,
+    about := "the same schedule under a checkpoint with the poses only: B bootstraps no hold, so it does not predict entity 1 as A does" },
+  { name := "prediction/takeover", config := replicaBootstrapConfig, schedule := stillHandTakeover,
+    about := "after its bootstrap B takes the island over at its third read and keeps entity 1's hand track" }]
+
 def scheduleCases : List ScheduleCase :=
-  (pins ++ takeoverPins ++ chainPins ++ inputPins ++ missCountPins ++ replicaBootstrapPins).flatMap pinCases ++
-    takeoverCases ++ chainCases ++ inputCases ++ missCases ++ replicaCases
+  (pins ++ takeoverPins ++ chainPins ++ inputPins ++ missCountPins ++ replicaBootstrapPins ++
+    replicaPredictionPins).flatMap pinCases ++
+    takeoverCases ++ chainCases ++ inputCases ++ missCases ++ replicaCases ++ predictionCases
 
 def scheduleHeader : List String := [
   "# hidama system schedules, format 1. Generated by `lake exe system-witnesses --write corpus/system-schedules-v1.txt`",
@@ -278,8 +309,17 @@ def scheduleHeader : List String := [
   "#   checkpoint of its world, in the same transaction, and the op log keeps every op after the latest checkpoint and",
   "#   op-log-window=<w> before it. 0 is no checkpoint and no replica world; a reader skips the blocks where it is not 0",
   "#   unless it replays replica syncs. replica-starts-from-seed=1 is the planted control whose new replica starts from",
-  "#   the seed instead of the latest checkpoint; expect broken replicasInSync marks a read after which a replica's",
-  "#   world was not the committed world.",
+  "#   the seed instead of the latest checkpoint; expect broken replicasInSync marks a read after which a replica was",
+  "#   behind, or its poses were not the committed poses.",
+  "# config checkpoint-poses-only=1 is the planted control whose checkpoint carries the poses only, as fork",
+  "#   leaseAdoptCheckpoint writes the cube transforms and the digest; 0 is the model, where the checkpoint also carries",
+  "#   the predictor state (the hold table and each held entity's hand track). expect broken replicaPredictsLikeOwner",
+  "#   marks a sync or a take of the island after which a node's predictor state was not the owner's at the same tick.",
+  "# Steps grab(<entity>) and push(<entity>) are a client's GRAB of an entity and a push of the hand that holds it, sent",
+  "#   to the owner for its next staged tick. In a block with them, a commit, stage or log line whose tick applied hold",
+  "#   ops carries hand=<op>,..., in the order the tick applied them: grab:<entity>:<pose> (the GRAB commit) or",
+  "#   sample:<entity>:<value> (an accepted push). The lease rules do not read hold ops. A reader that replays replica",
+  "#   syncs but not hold ops skips the blocks whose steps have grab or push.",
   "# Nodes are numbers (1 is A in the steps); owner 0 is nobody; a payload is <node>/<turn>; transactions are t1, t2, ...",
   "# per block, in begin order, refused ones included. An island is owner= epoch= expiry= tick=, or lease=absent tick=",
   "# once a release under release=resets-to-one has cleared the lease key (as fork main's leaseRelease does); start,",
@@ -299,7 +339,13 @@ def scheduleHeader : List String := [
   "#   sync <node> from= reached= committed= restarted=0|1 diverged=0|1",
   "#                                                       a replica's sync after its read: the tick it replayed from,",
   "#                                                       the tick it reached, the committed tick it read, whether it",
-  "#                                                       started again, and whether its world differs there",
+  "#                                                       started again, and whether its poses differ there",
+  "#   predict <node> tick= restarted=0|1 matched=0|1 held=<entity>@<corrected-tick>:<base>:<sample>,...;...",
+  "#                                                       a node's predictor state after its sync or its take of the",
+  "#                                                       island, at the tick it reached, when it or the owner holds an",
+  "#                                                       entity: each held entity's hand track (the tick of its last",
+  "#                                                       correction, that sample, and the velocity samples, oldest",
+  "#                                                       first), and whether it is the owner's there",
   "#   stage <node> tick= payload= unresolved=             the owner's world stepped and staged this tick; unresolved is",
   "#                                                       how many of its staged ticks the store had not resolved then",
   "# In an input block a commit, record, start or read line also carries input=<due>/<client>/<seq>, the client input row;",

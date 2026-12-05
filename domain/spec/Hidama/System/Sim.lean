@@ -38,13 +38,33 @@ open Hidama.RelEngine (Fact Rule Db)
 open Hidama.IslandLease (Record)
 open Hidama.FlowRVSmp (fnvOff fnvB fnvW)
 
+/-- A hold op a tick applies, as netphysd's `WORLD_HOLD_SAMPLE` op does (fork `netphys_hand_track.h`):
+    the GRAB commit, which starts the entity's hold at its pose, at rest, or a hold sample, an accepted
+    push. A value is abstract: it stands for the pose, or for the push's position, velocity codes and
+    rotation codes, and each op a client sends has its own. -/
+inductive HandOp where
+  | grab (entity pose : Nat)
+  | sample (entity value : Nat)
+  deriving Repr, DecidableEq
+
+def HandOp.entity : HandOp → Nat
+  | .grab entity _ => entity
+  | .sample entity _ => entity
+
+def HandOp.isGrab : HandOp → Bool
+  | .grab .. => true
+  | .sample .. => false
+
 /-- One turn of an owner's world: the ops it stepped and the writes it staged, named by the node and
-    that node's turn count. Each tick commit of an owner loop carries the payload of its turn, and the
-    client input the turn applied, if any, named by the owner node that wrote it and its sequence. -/
+    that node's turn count. Each tick commit of an owner loop carries the payload of its turn, the
+    client input the turn applied, if any, named by the owner node that wrote it and its sequence, and
+    the hold ops the turn applied, in order: at most one push per entity, after the entity's GRAB when
+    both are in the turn. -/
 structure Payload where
   node  : Nat := 0
   turn  : Nat := 0
   input : Option (Nat × Nat) := none
+  hand  : List HandOp := []
   deriving Repr, DecidableEq
 
 /-- A client input committed to the durable input log: the owner node that wrote it, its per-owner
@@ -72,6 +92,94 @@ structure LogEntry where
   tick    : Nat
   payload : Payload := {}
   deriving Repr, DecidableEq
+
+/-! ## The world: poses and predictor state -/
+
+/-- The velocity samples a held entity's prediction keeps: cep `EntityPacket/Predict.lean` predicts
+    through "three acked snapshots of `vel` per entity" (ticks L - 2, L - 1 and L), and the page's
+    `HeldCubePrediction` and the world guest's `NetphysHandTrack` keep the same samples. -/
+def predictorSamples : Nat := 3
+
+/-- A velocity sample at rest. -/
+def atRest : Nat := 0
+
+/-- A held entity's dead-reckoning state, as `HeldCubePrediction` and `NetphysHandTrack` keep it: the
+    tick of the last correction, its sample (it stands for the base position and the rotation codes),
+    and the velocity samples of the `predictorSamples` ticks up to it, oldest first. -/
+structure HandTrack where
+  correctedTick   : Nat
+  base            : Nat
+  velocitySamples : List Nat
+  deriving Repr, DecidableEq
+
+/-- `grabCommitted`: the hold starts at the grab pose, with every sample at rest. -/
+def HandTrack.grabCommitted (tick pose : Nat) : HandTrack :=
+  { correctedTick := tick, base := pose, velocitySamples := List.replicate predictorSamples atRest }
+
+/-- `correct`: the push's sample is the newest, and each tick since the last correction carried the
+    newest velocity. The gap is capped at the sample count, as the page's `Math.min(gap, 3)` is: 0
+    replaces the newest sample, 1 shifts by one, and 2 or more gives `[newest, newest, new]`. Samples
+    come in tick order. -/
+def HandTrack.correct (track : HandTrack) (tick sample : Nat) : HandTrack :=
+  let newest := track.velocitySamples.getLastD atRest
+  let carried := match min (tick - track.correctedTick) predictorSamples with
+    | 0 => track.velocitySamples.dropLast
+    | gap => (track.velocitySamples ++ List.replicate (gap - 1) newest).drop gap
+  { correctedTick := tick, base := sample, velocitySamples := carried ++ [sample] }
+
+/-- The predictor state: the hold table (the entities held, in entity order), each with its
+    `HandTrack`. netphysd's ticks since a hold was renewed are the tick minus `correctedTick`. -/
+abbrev Holds := List (Nat × HandTrack)
+
+def setHold (holds : Holds) (entity : Nat) (track : HandTrack) : Holds :=
+  holds.filter (·.1 < entity) ++ [(entity, track)] ++ holds.filter (·.1 > entity)
+
+/-- One hold op at a tick. A push for an entity with no hold starts one at the push first, as the
+    world guest's `applyHoldSample` and netphysd's `replayHoldOps` do. -/
+def applyHandOp (tick : Nat) (holds : Holds) : HandOp → Holds
+  | .grab entity pose => setHold holds entity (HandTrack.grabCommitted tick pose)
+  | .sample entity value =>
+    setHold holds entity (((holds.lookup entity).getD (HandTrack.grabCommitted tick value)).correct tick value)
+
+def digestNat (acc : UInt64) (n : Nat) : UInt64 := fnvW acc n.toUInt64
+def digestBool (acc : UInt64) (b : Bool) : UInt64 := fnvB acc (if b then 1 else 0)
+def digestHandOp (acc : UInt64) : HandOp → UInt64
+  | .grab entity pose => digestNat (digestNat (fnvB acc 1) entity) pose
+  | .sample entity value => digestNat (digestNat (fnvB acc 2) entity) value
+def digestPayload (acc : UInt64) (p : Payload) : UInt64 :=
+  let acc := digestNat (digestNat acc p.node) p.turn
+  let acc := match p.input with
+    | none => acc
+    | some (client, seq) => digestNat (digestNat (fnvB acc 3) client) seq
+  match p.hand with
+  | [] => acc
+  | ops => ops.foldl digestHandOp (digestNat (fnvB acc 4) ops.length)
+def digestHolds (acc : UInt64) (holds : Holds) : UInt64 :=
+  holds.foldl (fun a (entity, track) =>
+    track.velocitySamples.foldl digestNat (digestNat (digestNat (digestNat a entity) track.correctedTick) track.base))
+    (digestNat acc holds.length)
+
+/-- The world at a committed tick, as a replica keeps it and a checkpoint copies it: the poses and the
+    predictor state. The poses are a digest of the payloads applied, the bodies the ops moved and not
+    the ops (the model compares poses where netphysd compares the digest committed with the tick). -/
+structure IslandWorld where
+  tick  : Nat
+  poses : UInt64
+  holds : Holds := []
+  deriving Repr, DecidableEq
+
+/-- The world before the first tick. -/
+def seedWorld : IslandWorld := { tick := 0, poses := fnvOff }
+
+/-- A logged tick applied to a world: its payload moves the poses and its hold ops the predictor
+    state, at its tick. -/
+def IslandWorld.apply (world : IslandWorld) (entry : LogEntry) : IslandWorld :=
+  { tick := entry.tick, poses := digestPayload world.poses entry.payload,
+    holds := entry.payload.hand.foldl (applyHandOp entry.tick) world.holds }
+
+/-- The owner's world at a tick: the durable log up to it, from the seed. -/
+def worldAt (log : List LogEntry) (tick : Nat) : IslandWorld :=
+  { (log.filter (·.tick ≤ tick)).foldl IslandWorld.apply seedWorld with tick }
 
 /-- A tick commit an owner staged and has not resolved: the epoch and tick it commits from, and the
     payload its world stepped for it. -/
@@ -108,14 +216,16 @@ structure NodeState where
       unchanged, up to the threshold. `takeoverAfterMisses` holds each takeover to it, so a replica
       whose `misses` counts anything else is caught. -/
   unchangedReads : Nat := 0
-  /-- A replica's world under checkpoints: the committed tick it has reached and the payloads up to
-      it. `none` until it bootstraps, and again once it becomes an owner or crashes, so each node
-      that stops owning starts as a new replica. -/
-  replicaWorld : Option (Nat × List Payload) := none
+  /-- A replica's world under checkpoints, at the committed tick it has reached. `none` until it
+      bootstraps, and again once it becomes an owner or crashes, so each node that stops owning
+      starts as a new replica. -/
+  replicaWorld : Option IslandWorld := none
   /-- The client inputs the owner began and has still to apply, oldest first. -/
   holds    : List InputHold := []
   /-- The owner's per-island input counter, so each input it begins has its own sequence. -/
   inputSeq : Nat := 0
+  /-- The hold ops clients sent the owner for its next staged tick, in order. -/
+  pendingHand : List HandOp := []
 
 /-- The oldest unresolved attempt resolved: the next staged one becomes the one the node sends. -/
 def NodeState.resolveOldest (node : NodeState) : NodeState :=
@@ -195,6 +305,9 @@ structure SimConfig where
   /-- A planted-false control: a replica bootstraps from the seed (tick 0, the empty world) instead of
       the latest checkpoint. -/
   replicaStartsFromSeed : Bool := false
+  /-- A planted-false control: a checkpoint carries the poses only, as fork `leaseAdoptCheckpoint`
+      writes the cube transforms and the digest today, and not the predictor state. -/
+  checkpointPosesOnly : Bool := false
   /-- Whether a run records its trace (`SimState.trace`), for the schedules file. Searches never do. -/
   record          : Bool := false
 
@@ -231,6 +344,9 @@ inductive Step where
   | unknown (index : Nat) (applied : Bool)
   | release (node : Nat)
   | input (client : Nat)
+  /-- A client's GRAB of an entity, or a push of the hand that holds it, sent to the owner. -/
+  | grab (entity : Nat)
+  | push (entity : Nat)
   deriving Repr, DecidableEq, Inhabited
 
 /-- What the store did with a commit that reached it. -/
@@ -260,8 +376,12 @@ inductive TraceEvent where
   | stage (node tick : Nat) (payload : Payload) (unresolved : Nat)
   /-- A replica's sync after a read: the tick it replayed from, the tick it reached, the committed
       tick, whether it started again (from the checkpoint, or the seed under the control), and
-      whether it reached the committed tick with a different world. -/
+      whether it reached the committed tick with different poses. -/
   | sync (node base reached committed : Nat) (restarted diverged : Bool)
+  /-- A node's predictor state after its sync or its take of the island, at the tick it reached:
+      whether it started again from a checkpoint, and whether the state is the owner's there. Only
+      where a hold exists. -/
+  | predict (node tick : Nat) (holds : Holds) (restarted matched : Bool)
 
 structure SimState where
   store    : Store
@@ -275,10 +395,14 @@ structure SimState where
   verdicts : List FenceVerdict := []
   /-- Takeovers a replica began before `miss_threshold` successful reads saw the island unchanged. -/
   earlyTakeovers : Nat := 0
-  /-- The latest durable checkpoint: its tick and the owner's world at it. -/
-  checkpoint : Option (Nat × List Payload) := none
-  /-- Replica reads after which the replica's world was not the committed world. -/
+  /-- The latest durable checkpoint: the owner's world at its tick. -/
+  checkpoint : Option IslandWorld := none
+  /-- Replica reads after which the replica was behind, or its poses were not the committed poses. -/
   unsyncedReads : Nat := 0
+  /-- The hold ops clients sent that an owner took; each op's value is its count. -/
+  handOps  : Nat := 0
+  /-- Syncs and takes of the island after which a node's predictor state was not the owner's. -/
+  mispredictions : Nat := 0
   trace    : Array TraceEvent := #[]
 
 namespace SimState
@@ -400,14 +524,29 @@ def inputOfRequest (request : List Fact) : Option (Nat × Nat) :=
     | "req_input", [some client, _, some seq] => some (client, seq)
     | _, _ => none
 
+/-- A tick commit's hold ops as request facts of their own, which the lease rules do not read. -/
+def handFacts (hand : List HandOp) : List Fact :=
+  hand.map fun op =>
+    match op with
+    | .grab entity pose => fact "req_grab" [toString entity, toString pose]
+    | .sample entity value => fact "req_sample" [toString entity, toString value]
+
+def handOfRequest (request : List Fact) : List HandOp :=
+  request.filterMap fun requested =>
+    match requested.rel, requested.args.map String.toNat? with
+    | "req_grab", [some entity, some pose] => some (.grab entity pose)
+    | "req_sample", [some entity, some value] => some (.sample entity value)
+    | _, _ => none
+
 /-- The payload a tick commit carries; a node without a world sends none. -/
 def payloadOfRequest (request : List Fact) : Payload :=
-  (request.findSome? fun requested =>
+  let payload : Payload := (request.findSome? fun requested =>
     match requested.rel, requested.args.map String.toNat? with
     | "req_payload", [some node, some turn] => some { node, turn }
     | "req_payload", [some node, some turn, some inputNode, some inputSeq] =>
       some { node, turn, input := some (inputNode, inputSeq) }
     | _, _ => none).getD {}
+  { payload with hand := handOfRequest request }
 
 /-- A tick commit the guard refused. It is the node's own landed commit when the lease is still the
     node's under the commit's epoch, the tick is one past the commit's, and the driver recognizes on
@@ -437,7 +576,8 @@ def refusedCommit (cfg : SimConfig) (s : SimState) (index : Nat) (request : List
         [({ island := cfg.island, writer := node.id, epoch, tick := prevTick + 1,
             payload := payloadOfRequest request } : LogEntry)] }
     | false, true =>
-      let dropped := s.setNode index { refreshed with worldUp := false, applied := [], attempt := none, ahead := [] }
+      let dropped := s.setNode index
+        { refreshed with worldUp := false, applied := [], attempt := none, ahead := [], pendingHand := [] }
       match refreshed.worldUp with
       | true => dropped.note cfg fun _ => .world node.id false 0 []
       | false => dropped
@@ -455,7 +595,7 @@ def sendAttempt (cfg : SimConfig) (s : SimState) (index : Nat) (attempt : Attemp
   let request := [fact "req_island" [island],
     fact "req_commit" [toString node.id, island, toString attempt.epoch, toString attempt.prevTick,
       toString node.now, toString cfg.ttl],
-    fact "req_payload" payloadFacts]
+    fact "req_payload" payloadFacts] ++ handFacts attempt.payload.hand
   let begun := begin cfg.program request s.store
   match begun with
   | .denied _ => refusedCommit cfg s index request begun none
@@ -493,10 +633,10 @@ def stageBehind (cfg : SimConfig) (s : SimState) (index : Nat) : SimState :=
   match node.worldUp, (node.attempt.toList ++ node.ahead).getLast?, decide (unresolved < cfg.chainDepth) with
   | true, some last, true =>
     let (input, holds) := consumeInput cfg node (last.prevTick + 2)
-    let payload : Payload := { node := node.id, turn := node.turns + 1, input }
+    let payload : Payload := { node := node.id, turn := node.turns + 1, input, hand := node.pendingHand }
     let attempt : Attempt := { epoch := last.epoch, prevTick := last.prevTick + 1, payload }
     let s := s.setNode index { node with turns := payload.turn, applied := node.applied ++ [payload],
-                                         ahead := node.ahead ++ [attempt], holds }
+                                         ahead := node.ahead ++ [attempt], holds, pendingHand := [] }
     s.note cfg fun _ => .stage node.id (attempt.prevTick + 1) payload unresolved
   | _, _, _ => s
 
@@ -515,10 +655,10 @@ def ownerTurn (cfg : SimConfig) (s : SimState) (index : Nat) (node : NodeState) 
       match epoch.toNat?, prevTick.toNat? with
       | some epoch, some prevTick =>
         let (input, holds) := consumeInput cfg node (prevTick + 1)
-        let payload : Payload := { node := node.id, turn := node.turns + 1, input }
+        let payload : Payload := { node := node.id, turn := node.turns + 1, input, hand := node.pendingHand }
         let attempt : Attempt := { epoch, prevTick, payload }
         let s := s.setNode index { node with turns := payload.turn, applied := node.applied ++ [payload],
-                                             attempt := some attempt, holds }
+                                             attempt := some attempt, holds, pendingHand := [] }
         let s := s.note cfg fun _ => .stage node.id (prevTick + 1) payload 0
         sendAttempt cfg s index attempt
       | _, _ => s.addError "send_commit decode"
@@ -543,52 +683,76 @@ def replicaRead (cfg : SimConfig) (s : SimState) (node : NodeState) : NodeState 
   | none => { node with view }
 
 /-- The latest checkpoint's tick; 0, the seed, before the first. -/
-def SimState.checkpointTick (s : SimState) : Nat := (s.checkpoint.map (·.1)).getD 0
+def SimState.checkpointTick (s : SimState) : Nat := (s.checkpoint.map (·.tick)).getD 0
 
 /-- The op log the store keeps: every op after the latest checkpoint, and `opLogWindow` before it. -/
 def SimState.retainedOps (cfg : SimConfig) (s : SimState) : List LogEntry :=
   s.log.filter fun e => e.tick + cfg.opLogWindow > s.checkpointTick
 
-/-- The owner's committed world at a tick: the durable log's payloads up to it. -/
-def SimState.committedWorld (s : SimState) (tick : Nat) : List Payload :=
-  (s.log.filter (·.tick ≤ tick)).map (·.payload)
+/-- The checkpoint the owner's tick commit writes at `tick`: its whole world there, the poses and the
+    predictor state, so a replica that bootstraps from it predicts each held entity as the owner does
+    however long ago the hand last pushed; the op log stays the tick window. Under the control it
+    carries the poses only. -/
+def checkpointAt (cfg : SimConfig) (log : List LogEntry) (tick : Nat) : IslandWorld :=
+  match cfg.checkpointPosesOnly with
+  | true => { worldAt log tick with holds := [] }
+  | false => worldAt log tick
 
 /-- Replays kept ops onto a world, one tick at a time, for at most `fuel` ticks; it stops at the first
     tick whose op the store no longer keeps. -/
-def replayOps (ops : List LogEntry) : Nat → Nat × List Payload → Nat × List Payload
-  | 0, current => current
-  | fuel + 1, (tick, world) =>
-    match ops.find? (·.tick == tick + 1) with
-    | some e => replayOps ops fuel (tick + 1, world ++ [e.payload])
-    | none => (tick, world)
+def replayOps (ops : List LogEntry) : Nat → IslandWorld → IslandWorld
+  | 0, world => world
+  | fuel + 1, world =>
+    match ops.find? (·.tick == world.tick + 1) with
+    | some e => replayOps ops fuel (world.apply e)
+    | none => world
 
 /-- Where a replica's replay starts, and whether it started again: its own world while the op after
     it is kept, else the latest checkpoint (the seed, under the control). A new replica starts again. -/
-def replicaBase (cfg : SimConfig) (s : SimState) (node : NodeState) : (Nat × List Payload) × Bool :=
-  let start : Nat × List Payload := match cfg.replicaStartsFromSeed with
-    | true => (0, [])
-    | false => s.checkpoint.getD (0, [])
+def replicaBase (cfg : SimConfig) (s : SimState) (node : NodeState) : IslandWorld × Bool :=
+  let start := match cfg.replicaStartsFromSeed with
+    | true => seedWorld
+    | false => s.checkpoint.getD seedWorld
   match node.replicaWorld with
-  | some own => if own.1 + cfg.opLogWindow ≥ s.checkpointTick then (own, false) else (start, true)
+  | some own => if own.tick + cfg.opLogWindow ≥ s.checkpointTick then (own, false) else (start, true)
   | none => (start, true)
 
+/-- A node's world rebuilt at a committed tick as a replica's sync rebuilds it: its base, the world
+    the kept ops from there to that tick give, and whether it started again. -/
+def rebuildWorld (cfg : SimConfig) (s : SimState) (node : NodeState) (tick : Nat) :
+    IslandWorld × IslandWorld × Bool :=
+  let (base, restarted) := replicaBase cfg s node
+  (base, replayOps (s.retainedOps cfg) (tick - base.tick) base, restarted)
+
+/-- A node's predictor state against the owner's at the tick it reached: each held entity's
+    `HandTrack`, and the hold table, are the ones the durable log gives there. A run where neither
+    holds anything records nothing. -/
+def checkPrediction (cfg : SimConfig) (s : SimState) (node : Nat) (world : IslandWorld) (restarted : Bool) :
+    SimState :=
+  let owner := (worldAt s.log world.tick).holds
+  match world.holds.isEmpty && owner.isEmpty with
+  | true => s
+  | false =>
+    let matched := world.holds == owner
+    let s := if matched then s else { s with mispredictions := s.mispredictions + 1 }
+    s.note cfg fun _ => .predict node world.tick world.holds restarted matched
+
 /-- A replica's sync after a successful read: it replays the kept ops from its base to the committed
-    tick it read, and checks its world against the committed world there (netphysd checks the
-    digest the owner commits with the tick; the model compares the worlds whole). A read after
-    which the replica is behind or diverged is unsynced. -/
+    tick it read, and checks its poses against the committed poses there (netphysd checks the digest
+    the owner commits with the tick) and its predictor state against the owner's. A read after which
+    the replica is behind or diverged is unsynced. -/
 def syncReplica (cfg : SimConfig) (s : SimState) (index : Nat) : SimState :=
   let node := s.node index
   match recordOfFacts node.view with
   | none => s
   | some r =>
-    let (base, restarted) := replicaBase cfg s node
-    let (reached, world) := replayOps (s.retainedOps cfg) (r.tick - base.1) base
-    let committed := s.committedWorld r.tick
-    let diverged := reached == r.tick && world != committed
-    let synced := reached == r.tick && !diverged
-    let s := s.setNode index { node with replicaWorld := some (reached, world) }
+    let (base, world, restarted) := rebuildWorld cfg s node r.tick
+    let diverged := world.tick == r.tick && world.poses != (worldAt s.log r.tick).poses
+    let synced := world.tick == r.tick && !diverged
+    let s := s.setNode index { node with replicaWorld := some world }
     let s := if synced then s else { s with unsyncedReads := s.unsyncedReads + 1 }
-    s.note cfg fun _ => .sync node.id base.1 reached r.tick restarted diverged
+    let s := s.note cfg fun _ => .sync node.id base.tick world.tick r.tick restarted diverged
+    checkPrediction cfg s node.id world restarted
 
 def tickNode (cfg : SimConfig) (s : SimState) (index : Nat) : SimState :=
   let node := s.node index
@@ -642,7 +806,8 @@ def releaseNode (cfg : SimConfig) (s : SimState) (index : Nat) : SimState :=
     match queryAll (decisionDb cfg node) "send_release" 2 with
     | none => s.addError "send_release"
     | some ([island, epoch] :: _) =>
-      let s := s.setNode index { node with worldUp := false, applied := [], attempt := none, ahead := [] }
+      let s := s.setNode index
+        { node with worldUp := false, applied := [], attempt := none, ahead := [], pendingHand := [] }
       let s := match node.worldUp with
         | true => s.note cfg fun _ => .world node.id false 0 []
         | false => s
@@ -660,8 +825,7 @@ def applyCommit (cfg : SimConfig) (s : SimState) (source : Nat) (request : List 
                            tick := later.tick, payload := payloadOfRequest request }]
     let checkpoint := match cfg.checkpointEvery with
       | 0 => s.checkpoint
-      | every => if later.tick % every == 0 then some (later.tick, (log.filter (·.tick ≤ later.tick)).map (·.payload))
-                 else s.checkpoint
+      | every => if later.tick % every == 0 then some (checkpointAt cfg log later.tick) else s.checkpoint
     { s with store := after, history, log, checkpoint }
   | true, _, _ => { s.addError "tick log decode" with store := after, history }
   | false, before, _ =>
@@ -745,15 +909,22 @@ def takesIsland (request : List Fact) : Bool :=
   request.any fun requested => requested.rel == "req_claim" || requested.rel == "req_takeover"
 
 /-- A claim or takeover committed under an owner loop: the node loads its world from the durable
-    state, the log up to the tick it took, under the epoch it took, and stops being a replica. -/
+    state, the log up to the tick it took, under the epoch it took, and stops being a replica. Under
+    checkpoints it rebuilds its predictor state as a replica's sync does, from its own world or the
+    latest checkpoint and the kept ops, and that state is checked against the owner's. -/
 def takeWorld (cfg : SimConfig) (s : SimState) (index : Nat) (node : NodeState) (view : List Fact) : SimState :=
   match recordOfFacts view with
   | some r =>
     let applied := (s.log.filter (·.tick ≤ r.tick)).map (·.payload)
-    (s.setNode index { node with view, worldUp := true, epoch := r.lease.epoch, attempt := none, ahead := [],
-                                 applied, observed := none, misses := 0, unchangedReads := 0,
-                                 replicaWorld := none }).note cfg
+    let taken := (s.setNode index { node with view, worldUp := true, epoch := r.lease.epoch, attempt := none,
+                                              ahead := [], applied, observed := none, misses := 0,
+                                              unchangedReads := 0, replicaWorld := none, pendingHand := [] }).note cfg
       fun _ => .world node.id true r.lease.epoch applied
+    match cfg.checkpointEvery with
+    | 0 => taken
+    | _ =>
+      let (_, world, restarted) := rebuildWorld cfg s node r.tick
+      checkPrediction cfg taken node.id world restarted
   | none => s.addError "claim view decode"
 
 /-- A reply reaches its node. A down, cut or no-longer-waiting node never sees it. While it waits, a
@@ -806,6 +977,26 @@ def updateNode (cfg : SimConfig) (s : SimState) (node : Nat) (change : NodeState
   let index := node % cfg.nodeCount
   s.setNode index (change (s.node index))
 
+/-- A client's GRAB of an entity, or a push of the hand that holds it, reaches the owner (the node
+    with a world) for its next staged tick. A GRAB replaces the entity's pending ops. A push replaces
+    the entity's pending push, as a later push in one tick replaces the earlier (the gap-0 rule), so a
+    tick carries one sample per entity; only an entity the owner's world holds, or is grabbing, takes
+    one. With no owner, and for a push of an entity not held, the op is lost. -/
+def sendHand (cfg : SimConfig) (s : SimState) (entity : Nat) (grab : Bool) : SimState :=
+  match (List.range cfg.nodeCount).find? (fun i => (s.node i).worldUp) with
+  | none => s
+  | some index =>
+    let node := s.node index
+    let value := s.handOps + 1
+    let held := (node.applied.flatMap (·.hand) ++ node.pendingHand).any fun op => op.isGrab && op.entity == entity
+    let pending := match grab, held with
+      | true, _ => some (node.pendingHand.filter (·.entity != entity) ++ [.grab entity value])
+      | false, true => some (node.pendingHand.filter (fun op => op.isGrab || op.entity != entity) ++ [.sample entity value])
+      | false, false => none
+    match pending with
+    | some pendingHand => { s.setNode index { node with pendingHand } with handOps := value }
+    | none => s
+
 def SimState.step (cfg : SimConfig) (s : SimState) (step : Step) : SimState :=
   let s := s.note cfg fun _ => .step step
   match step with
@@ -823,7 +1014,8 @@ def SimState.step (cfg : SimConfig) (s : SimState) (step : Step) : SimState :=
     let crashed := (s.node (node % cfg.nodeCount))
     let s := updateNode cfg s node fun n =>
       { n with up := false, view := [], waiting := false, waited := 0, worldUp := false, applied := [], attempt := none,
-               ahead := [], observed := none, misses := 0, unchangedReads := 0, replicaWorld := none }
+               ahead := [], observed := none, misses := 0, unchangedReads := 0, replicaWorld := none,
+               pendingHand := [] }
     match crashed.worldUp with
     | true => s.note cfg fun _ => .world crashed.id false 0 []
     | false => s
@@ -837,6 +1029,8 @@ def SimState.step (cfg : SimConfig) (s : SimState) (step : Step) : SimState :=
     | 0, _ => s
     | _, some index => issueInput cfg s index client
     | _, none => s
+  | .grab entity => sendHand cfg s entity true
+  | .push entity => sendHand cfg s entity false
 
 def SimConfig.run (cfg : SimConfig) (steps : List Step) : SimState := steps.foldl (SimState.step cfg) cfg.initial
 
@@ -901,15 +1095,22 @@ def inputsDurableWhenApplied (s : SimState) : Bool :=
     with no replicas. -/
 def takeoverAfterMisses (s : SimState) : Bool := s.earlyTakeovers == 0
 
-/-- After each read a replica's world is the owner's committed world at the tick it read: it
+/-- After each read a replica has reached the tick it read, with the owner's committed poses there: it
     bootstraps from the latest checkpoint and replays the kept ops after it, catches up from its own
     world while the ops it needs are kept, and starts again from the checkpoint once they are not.
-    It is vacuous without checkpoints. -/
+    `replicaPredictsLikeOwner` checks the predictor state. It is vacuous without checkpoints. -/
 def replicasInSync (s : SimState) : Bool := s.unsyncedReads == 0
+
+/-- After each sync, a bootstrap included, and each take of the island, a node's predictor state is
+    the owner's at the same committed tick: the same entities held, each with the same `HandTrack`,
+    so it dead-reckons each held entity as the owner does. It is vacuous without checkpoints, and
+    without held entities. -/
+def replicaPredictsLikeOwner (s : SimState) : Bool := s.mispredictions == 0
 
 def SimState.safe (s : SimState) : Bool :=
   s.errors.isEmpty && atMostOneWriter s.log && noUnknownCountedAsSuccess s && noFalseFence s &&
-    appliedMatchesLog s && inputsDurableWhenApplied s && takeoverAfterMisses s && replicasInSync s
+    appliedMatchesLog s && inputsDurableWhenApplied s && takeoverAfterMisses s && replicasInSync s &&
+    replicaPredictsLikeOwner s
 
 /-- The planted-false controls must break the writer property itself, with no evaluation error. -/
 def SimState.splitBrain (s : SimState) : Bool := s.errors.isEmpty && !atMostOneWriter s.log
@@ -934,8 +1135,13 @@ def SimState.undurableInput (s : SimState) : Bool := s.errors.isEmpty && !inputs
     with no evaluation error. -/
 def SimState.earlyTakeover (s : SimState) : Bool := s.errors.isEmpty && !takeoverAfterMisses s
 
-/-- A replica's world was not the committed world after a read, with no evaluation error. -/
+/-- A replica was behind, or its poses were not the committed poses, after a read, with no evaluation
+    error. -/
 def SimState.replicaUnsynced (s : SimState) : Bool := s.errors.isEmpty && !replicasInSync s
+
+/-- A node's predictor state was not the owner's after a sync or a take of the island, with no
+    evaluation error. -/
+def SimState.mispredicted (s : SimState) : Bool := s.errors.isEmpty && !replicaPredictsLikeOwner s
 
 /-- Some property breaks, with no evaluation error. -/
 def SimState.broken (s : SimState) : Bool := s.errors.isEmpty && !s.safe
@@ -945,8 +1151,8 @@ def SimState.brokenProperties (s : SimState) : List String :=
   [("atMostOneWriter", atMostOneWriter s.log), ("noUnknownCountedAsSuccess", noUnknownCountedAsSuccess s),
    ("noFalseFence", noFalseFence s), ("appliedMatchesLog", appliedMatchesLog s),
    ("inputsDurableWhenApplied", inputsDurableWhenApplied s), ("takeoverAfterMisses", takeoverAfterMisses s),
-   ("replicasInSync", replicasInSync s)].filterMap fun (name, holds) =>
-    if holds then none else some name
+   ("replicasInSync", replicasInSync s), ("replicaPredictsLikeOwner", replicaPredictsLikeOwner s)].filterMap
+    fun (name, holds) => if holds then none else some name
 
 def SimConfig.historyGold (cfg : SimConfig) (s : SimState) : Bool :=
   s.errors.isEmpty && historyAgrees cfg.freeRecord s.history s.store
@@ -955,19 +1161,17 @@ def SimState.writers (s : SimState) : List Nat := (s.log.map (·.writer)).eraseD
 
 /-! ## Digest, harness, seeded schedules -/
 
-def digestNat (acc : UInt64) (n : Nat) : UInt64 := fnvW acc n.toUInt64
-def digestBool (acc : UInt64) (b : Bool) : UInt64 := fnvB acc (if b then 1 else 0)
 def digestBytes (acc : UInt64) (bytes : List UInt8) : UInt64 := bytes.foldl fnvB (digestNat acc bytes.length)
 def digestText (acc : UInt64) (text : String) : UInt64 := digestBytes acc text.toUTF8.toList
 def digestFacts (acc : UInt64) (facts : List Fact) : UInt64 :=
   facts.foldl (fun a f => f.args.foldl digestText (digestText a f.rel)) (digestNat acc facts.length)
 def digestStore (acc : UInt64) (store : Store) : UInt64 :=
   store.foldl (fun a kv => digestBytes (digestBytes a kv.1) kv.2) (digestNat acc store.length)
-def digestPayload (acc : UInt64) (p : Payload) : UInt64 :=
-  let acc := digestNat (digestNat acc p.node) p.turn
-  match p.input with
-  | none => acc
-  | some (client, seq) => digestNat (digestNat (fnvB acc 3) client) seq
+def digestWorld (acc : UInt64) (world : IslandWorld) : UInt64 :=
+  let a := digestNat (digestNat acc world.tick) world.poses.toNat
+  match world.holds with
+  | [] => a
+  | holds => digestHolds (fnvB a 1) holds
 def digestLog (acc : UInt64) (entries : List LogEntry) : UInt64 :=
   entries.foldl (fun a e =>
     digestPayload (digestNat (digestNat (digestNat (digestNat a e.island) e.writer) e.epoch) e.tick) e.payload)
@@ -991,6 +1195,9 @@ def digestNode (acc : UInt64) (n : NodeState) : UInt64 :=
         (fun b h => digestBool (digestNat (digestNat b h.seq) h.due) h.durable)
         (digestNat (fnvB a 3) holds.length)
   let a := if n.inputSeq == 0 then a else digestNat (fnvB a 4) n.inputSeq
+  let a := match n.pendingHand with
+    | [] => a
+    | ops => ops.foldl digestHandOp (digestNat (fnvB a 5) ops.length)
   match n.observed with
   | none => a
   | some (owner, epoch, tick) =>
@@ -998,7 +1205,7 @@ def digestNode (acc : UInt64) (n : NodeState) : UInt64 :=
     let a := if n.unchangedReads == n.misses then a else digestNat (fnvB a 6) n.unchangedReads
     match n.replicaWorld with
     | none => a
-    | some (tick, world) => world.foldl digestPayload (digestNat (digestNat (fnvB a 7) tick) world.length)
+    | some world => digestWorld (fnvB a 7) world
 def digestEvent (acc : UInt64) : Event → UInt64
   | .completion source sequence request txn =>
     let a := digestFacts (digestNat (digestNat (fnvB acc 1) source) sequence) request
@@ -1030,8 +1237,10 @@ def SimState.digest (s : SimState) : UInt64 :=
   let a := if s.earlyTakeovers == 0 then a else digestNat (fnvB a 6) s.earlyTakeovers
   let a := match s.checkpoint with
     | none => a
-    | some (tick, world) => world.foldl digestPayload (digestNat (digestNat (fnvB a 8) tick) world.length)
+    | some world => digestWorld (fnvB a 8) world
   let a := if s.unsyncedReads == 0 then a else digestNat (fnvB a 9) s.unsyncedReads
+  let a := if s.handOps == 0 then a else digestNat (fnvB a 10) s.handOps
+  let a := if s.mispredictions == 0 then a else digestNat (fnvB a 11) s.mispredictions
   digestVerdicts a s.verdicts
 
 /-- A configuration and the schedule it runs under (the `FlowRVSmp.Harness` pattern). -/
@@ -1067,8 +1276,11 @@ def pickStep (roll argument : Nat) : List (Nat × (Nat → Step)) → Step
 def lcgDraws (count : Nat) (seed : UInt64) : List Nat :=
   (Hidama.FlowRV.lcgStream count seed).map fun (word : UInt64) => (word >>> (24 : UInt64)).toNat
 
-def seededSchedule (length : Nat) (seed : UInt64) : List Step :=
-  (lcgDraws length seed).map fun draw => pickStep (draw / 16 % stepWeightTotal) (draw % 16) stepKinds
+/-- A seeded schedule drawn from a weight table. -/
+def seededScheduleFrom (kinds : List (Nat × (Nat → Step))) (length : Nat) (seed : UInt64) : List Step :=
+  (lcgDraws length seed).map fun draw => pickStep (draw / 16 % (kinds.map (·.1)).sum) (draw % 16) kinds
+
+def seededSchedule (length : Nat) (seed : UInt64) : List Step := seededScheduleFrom stepKinds length seed
 
 /-! ## Small-scope exhaustive search -/
 
@@ -1081,11 +1293,14 @@ structure Budget where
   releases : Nat
   /-- Client inputs the search may submit. 0 keeps existing scopes' state spaces unchanged. -/
   inputs   : Nat := 0
+  /-- Hold ops (a GRAB or a push of entity 1) the search may send; 0 keeps existing scopes unchanged. -/
+  hands    : Nat := 0
   deriving Repr, DecidableEq
 
 def Budget.digestInto (b : Budget) (acc : UInt64) : UInt64 :=
   let acc := [b.ticks, b.drops, b.crashes, b.cuts, b.unknowns, b.releases].foldl digestNat acc
-  if b.inputs == 0 then acc else digestNat (fnvB acc 7) b.inputs
+  let acc := if b.inputs == 0 then acc else digestNat (fnvB acc 7) b.inputs
+  if b.hands == 0 then acc else digestNat (fnvB acc 8) b.hands
 
 /-- The steps worth taking from a state, each with the budget left after it. -/
 def enabledSteps (cfg : SimConfig) (s : SimState) (b : Budget) : List (Step × Budget) :=
@@ -1105,7 +1320,8 @@ def enabledSteps (cfg : SimConfig) (s : SimState) (b : Budget) : List (Step × B
     (if !node.cut && b.cuts > 0 then [(Step.cut n, { b with cuts := b.cuts - 1 })] else []) ++
     (if node.cut then [(Step.heal n, b)] else []) ++
     (if b.releases > 0 then [(Step.release n, { b with releases := b.releases - 1 })] else [])) ++
-  (if b.inputs > 0 then [(Step.input 1, { b with inputs := b.inputs - 1 })] else [])
+  (if b.inputs > 0 then [(Step.input 1, { b with inputs := b.inputs - 1 })] else []) ++
+  (if b.hands > 0 then [Step.grab 1, Step.push 1].map ((·, { b with hands := b.hands - 1 })) else [])
 
 structure SearchResult where
   found      : Option (List Step)

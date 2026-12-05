@@ -66,6 +66,8 @@ def renderStep : Step → String
   | .unknown index false => s!"unknown({index},lost)"
   | .release node => s!"release({nodeLetter node})"
   | .input client => s!"input({client})"
+  | .grab entity => s!"grab({entity})"
+  | .push entity => s!"push({entity})"
 
 def parseStep (token : String) : Option Step := do
   let (name, args) ← parseCall token
@@ -81,6 +83,8 @@ def parseStep (token : String) : Option Step := do
   | "unknown", [index, "lost"] => index.toNat?.map (.unknown · false)
   | "release", [node] => (parseNode node).map .release
   | "input", [client] => client.toNat?.map .input
+  | "grab", [entity] => entity.toNat?.map .grab
+  | "push", [entity] => entity.toNat?.map .push
   | _, _ => none
 
 def Sched.render (s : Sched) : String := "[" ++ " ".intercalate (s.steps.map renderStep) ++ "]"
@@ -116,10 +120,13 @@ def drawBelow (bound : Nat) : Gen Nat := do
   let drawn ← Gen.choose Nat 0 (bound - 1) (by omega)
   pure drawn.val
 
-def stepGen : Gen Step := do
-  let roll ← drawBelow stepWeightTotal
+/-- A step drawn from a weight table, as the seeded corpus draws it. -/
+def stepGenFrom (kinds : List (Nat × (Nat → Step))) : Gen Step := do
+  let roll ← drawBelow (kinds.map (·.1)).sum
   let argument ← drawBelow 16
-  pure (pickStep roll argument stepKinds)
+  pure (pickStep roll argument kinds)
+
+def stepGen : Gen Step := stepGenFrom stepKinds
 
 instance : Arbitrary Sched where
   arbitrary := do pure { steps := ← Gen.listOf stepGen }
