@@ -124,6 +124,9 @@ structure SimConfig where
   timeoutTicks    : Nat := 2
   unknownHandling : UnknownHandling := .reread
   ownerLoop       : OwnerLoop := .noWorld
+  /-- Ghosts: a node without a world reads the island on each of its ticks and takes a live lease
+      over after this many misses. 0 is no ghost: a standby waits for the TTL. -/
+  missThreshold   : Nat := 0
   /-- Whether a run records its trace (`SimState.trace`), for the schedules file. Searches never do. -/
   record          : Bool := false
 

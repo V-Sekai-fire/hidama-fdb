@@ -25,9 +25,9 @@ jobs:
         if: ${{ !cancelled() }}
         run: nix develop --command bash -lc 'cd domain/spec && lake exe store-corpus .lake/store-tuple-v1.txt && diff -u corpus/store-tuple-v1.txt .lake/store-tuple-v1.txt'
 
-  # The witness-DAG executables (four-check gates for FlowRV, SMP, RVWMO, RelEngine and the system
-  # slice). Each runs as its own step so a red gate names itself; the system witnesses build in a
-  # separate step after the baseline gates have run.
+  # The witness-DAG executables (four-check gates for FlowRV, SMP, RVWMO, RelEngine, the system
+  # slice and the fenced takeover). Each runs as its own step so a red gate names itself; the system
+  # and takeover witnesses build in separate steps after the baseline gates have run.
   witnesses:
     runs-on: ubuntu-latest
     steps:
@@ -48,6 +48,14 @@ jobs:
         run: nix develop --command bash -lc 'cd domain/spec && lake build system-witnesses'
       - name: System witnesses
         run: nix develop --command bash -lc 'cd domain/spec && lake exe system-witnesses'
+      # Runs even when the system witnesses are red, so each red gate names itself.
+      - name: Build the takeover witnesses
+        if: ${{ !cancelled() }}
+        run: nix develop --command bash -lc 'cd domain/spec && lake build takeover-witnesses'
+      - name: Takeover witnesses
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        run: nix develop --command bash -lc 'cd domain/spec && lake exe takeover-witnesses'
 
   # Integration gates (smoke / strong-consistency / ETNF / 400K) run against a real FDB from the
   # flake on a plain Linux runner; added as the milestones land.

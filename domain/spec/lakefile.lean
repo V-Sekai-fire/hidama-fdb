@@ -42,3 +42,8 @@ lean_exe «relengine-witnesses» where
 -- through the Hidama-side Plausible driver.
 lean_exe «system-witnesses» where
   root := `Hidama.System.WitnessesMain
+
+-- Runs the fenced-takeover witnesses (ghosts take a live lease over after their misses); a CI step of
+-- its own, for the time budget.
+lean_exe «takeover-witnesses» where
+  root := `Hidama.System.TakeoverMain
