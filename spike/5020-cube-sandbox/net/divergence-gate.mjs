@@ -22,8 +22,10 @@ const distanceSquared = (a, b) => [0, 1, 2].reduce((sum, axis) => sum + (BigInt(
 async function hold(ticks, poseAt) {
 	const { HeldCubePrediction } = await import("./held-cube-prediction.mjs");
 	const start = poseAt(0);
-	const page = new HeldCubePrediction(0, start.posUm, start.rotCodes);
-	const authority = new HeldCubePrediction(0, start.posUm, start.rotCodes);
+	const page = new HeldCubePrediction();
+	const authority = new HeldCubePrediction();
+	page.grabCommitted(0, start.posUm, start.rotCodes);
+	authority.grabCommitted(0, start.posUm, start.rotCodes);
 	const pushes = [];
 	let worstSquared = 0n;
 	for (let tick = 0; tick < ticks; tick++) {
@@ -90,7 +92,8 @@ test("a spin pushes when the rotation leaves the last pushed codes, across the t
 
 test("a push corrects its tick's sample, and a tick with no push carries the newest velocity", async () => {
 	const { HeldCubePrediction } = await import("./held-cube-prediction.mjs");
-	const prediction = new HeldCubePrediction(0, STILL.posUm, STILL.rotCodes);
+	const prediction = new HeldCubePrediction();
+	prediction.grabCommitted(0, STILL.posUm, STILL.rotCodes);
 	const samples = [[300, 0, 0], [500, 10, 0], [700, 20, -5], [900, 30, -5]];
 	prediction.correct(1, [1n, 2n, 3n], samples[0], STILL.rotCodes); // the next tick: shift
 	prediction.correct(2, [4n, 5n, 6n], samples[1], STILL.rotCodes);
@@ -99,12 +102,22 @@ test("a push corrects its tick's sample, and a tick with no push carries the new
 	const expected = [0, 1, 2].map((axis) =>
 		predictPosUm([10n, 11n, 12n][axis], samples[1][axis], samples[1][axis], samples[3][axis], samples[3][axis], 4, V_MAX_UM_PER_TICK));
 	assert.deepEqual(prediction.predictedPosUm(9), expected);
-	const shifted = new HeldCubePrediction(0, STILL.posUm, STILL.rotCodes);
+	const shifted = new HeldCubePrediction();
+	shifted.grabCommitted(0, STILL.posUm, STILL.rotCodes);
 	shifted.correct(1, [0n, 0n, 0n], samples[0], STILL.rotCodes);
 	shifted.correct(2, [0n, 0n, 0n], samples[1], STILL.rotCodes);
 	shifted.correct(3, [0n, 0n, 0n], samples[2], STILL.rotCodes);
 	assert.deepEqual(shifted.predictedPosUm(6), [0, 1, 2].map((axis) =>
 		predictPosUm(0n, samples[0][axis], samples[1][axis], samples[2][axis], samples[2][axis], 3, V_MAX_UM_PER_TICK)));
+});
+
+test("no push goes up before the authority accepts the grab, and the grab push goes up right after", async () => {
+	const { HeldCubePrediction } = await import("./held-cube-prediction.mjs");
+	const prediction = new HeldCubePrediction();
+	assert.equal(prediction.pushDue(3, STILL.posUm, STILL.rotCodes), false,
+		"the authority denies a push before GRAB commits, and its reset at the commit would undo it");
+	prediction.grabCommitted(5, STILL.posUm, STILL.rotCodes);
+	assert.equal(prediction.pushDue(5, STILL.posUm, STILL.rotCodes), true);
 });
 
 test("a cube another player holds keeps its last orientation between samples", async () => {
