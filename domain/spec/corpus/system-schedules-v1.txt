@@ -11,6 +11,9 @@
 #   supports and skips the other blocks.
 # config input-delay=<d> is the delay from the committed tick a client input reads to the tick it is due at; 0 is no
 #   input mechanism. A reader must know it too, and skips the blocks where it is not 0.
+# config counts-failed-reads=1 is the planted control whose replica counts a failed read as a miss; 0 is the model,
+#   where a failed read neither counts nor resets. expect broken takeoverAfterMisses marks a takeover begun before
+#   miss-threshold successful reads saw the island unchanged.
 # Nodes are numbers (1 is A in the steps); owner 0 is nobody; a payload is <node>/<turn>; transactions are t1, t2, ...
 # per block, in begin order, refused ones included. An island is owner= epoch= expiry= tick=, or lease=absent tick=
 # once a release under release=resets-to-one has cleared the lease key (as fork main's leaseRelease does); start,
@@ -41,7 +44,7 @@
 #   the stages.
 schedule	fence-removed/control
 about	the pinned counterexample of fence removed, under the control
-config	nodes=2	island=0	ttl=2	timeout=2	owner-loop=none	unknown=reread	fence=removed	release=monotone	takeover=bumps-epoch	miss-threshold=0	chain-depth=1	input-delay=0
+config	nodes=2	island=0	ttl=2	timeout=2	owner-loop=none	unknown=reread	fence=removed	release=monotone	takeover=bumps-epoch	miss-threshold=0	chain-depth=1	input-delay=0	counts-failed-reads=0
 expect	broken	atMostOneWriter
 steps	tick(B)	crash(A)	tick(A)	deliver(0)	tick(A)	deliver(0)	recover(A)	tick(A)	deliver(0)	tick(B)	deliver(0)	deliver(0)	tick(A)	tick(A)	deliver(1)
 start	owner=0	epoch=0	expiry=0	tick=0
@@ -77,7 +80,7 @@ log	writer=1	epoch=2	tick=2
 end
 schedule	fence-removed/correct
 about	the pinned counterexample of fence removed, under its correct configuration
-config	nodes=2	island=0	ttl=2	timeout=2	owner-loop=none	unknown=reread	fence=owner-and-epoch	release=monotone	takeover=bumps-epoch	miss-threshold=0	chain-depth=1	input-delay=0
+config	nodes=2	island=0	ttl=2	timeout=2	owner-loop=none	unknown=reread	fence=owner-and-epoch	release=monotone	takeover=bumps-epoch	miss-threshold=0	chain-depth=1	input-delay=0	counts-failed-reads=0
 expect	safe
 steps	tick(B)	crash(A)	tick(A)	deliver(0)	tick(A)	deliver(0)	recover(A)	tick(A)	deliver(0)	tick(B)	deliver(0)	deliver(0)	tick(A)	tick(A)	deliver(1)
 start	owner=0	epoch=0	expiry=0	tick=0
@@ -110,7 +113,7 @@ log	writer=1	epoch=2	tick=1
 end
 schedule	release-resets-the-epoch/control
 about	the pinned counterexample of release resets the epoch, under the control
-config	nodes=2	island=0	ttl=2	timeout=2	owner-loop=none	unknown=reread	fence=owner-and-epoch	release=resets-to-one	takeover=bumps-epoch	miss-threshold=0	chain-depth=1	input-delay=0
+config	nodes=2	island=0	ttl=2	timeout=2	owner-loop=none	unknown=reread	fence=owner-and-epoch	release=resets-to-one	takeover=bumps-epoch	miss-threshold=0	chain-depth=1	input-delay=0	counts-failed-reads=0
 expect	broken	atMostOneWriter
 steps	tick(B)	deliver(0)	deliver(0)	tick(B)	deliver(0)	deliver(0)	release(B)	deliver(0)	tick(A)	deliver(0)	deliver(0)	deliver(0)	tick(A)	unknown(0,applied)
 start	owner=0	epoch=0	expiry=0	tick=0
@@ -148,7 +151,7 @@ log	writer=1	epoch=1	tick=2
 end
 schedule	release-resets-the-epoch/correct
 about	the pinned counterexample of release resets the epoch, under its correct configuration
-config	nodes=2	island=0	ttl=2	timeout=2	owner-loop=none	unknown=reread	fence=owner-and-epoch	release=monotone	takeover=bumps-epoch	miss-threshold=0	chain-depth=1	input-delay=0
+config	nodes=2	island=0	ttl=2	timeout=2	owner-loop=none	unknown=reread	fence=owner-and-epoch	release=monotone	takeover=bumps-epoch	miss-threshold=0	chain-depth=1	input-delay=0	counts-failed-reads=0
 expect	safe
 steps	tick(B)	deliver(0)	deliver(0)	tick(B)	deliver(0)	deliver(0)	release(B)	deliver(0)	tick(A)	deliver(0)	deliver(0)	deliver(0)	tick(A)	unknown(0,applied)
 start	owner=0	epoch=0	expiry=0	tick=0
@@ -186,7 +189,7 @@ log	writer=1	epoch=3	tick=2
 end
 schedule	commitunknown-counted-as-success/control
 about	the pinned counterexample of commitUnknown counted as success, under the control
-config	nodes=2	island=0	ttl=2	timeout=2	owner-loop=none	unknown=count-as-success	fence=owner-and-epoch	release=monotone	takeover=bumps-epoch	miss-threshold=0	chain-depth=1	input-delay=0
+config	nodes=2	island=0	ttl=2	timeout=2	owner-loop=none	unknown=count-as-success	fence=owner-and-epoch	release=monotone	takeover=bumps-epoch	miss-threshold=0	chain-depth=1	input-delay=0	counts-failed-reads=0
 expect	broken	noUnknownCountedAsSuccess
 steps	tick(A)	deliver(0)	deliver(0)	tick(A)	unknown(0,lost)	deliver(0)
 start	owner=0	epoch=0	expiry=0	tick=0
@@ -206,7 +209,7 @@ record	owner=1	epoch=1	expiry=3	tick=0
 end
 schedule	commitunknown-counted-as-success/correct
 about	the pinned counterexample of commitUnknown counted as success, under its correct configuration
-config	nodes=2	island=0	ttl=2	timeout=2	owner-loop=none	unknown=reread	fence=owner-and-epoch	release=monotone	takeover=bumps-epoch	miss-threshold=0	chain-depth=1	input-delay=0
+config	nodes=2	island=0	ttl=2	timeout=2	owner-loop=none	unknown=reread	fence=owner-and-epoch	release=monotone	takeover=bumps-epoch	miss-threshold=0	chain-depth=1	input-delay=0	counts-failed-reads=0
 expect	safe
 steps	tick(A)	deliver(0)	deliver(0)	tick(A)	unknown(0,lost)	deliver(0)
 start	owner=0	epoch=0	expiry=0	tick=0
@@ -226,7 +229,7 @@ record	owner=1	epoch=1	expiry=3	tick=0
 end
 schedule	fork-mains-replay/control
 about	the pinned counterexample of fork main's replay, under the control
-config	nodes=2	island=0	ttl=2	timeout=2	owner-loop=none	unknown=replay	fence=owner-and-epoch	release=monotone	takeover=bumps-epoch	miss-threshold=0	chain-depth=1	input-delay=0
+config	nodes=2	island=0	ttl=2	timeout=2	owner-loop=none	unknown=replay	fence=owner-and-epoch	release=monotone	takeover=bumps-epoch	miss-threshold=0	chain-depth=1	input-delay=0	counts-failed-reads=0
 expect	broken	noFalseFence
 steps	tick(A)	deliver(0)	deliver(0)	tick(A)	unknown(0,applied)	deliver(0)
 start	owner=0	epoch=0	expiry=0	tick=0
@@ -249,7 +252,7 @@ log	writer=1	epoch=1	tick=1
 end
 schedule	fork-mains-replay/correct
 about	the pinned counterexample of fork main's replay, under its correct configuration
-config	nodes=2	island=0	ttl=2	timeout=2	owner-loop=none	unknown=replay-recognizing-own-commit	fence=owner-and-epoch	release=monotone	takeover=bumps-epoch	miss-threshold=0	chain-depth=1	input-delay=0
+config	nodes=2	island=0	ttl=2	timeout=2	owner-loop=none	unknown=replay-recognizing-own-commit	fence=owner-and-epoch	release=monotone	takeover=bumps-epoch	miss-threshold=0	chain-depth=1	input-delay=0	counts-failed-reads=0
 expect	safe
 steps	tick(A)	deliver(0)	deliver(0)	tick(A)	unknown(0,applied)	deliver(0)
 start	owner=0	epoch=0	expiry=0	tick=0
@@ -272,7 +275,7 @@ log	writer=1	epoch=1	tick=1
 end
 schedule	netphysd-today/control
 about	the pinned counterexample of netphysd today, under the control
-config	nodes=2	island=0	ttl=2	timeout=2	owner-loop=netphysd-today	unknown=reread	fence=owner-and-epoch	release=monotone	takeover=bumps-epoch	miss-threshold=0	chain-depth=1	input-delay=0
+config	nodes=2	island=0	ttl=2	timeout=2	owner-loop=netphysd-today	unknown=reread	fence=owner-and-epoch	release=monotone	takeover=bumps-epoch	miss-threshold=0	chain-depth=1	input-delay=0	counts-failed-reads=0
 expect	broken	appliedMatchesLog
 steps	tick(A)	deliver(0)	deliver(0)	tick(A)	tick(A)	tick(A)
 start	owner=0	epoch=0	expiry=0	tick=0
@@ -293,7 +296,7 @@ record	owner=1	epoch=1	expiry=3	tick=0
 end
 schedule	netphysd-today/correct
 about	the pinned counterexample of netphysd today, under its correct configuration
-config	nodes=2	island=0	ttl=2	timeout=2	owner-loop=resend-same-attempt	unknown=reread	fence=owner-and-epoch	release=monotone	takeover=bumps-epoch	miss-threshold=0	chain-depth=1	input-delay=0
+config	nodes=2	island=0	ttl=2	timeout=2	owner-loop=resend-same-attempt	unknown=reread	fence=owner-and-epoch	release=monotone	takeover=bumps-epoch	miss-threshold=0	chain-depth=1	input-delay=0	counts-failed-reads=0
 expect	safe
 steps	tick(A)	deliver(0)	deliver(0)	tick(A)	tick(A)	tick(A)
 start	owner=0	epoch=0	expiry=0	tick=0
@@ -314,7 +317,7 @@ record	owner=1	epoch=1	expiry=3	tick=0
 end
 schedule	recognizing-any-attempt/control
 about	the pinned counterexample of recognizing any attempt, under the control
-config	nodes=2	island=0	ttl=2	timeout=2	owner-loop=recognize-any-attempt	unknown=reread	fence=owner-and-epoch	release=monotone	takeover=bumps-epoch	miss-threshold=0	chain-depth=1	input-delay=0
+config	nodes=2	island=0	ttl=2	timeout=2	owner-loop=recognize-any-attempt	unknown=reread	fence=owner-and-epoch	release=monotone	takeover=bumps-epoch	miss-threshold=0	chain-depth=1	input-delay=0	counts-failed-reads=0
 expect	broken	noUnknownCountedAsSuccess	appliedMatchesLog
 steps	tick(B)	deliver(0)	deliver(0)	tick(B)	deliver(0)	tick(B)	tick(B)	tick(B)
 start	owner=0	epoch=0	expiry=0	tick=0
@@ -342,7 +345,7 @@ log	writer=2	epoch=1	tick=1	payload=2/1
 end
 schedule	recognizing-any-attempt/correct
 about	the pinned counterexample of recognizing any attempt, under its correct configuration
-config	nodes=2	island=0	ttl=2	timeout=2	owner-loop=resend-same-attempt	unknown=reread	fence=owner-and-epoch	release=monotone	takeover=bumps-epoch	miss-threshold=0	chain-depth=1	input-delay=0
+config	nodes=2	island=0	ttl=2	timeout=2	owner-loop=resend-same-attempt	unknown=reread	fence=owner-and-epoch	release=monotone	takeover=bumps-epoch	miss-threshold=0	chain-depth=1	input-delay=0	counts-failed-reads=0
 expect	safe
 steps	tick(B)	deliver(0)	deliver(0)	tick(B)	deliver(0)	tick(B)	tick(B)	tick(B)
 start	owner=0	epoch=0	expiry=0	tick=0
@@ -369,7 +372,7 @@ log	writer=2	epoch=1	tick=1	payload=2/1
 end
 schedule	takeover-that-keeps-the-epoch/control
 about	the pinned counterexample of takeover that keeps the epoch, under the control
-config	nodes=2	island=0	ttl=4	timeout=2	owner-loop=resend-same-attempt	unknown=reread	fence=owner-and-epoch	release=monotone	takeover=keeps-epoch	miss-threshold=2	chain-depth=1	input-delay=0
+config	nodes=2	island=0	ttl=4	timeout=2	owner-loop=resend-same-attempt	unknown=reread	fence=owner-and-epoch	release=monotone	takeover=keeps-epoch	miss-threshold=2	chain-depth=1	input-delay=0	counts-failed-reads=0
 expect	broken	atMostOneWriter
 steps	tick(A)	deliver(0)	deliver(0)	tick(A)	deliver(0)	tick(B)	tick(B)	tick(B)	deliver(1)	deliver(1)	tick(B)	deliver(1)
 start	owner=0	epoch=0	expiry=0	tick=0
@@ -409,7 +412,7 @@ log	writer=2	epoch=1	tick=2	payload=2/1
 end
 schedule	takeover-that-keeps-the-epoch/correct
 about	the pinned counterexample of takeover that keeps the epoch, under its correct configuration
-config	nodes=2	island=0	ttl=4	timeout=2	owner-loop=resend-same-attempt	unknown=reread	fence=owner-and-epoch	release=monotone	takeover=bumps-epoch	miss-threshold=2	chain-depth=1	input-delay=0
+config	nodes=2	island=0	ttl=4	timeout=2	owner-loop=resend-same-attempt	unknown=reread	fence=owner-and-epoch	release=monotone	takeover=bumps-epoch	miss-threshold=2	chain-depth=1	input-delay=0	counts-failed-reads=0
 expect	safe
 steps	tick(A)	deliver(0)	deliver(0)	tick(A)	deliver(0)	tick(B)	tick(B)	tick(B)	deliver(1)	deliver(1)	tick(B)	deliver(1)
 start	owner=0	epoch=0	expiry=0	tick=0
@@ -449,7 +452,7 @@ log	writer=2	epoch=2	tick=2	payload=2/1
 end
 schedule	owner-that-re-stages-after-a-conflict/control
 about	the pinned counterexample of owner that re-stages after a conflict, under the control
-config	nodes=2	island=0	ttl=4	timeout=2	owner-loop=recognize-any-attempt	unknown=reread	fence=owner-and-epoch	release=monotone	takeover=bumps-epoch	miss-threshold=2	chain-depth=2	input-delay=0
+config	nodes=2	island=0	ttl=4	timeout=2	owner-loop=recognize-any-attempt	unknown=reread	fence=owner-and-epoch	release=monotone	takeover=bumps-epoch	miss-threshold=2	chain-depth=2	input-delay=0	counts-failed-reads=0
 expect	broken	appliedMatchesLog
 steps	tick(A)	deliver(0)	deliver(0)	tick(A)	tick(A)	tick(A)	tick(A)	deliver(1)
 start	owner=0	epoch=0	expiry=0	tick=0
@@ -478,7 +481,7 @@ log	writer=1	epoch=1	tick=1	payload=1/3
 end
 schedule	owner-that-re-stages-after-a-conflict/correct
 about	the pinned counterexample of owner that re-stages after a conflict, under its correct configuration
-config	nodes=2	island=0	ttl=4	timeout=2	owner-loop=resend-same-attempt	unknown=reread	fence=owner-and-epoch	release=monotone	takeover=bumps-epoch	miss-threshold=2	chain-depth=2	input-delay=0
+config	nodes=2	island=0	ttl=4	timeout=2	owner-loop=resend-same-attempt	unknown=reread	fence=owner-and-epoch	release=monotone	takeover=bumps-epoch	miss-threshold=2	chain-depth=2	input-delay=0	counts-failed-reads=0
 expect	safe
 steps	tick(A)	deliver(0)	deliver(0)	tick(A)	tick(A)	tick(A)	tick(A)	deliver(1)
 start	owner=0	epoch=0	expiry=0	tick=0
@@ -506,7 +509,7 @@ log	writer=1	epoch=1	tick=1	payload=1/1
 end
 schedule	owner-that-applies-an-uncommitted-input/control
 about	the pinned counterexample of owner that applies an uncommitted input, under the control
-config	nodes=2	island=0	ttl=4	timeout=2	owner-loop=resend-same-attempt	unknown=reread	fence=owner-and-epoch	release=monotone	takeover=bumps-epoch	miss-threshold=0	chain-depth=1	input-delay=2
+config	nodes=2	island=0	ttl=4	timeout=2	owner-loop=resend-same-attempt	unknown=reread	fence=owner-and-epoch	release=monotone	takeover=bumps-epoch	miss-threshold=0	chain-depth=1	input-delay=2	counts-failed-reads=0
 expect	broken	inputsDurableWhenApplied
 steps	tick(A)	deliver(0)	deliver(0)	tick(A)	input(1)	deliver(0)	deliver(1)	tick(A)	deliver(1)
 start	owner=0	epoch=0	expiry=0	tick=0
@@ -537,7 +540,7 @@ log	writer=1	epoch=1	tick=2	payload=1/2	input=1/1
 end
 schedule	owner-that-applies-an-uncommitted-input/correct
 about	the pinned counterexample of owner that applies an uncommitted input, under its correct configuration
-config	nodes=2	island=0	ttl=4	timeout=2	owner-loop=resend-same-attempt	unknown=reread	fence=owner-and-epoch	release=monotone	takeover=bumps-epoch	miss-threshold=0	chain-depth=1	input-delay=2
+config	nodes=2	island=0	ttl=4	timeout=2	owner-loop=resend-same-attempt	unknown=reread	fence=owner-and-epoch	release=monotone	takeover=bumps-epoch	miss-threshold=0	chain-depth=1	input-delay=2	counts-failed-reads=0
 expect	safe
 steps	tick(A)	deliver(0)	deliver(0)	tick(A)	input(1)	deliver(0)	deliver(1)	tick(A)	deliver(1)
 start	owner=0	epoch=0	expiry=0	tick=0
@@ -566,9 +569,52 @@ record	owner=1	epoch=1	expiry=7	tick=2
 log	writer=1	epoch=1	tick=1	payload=1/1
 log	writer=1	epoch=1	tick=2	payload=1/2
 end
+schedule	replica-that-counts-its-failed-reads/control
+about	the pinned counterexample of replica that counts its failed reads, under the control
+config	nodes=2	island=0	ttl=4	timeout=2	owner-loop=resend-same-attempt	unknown=reread	fence=owner-and-epoch	release=monotone	takeover=bumps-epoch	miss-threshold=2	chain-depth=1	input-delay=0	counts-failed-reads=1
+expect	broken	takeoverAfterMisses
+steps	tick(A)	deliver(0)	tick(B)	cut(B)	tick(B)	heal(B)	tick(B)
+start	owner=0	epoch=0	expiry=0	tick=0
+step	tick(A)
+read	1	ok	owner=0	epoch=0	expiry=0	tick=0	misses=0
+begin	t1	1	claim	me=1	now=1	ttl=4
+step	deliver(0)
+commit	t1	applied	committed	owner=1	epoch=1	expiry=5	tick=0
+step	tick(B)
+read	2	ok	owner=1	epoch=1	expiry=5	tick=0	misses=0
+step	cut(B)
+step	tick(B)
+read	2	failed	misses=1
+step	heal(B)
+step	tick(B)
+read	2	ok	owner=1	epoch=1	expiry=5	tick=0	misses=2
+begin	t2	2	takeover	me=2	owner=1	epoch=1	tick=0	now=3	ttl=4
+record	owner=1	epoch=1	expiry=5	tick=0
+end
+schedule	replica-that-counts-its-failed-reads/correct
+about	the pinned counterexample of replica that counts its failed reads, under its correct configuration
+config	nodes=2	island=0	ttl=4	timeout=2	owner-loop=resend-same-attempt	unknown=reread	fence=owner-and-epoch	release=monotone	takeover=bumps-epoch	miss-threshold=2	chain-depth=1	input-delay=0	counts-failed-reads=0
+expect	safe
+steps	tick(A)	deliver(0)	tick(B)	cut(B)	tick(B)	heal(B)	tick(B)
+start	owner=0	epoch=0	expiry=0	tick=0
+step	tick(A)
+read	1	ok	owner=0	epoch=0	expiry=0	tick=0	misses=0
+begin	t1	1	claim	me=1	now=1	ttl=4
+step	deliver(0)
+commit	t1	applied	committed	owner=1	epoch=1	expiry=5	tick=0
+step	tick(B)
+read	2	ok	owner=1	epoch=1	expiry=5	tick=0	misses=0
+step	cut(B)
+step	tick(B)
+read	2	failed	misses=0
+step	heal(B)
+step	tick(B)
+read	2	ok	owner=1	epoch=1	expiry=5	tick=0	misses=1
+record	owner=1	epoch=1	expiry=5	tick=0
+end
 schedule	takeover/live-lease
 about	B takes the island over at its third read while A's lease is live; A's next commit is fenced
-config	nodes=2	island=0	ttl=4	timeout=2	owner-loop=resend-same-attempt	unknown=reread	fence=owner-and-epoch	release=monotone	takeover=bumps-epoch	miss-threshold=2	chain-depth=1	input-delay=0
+config	nodes=2	island=0	ttl=4	timeout=2	owner-loop=resend-same-attempt	unknown=reread	fence=owner-and-epoch	release=monotone	takeover=bumps-epoch	miss-threshold=2	chain-depth=1	input-delay=0	counts-failed-reads=0
 expect	safe
 steps	tick(A)	deliver(0)	deliver(0)	tick(A)	deliver(0)	deliver(0)	tick(B)	tick(B)	tick(B)	deliver(0)	deliver(0)	tick(A)
 start	owner=0	epoch=0	expiry=0	tick=0
@@ -609,7 +655,7 @@ log	writer=1	epoch=1	tick=1	payload=1/1
 end
 schedule	takeover/cut-replica
 about	B's read fails before its second and its third successful read; a failed read neither counts nor resets, so B sends its takeover at its third successful read
-config	nodes=2	island=0	ttl=4	timeout=2	owner-loop=resend-same-attempt	unknown=reread	fence=owner-and-epoch	release=monotone	takeover=bumps-epoch	miss-threshold=2	chain-depth=1	input-delay=0
+config	nodes=2	island=0	ttl=4	timeout=2	owner-loop=resend-same-attempt	unknown=reread	fence=owner-and-epoch	release=monotone	takeover=bumps-epoch	miss-threshold=2	chain-depth=1	input-delay=0	counts-failed-reads=0
 expect	safe
 steps	tick(A)	deliver(0)	deliver(0)	tick(A)	deliver(0)	deliver(0)	tick(B)	cut(B)	tick(B)	heal(B)	tick(B)	cut(B)	tick(B)	heal(B)	tick(B)
 start	owner=0	epoch=0	expiry=0	tick=0
@@ -648,7 +694,7 @@ log	writer=1	epoch=1	tick=1	payload=1/1
 end
 schedule	takeover/overtaken
 about	A commits its next tick while B's takeover is in flight, so the takeover conflicts
-config	nodes=2	island=0	ttl=4	timeout=2	owner-loop=resend-same-attempt	unknown=reread	fence=owner-and-epoch	release=monotone	takeover=bumps-epoch	miss-threshold=2	chain-depth=1	input-delay=0
+config	nodes=2	island=0	ttl=4	timeout=2	owner-loop=resend-same-attempt	unknown=reread	fence=owner-and-epoch	release=monotone	takeover=bumps-epoch	miss-threshold=2	chain-depth=1	input-delay=0	counts-failed-reads=0
 expect	safe
 steps	tick(A)	deliver(0)	deliver(0)	tick(A)	deliver(0)	deliver(0)	tick(B)	tick(B)	tick(B)	tick(A)	deliver(1)	deliver(0)
 start	owner=0	epoch=0	expiry=0	tick=0
@@ -687,7 +733,7 @@ log	writer=1	epoch=1	tick=2	payload=1/2
 end
 schedule	chain/steps-ahead
 about	A stages tick 2 while tick 1's commit is pending and tick 3 before tick 2 has committed; ticks 1 and 2 commit as staged
-config	nodes=2	island=0	ttl=4	timeout=2	owner-loop=resend-same-attempt	unknown=reread	fence=owner-and-epoch	release=monotone	takeover=bumps-epoch	miss-threshold=2	chain-depth=2	input-delay=0
+config	nodes=2	island=0	ttl=4	timeout=2	owner-loop=resend-same-attempt	unknown=reread	fence=owner-and-epoch	release=monotone	takeover=bumps-epoch	miss-threshold=2	chain-depth=2	input-delay=0	counts-failed-reads=0
 expect	safe
 steps	tick(A)	deliver(0)	deliver(0)	tick(A)	tick(A)	deliver(0)	deliver(0)	tick(A)	deliver(0)	deliver(0)
 start	owner=0	epoch=0	expiry=0	tick=0
@@ -721,7 +767,7 @@ log	writer=1	epoch=1	tick=2	payload=1/2
 end
 schedule	chain/conflict-keeps-chain
 about	A's wait for tick 1 times out while tick 2 is staged; tick 1 lands later, A sends it again and recognizes its own commit, and tick 2 commits as staged
-config	nodes=2	island=0	ttl=4	timeout=2	owner-loop=resend-same-attempt	unknown=reread	fence=owner-and-epoch	release=monotone	takeover=bumps-epoch	miss-threshold=2	chain-depth=2	input-delay=0
+config	nodes=2	island=0	ttl=4	timeout=2	owner-loop=resend-same-attempt	unknown=reread	fence=owner-and-epoch	release=monotone	takeover=bumps-epoch	miss-threshold=2	chain-depth=2	input-delay=0	counts-failed-reads=0
 expect	safe
 steps	tick(A)	deliver(0)	deliver(0)	tick(A)	tick(A)	tick(A)	deliver(0)	tick(A)	tick(A)	deliver(1)	deliver(1)	deliver(0)
 start	owner=0	epoch=0	expiry=0	tick=0
@@ -760,7 +806,7 @@ log	writer=1	epoch=1	tick=2	payload=1/2
 end
 schedule	chain/fenced-drops-chain
 about	B takes the island over while A holds two staged ticks; A's commit of tick 2 conflicts, its resend is fenced, and A drops its world with both staged ticks
-config	nodes=2	island=0	ttl=4	timeout=2	owner-loop=resend-same-attempt	unknown=reread	fence=owner-and-epoch	release=monotone	takeover=bumps-epoch	miss-threshold=2	chain-depth=2	input-delay=0
+config	nodes=2	island=0	ttl=4	timeout=2	owner-loop=resend-same-attempt	unknown=reread	fence=owner-and-epoch	release=monotone	takeover=bumps-epoch	miss-threshold=2	chain-depth=2	input-delay=0	counts-failed-reads=0
 expect	safe
 steps	tick(A)	deliver(0)	deliver(0)	tick(A)	deliver(0)	deliver(0)	tick(A)	tick(A)	tick(B)	tick(B)	tick(B)	deliver(1)	deliver(0)	deliver(0)	deliver(0)	tick(A)
 start	owner=0	epoch=0	expiry=0	tick=0
@@ -809,7 +855,7 @@ log	writer=1	epoch=1	tick=1	payload=1/1
 end
 schedule	input/applied
 about	a client input commits and the owner applies it at its due tick 2 (the committed tick 0 it read plus the delay 2)
-config	nodes=2	island=0	ttl=4	timeout=2	owner-loop=resend-same-attempt	unknown=reread	fence=owner-and-epoch	release=monotone	takeover=bumps-epoch	miss-threshold=0	chain-depth=1	input-delay=2
+config	nodes=2	island=0	ttl=4	timeout=2	owner-loop=resend-same-attempt	unknown=reread	fence=owner-and-epoch	release=monotone	takeover=bumps-epoch	miss-threshold=0	chain-depth=1	input-delay=2	counts-failed-reads=0
 expect	safe
 steps	tick(A)	deliver(0)	deliver(0)	input(1)	deliver(0)	tick(A)	deliver(0)	deliver(0)	tick(A)	deliver(0)	deliver(0)
 start	owner=0	epoch=0	expiry=0	tick=0
@@ -844,7 +890,7 @@ log	writer=1	epoch=1	tick=2	payload=1/2	input=1/1
 end
 schedule	input/refused
 about	a tick overtakes an input before its commit is delivered, so the input conflicts on its stale state read and is refused
-config	nodes=2	island=0	ttl=4	timeout=2	owner-loop=resend-same-attempt	unknown=reread	fence=owner-and-epoch	release=monotone	takeover=bumps-epoch	miss-threshold=0	chain-depth=1	input-delay=2
+config	nodes=2	island=0	ttl=4	timeout=2	owner-loop=resend-same-attempt	unknown=reread	fence=owner-and-epoch	release=monotone	takeover=bumps-epoch	miss-threshold=0	chain-depth=1	input-delay=2	counts-failed-reads=0
 expect	safe
 steps	tick(A)	deliver(0)	deliver(0)	input(1)	tick(A)	deliver(1)	deliver(0)	deliver(0)	tick(A)	deliver(0)	deliver(0)
 start	owner=0	epoch=0	expiry=0	tick=0
@@ -876,4 +922,97 @@ reply	t4	committed	received
 record	owner=1	epoch=1	expiry=7	tick=2
 log	writer=1	epoch=1	tick=1	payload=1/1
 log	writer=1	epoch=1	tick=2	payload=1/2
+end
+schedule	miss/store-outage
+about	both nodes are cut after B's first read; B's failed reads keep its count, no takeover begins, and A's first commit after the outage starts B's count again
+config	nodes=2	island=0	ttl=4	timeout=2	owner-loop=resend-same-attempt	unknown=reread	fence=owner-and-epoch	release=monotone	takeover=bumps-epoch	miss-threshold=2	chain-depth=1	input-delay=0	counts-failed-reads=0
+expect	safe
+steps	tick(A)	deliver(0)	deliver(0)	tick(A)	deliver(0)	deliver(0)	tick(B)	cut(A)	cut(B)	tick(A)	tick(B)	tick(B)	heal(A)	heal(B)	tick(B)	tick(A)	deliver(0)	deliver(0)	tick(B)
+start	owner=0	epoch=0	expiry=0	tick=0
+step	tick(A)
+read	1	ok	owner=0	epoch=0	expiry=0	tick=0	misses=0
+begin	t1	1	claim	me=1	now=1	ttl=4
+step	deliver(0)
+commit	t1	applied	committed	owner=1	epoch=1	expiry=5	tick=0
+step	deliver(0)
+reply	t1	committed	received
+world	1	take	epoch=1	applied=
+step	tick(A)
+stage	1	tick=1	payload=1/1	unresolved=0
+begin	t2	1	commit	me=1	epoch=1	prev-tick=0	now=2	ttl=4	payload=1/1
+step	deliver(0)
+commit	t2	applied	committed	owner=1	epoch=1	expiry=6	tick=1
+step	deliver(0)
+reply	t2	committed	received
+step	tick(B)
+read	2	ok	owner=1	epoch=1	expiry=6	tick=1	misses=0
+step	cut(A)
+step	cut(B)
+step	tick(A)
+step	tick(B)
+read	2	failed	misses=0
+step	tick(B)
+read	2	failed	misses=0
+step	heal(A)
+step	heal(B)
+step	tick(B)
+read	2	ok	owner=1	epoch=1	expiry=6	tick=1	misses=1
+step	tick(A)
+stage	1	tick=2	payload=1/2	unresolved=0
+begin	t3	1	commit	me=1	epoch=1	prev-tick=1	now=4	ttl=4	payload=1/2
+step	deliver(0)
+commit	t3	applied	committed	owner=1	epoch=1	expiry=8	tick=2
+step	deliver(0)
+reply	t3	committed	received
+step	tick(B)
+read	2	ok	owner=1	epoch=1	expiry=8	tick=2	misses=0
+record	owner=1	epoch=1	expiry=8	tick=2
+log	writer=1	epoch=1	tick=1	payload=1/1
+log	writer=1	epoch=1	tick=2	payload=1/2
+end
+schedule	miss/store-outage-counted
+about	the same outage under a replica that counts its failed reads: B takes the island over at its first read after the outage
+config	nodes=2	island=0	ttl=4	timeout=2	owner-loop=resend-same-attempt	unknown=reread	fence=owner-and-epoch	release=monotone	takeover=bumps-epoch	miss-threshold=2	chain-depth=1	input-delay=0	counts-failed-reads=1
+expect	broken	takeoverAfterMisses
+steps	tick(A)	deliver(0)	deliver(0)	tick(A)	deliver(0)	deliver(0)	tick(B)	cut(A)	cut(B)	tick(A)	tick(B)	tick(B)	heal(A)	heal(B)	tick(B)	tick(A)	deliver(0)	deliver(0)	tick(B)
+start	owner=0	epoch=0	expiry=0	tick=0
+step	tick(A)
+read	1	ok	owner=0	epoch=0	expiry=0	tick=0	misses=0
+begin	t1	1	claim	me=1	now=1	ttl=4
+step	deliver(0)
+commit	t1	applied	committed	owner=1	epoch=1	expiry=5	tick=0
+step	deliver(0)
+reply	t1	committed	received
+world	1	take	epoch=1	applied=
+step	tick(A)
+stage	1	tick=1	payload=1/1	unresolved=0
+begin	t2	1	commit	me=1	epoch=1	prev-tick=0	now=2	ttl=4	payload=1/1
+step	deliver(0)
+commit	t2	applied	committed	owner=1	epoch=1	expiry=6	tick=1
+step	deliver(0)
+reply	t2	committed	received
+step	tick(B)
+read	2	ok	owner=1	epoch=1	expiry=6	tick=1	misses=0
+step	cut(A)
+step	cut(B)
+step	tick(A)
+step	tick(B)
+read	2	failed	misses=1
+step	tick(B)
+read	2	failed	misses=2
+step	heal(A)
+step	heal(B)
+step	tick(B)
+read	2	ok	owner=1	epoch=1	expiry=6	tick=1	misses=2
+begin	t3	2	takeover	me=2	owner=1	epoch=1	tick=1	now=4	ttl=4
+step	tick(A)
+stage	1	tick=2	payload=1/2	unresolved=0
+begin	t4	1	commit	me=1	epoch=1	prev-tick=1	now=4	ttl=4	payload=1/2
+step	deliver(0)
+commit	t3	applied	committed	owner=2	epoch=2	expiry=8	tick=1
+step	deliver(0)
+commit	t4	conflict	conflict	owner=2	epoch=2	expiry=8	tick=1
+step	tick(B)
+record	owner=2	epoch=2	expiry=8	tick=1
+log	writer=1	epoch=1	tick=1	payload=1/1
 end
