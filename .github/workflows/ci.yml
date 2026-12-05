@@ -6,6 +6,13 @@ on:
   pull_request:
   merge_group:
 
+# Cancel a superseded run only on pull requests. cancel-in-progress is false for merge_group and
+# push, and each merge-queue entry has a distinct ref (so a distinct group), so the merge queue and
+# main always run their required checks to completion.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 # All jobs run under the Nix flake so builds are reproducible (toolchains pinned by flake.lock).
 jobs:
   spec:
