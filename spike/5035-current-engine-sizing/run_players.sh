@@ -4,7 +4,8 @@
 # client on cores 4-5, the lab's fdbservers moved off cores 4-7 for the run. Sessions 0 is the idle
 # baseline (no client). Per run it keeps, under data/players/<size>/ (or $T5_PLAYERS_OUT/<size>/): the
 # client's JSON line, netphysd's CPU samples, its journal (the 64-tick debug lines are the tick evidence)
-# and the lab cluster's workload counters and latency probe. analyze.py reads them.
+# and the lab cluster's workload counters and latency probe. analyze.py reads them. With
+# T5_DESK_LOCK_HELD set, the caller holds the desk lock and the runs do not take it again.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 usage="usage: run_players.sh <loadclient> <one|two|fly> <entities> <hertz> <sessions...>"
@@ -94,5 +95,9 @@ export -f one_run next_zone workload
 export here loadclient size entities hertz state fdbcli seconds warmup client_cpus out
 
 for sessions in "$@"; do
-	flock "$lock" bash -c "one_run $sessions"
+	if [ -n "${T5_DESK_LOCK_HELD:-}" ]; then # the caller holds the desk lock across several runs
+		bash -c "one_run $sessions"
+	else
+		flock "$lock" bash -c "one_run $sessions"
+	fi
 done
