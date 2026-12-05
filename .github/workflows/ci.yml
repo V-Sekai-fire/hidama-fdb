@@ -55,6 +55,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Keep Windows account names out of the lab
+        run: |
+          # The repository is public and a Windows profile path names an account, so the lab finds such
+          # paths at run time. Only file:line is printed, so the log does not repeat the name.
+          if git grep -n -I -i -E '([a-z]:|/mnt/[a-z])[\\/]+users[\\/]+[a-z0-9_]' -- lab | cut -d: -f1,2 | grep .; then
+            echo "::error::a Windows profile path is in lab/ (see the lines above)"
+            exit 1
+          fi
       - name: Shellcheck the lab scripts
         run: shellcheck -x lab/*.sh
       - name: Verify the lab's systemd user units, as lab.sh install lays them out
