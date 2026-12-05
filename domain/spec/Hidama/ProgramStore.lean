@@ -88,12 +88,51 @@ abbrev Rows := List Row
 def findBlob (catalog : Catalog) (rows : Rows) (space : Nat) (hash : List UInt8) : Option Row :=
   rows.find? fun row => row.space == space && row.key == [.bytes hash] && hasHeading catalog blobLayout row
 
-def loadRow (_catalog : Catalog) (_rows : Rows) (row : Row) : Except Refusal Program :=
-  .ok { space := row.space, program := 0, kind := .resolved, version := 0, hash := [], content := [] }
+def loadRow (catalog : Catalog) (rows : Rows) (row : Row) : Except Refusal Program :=
+  match hasHeading catalog programLayout row, row.key, row.value with
+  | true, [.integer program], .integer kindNumber :: .integer version :: .bytes hash :: _ =>
+      match ProgramKind.ofNumber kindNumber with
+      | none => .error .unknownKind
+      | some kind =>
+          if hash.length ≠ hashLength then .error .hashLength
+          else match findBlob catalog rows row.space hash with
+            | some { value := .bytes content :: _, .. } =>
+                if Sha256.sha256 content == hash then
+                  .ok { space := row.space, program, kind, version, hash, content }
+                else .error .blobMismatch
+            | _ => .error .blobAbsent
+  | _, _, _ => .error .notProgram
 
 def loadProgram (catalog : Catalog) (rows : Rows) (key : Key) (value : Val) : Except Refusal Program :=
   match decodeRow catalog key value with
   | some row => loadRow catalog rows row
   | none => .error .undecodable
+
+/-! ## Proofs -/
+
+theorem loadRow_ok {catalog : Catalog} {rows : Rows} {row : Row} {program : Program}
+    (h : loadRow catalog rows row = .ok program) :
+    program.kind = .resolved ∧ program.hash.length = hashLength ∧
+      Sha256.sha256 program.content = program.hash ∧ program.space = row.space := by
+  unfold loadRow at h
+  split at h
+  · rename_i kindNumber version hash _
+    split at h
+    · simp at h
+    · rename_i kind hkind
+      split at h
+      · simp at h
+      · rename_i hlength
+        split at h
+        · rename_i content _ _
+          split at h
+          · rename_i hhash
+            simp only [Except.ok.injEq] at h
+            subst h
+            refine ⟨?_, by simpa using hlength, by simpa using hhash, rfl⟩
+            cases kind; rfl
+          · simp at h
+        · simp at h
+  · simp at h
 
 end Hidama.ProgramStore
