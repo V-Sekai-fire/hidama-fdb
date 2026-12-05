@@ -637,13 +637,13 @@ def noFalseFence (s : SimState) : Bool := s.verdicts.all fun v => !v.fenced || !
 
 /-- The owner's world has stepped through the durable log and its unresolved staged attempts, so the
     k-th committed tick is the k-th staged tick, and a hot ghost that replays the log stays with it.
-    Only the staged attempts are pending: the owner still resolves them, oldest first, and the oldest
-    may have landed already. A commit whose transaction the owner destroyed is not. The FDB client fences a
-    commit it gave up on with a conflicting dummy commit before it reports 1021, but netphysd's 5 s
-    timeout destroys the transaction with no fence, so that commit can still land later or die
-    silently (by a conflict, the 5 s version window or a recovery), and the owner learns neither.
-    The owner is the node with a world under the stored lease; a stale owner is fenced on its next
-    commit and drops its world. -/
+    Only the staged attempts are pending: the owner still resolves them, oldest first, so those that
+    have landed already are the oldest. A commit whose transaction the owner destroyed is not. The
+    FDB client fences a commit it gave up on with a conflicting dummy commit before it reports 1021,
+    but netphysd's 5 s timeout destroys the transaction with no fence, so that commit can still land
+    later or die silently (by a conflict, the 5 s version window or a recovery), and the owner learns
+    neither. The owner is the node with a world under the stored lease; a stale owner is fenced on
+    its next commit and drops its world. -/
 def appliedMatchesLog (s : SimState) : Bool :=
   match s.nodes.any (·.worldUp) with
   | false => true
