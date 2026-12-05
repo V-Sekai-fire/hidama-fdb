@@ -78,7 +78,9 @@ in the spare `payload` region (bytes 62–67). The viewer predicts orientation w
 for the authority, so both compute the same codes. It takes the newest four `rot` samples and the
 ticks between them, and a spacing of 0 marks a sample the track does not have yet. Quaternions are fixed
 point, CORDIC gives the angles, and the tangent is the position predictor's `tang()`. No float predictor
-runs on the page. The float port of the same makima in `net/rot.mjs` is only the reference that
+runs on the page. A cube another player holds keeps its last orientation between samples instead: the
+authority keeps the last pushed codes between pushes, so extrapolating the jump at a push would
+overshoot. The float port of the same makima in `net/rot.mjs` is only the reference that
 `net/rotation-gate.mjs` measures the kernel against: within 2 codes at lags up to 16. The
 authoritative `EntityPacket.lean` spec models the same packet and should gain the matching
 angular-velocity payload field to stay in sync.
@@ -111,6 +113,24 @@ GRAB reply that is not COMMITTED takes it back. A grab resolves with what Holds 
 the outcome it let the grab go with, or `NO_REPLY`), and the WebMCP `grab_cube` tool reports that, so
 the tool never contradicts what the page shows. Requests on their own reliable streams will end the
 pairing. If every RELEASE is lost, only a hold lease on the server can free the cube.
+
+A held cube's pose goes up only when the authority's prediction of it is wrong
+(`net/held-cube-prediction.mjs`). Between pushes the authority dead-reckons the hold with the same
+integer predictor over per-tick velocity samples, and holds the last rotation codes. The page keeps
+the same model. It pushes right after the GRAB commits, because the authority denies a push before
+that and resets the hold to its own pose at rest when it commits. After that it pushes when the true
+position leaves the prediction by more than `POSITION_EPSILON_UM` (1 mm), when a rotation code leaves
+the last pushed one by more than `ROTATION_EPSILON_CODES` (about 0.3°), and at least every
+`KEYFRAME_INTERVAL_MS` (250 ms) for late joiners and the hold lease. When the page lets go of a hold
+the authority accepted, it pushes the last pose, with the throw's velocity, before RELEASE.
+
+A push is the hand at the start of a tick, the instant the prediction and the authority's sample are
+for. The page samples the hand once per frame, anywhere inside a tick, so it moves the position back
+along the hand's velocity to the tick's start, by less than one tick. Without that, the frame's phase
+alone is up to 7.8 mm at 0.5 m/s. A cube held still or moving at a steady velocity then sends a
+keyframe every 250 ms, 4 pushes a second instead of 64; the gates check this at 60 and 120 frames a
+second. A hand that speeds up, slows down or turns pushes more often, because the authority keeps the
+last pushed velocity between pushes.
 
 To keep the browser's send queue short, a held cube's pose goes up at most once per frame and once per
 tick, and only the newest pose (`net/pose-pacer.mjs`). Where the browser has `outgoingMaxAge`, the

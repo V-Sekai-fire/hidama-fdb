@@ -68,7 +68,8 @@ class CubeTrack {
 		const [a, b, c] = this.velHist;
 		const posM = [0, 1, 2].map((ax) =>
 			Number(predictPosUm(this.posUm[ax], a[ax], b[ax], c[ax], c[ax], n, V_MAX_UM_PER_TICK)) / UM_PER_M);
-		const rotCodes = this.predictedRotCodes(n);
+		// A held cube keeps its last orientation, as the authority keeps the last pushed codes between pushes.
+		const rotCodes = this.ownerId !== 0 ? this.rotHist[3] : this.predictedRotCodes(n);
 		return { posM, quat: codesToQuat(rotCodes[0], rotCodes[1], rotCodes[2]), atRest: rest };
 	}
 
