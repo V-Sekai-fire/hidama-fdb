@@ -9,7 +9,6 @@ import {
 	decode, decodeReply, encode, encodeRequest, splitClassOwner,
 } from "./entity-packet.mjs";
 import { decodeIslandHeartbeat } from "./entity_heartbeat.mjs";
-import { writePropPayload } from "./entity_prop_payload.mjs";
 import { pushTickAt } from "./held-cube-prediction.mjs";
 import { resolveCertHashes, resolveOwner } from "./config.mjs";
 
@@ -200,9 +199,8 @@ export class NetphysClient {
 		// multi-island node routes this push to the right island -- the (subIndex, gid) contract.
 		const bytes = encode({
 			gid, posUm, vel, accel: [0, 0, 0], hlc: 0n,
-			classOwner: (Class.prop << 24) | (player & 0xffffff), subIndex: zone >>> 0, rot, payload: new Uint8Array(0),
+			classOwner: (Class.prop << 24) | (player & 0xffffff), subIndex: zone >>> 0, rot, tick: pushTickAt(nowMs),
 		});
-		writePropPayload(bytes, { angVel: [0, 0, 0], tick: pushTickAt(nowMs) });
 		try { await this.writer.write(bytes); return true; } catch (_e) { this.onDrop(); return false; }
 	}
 
