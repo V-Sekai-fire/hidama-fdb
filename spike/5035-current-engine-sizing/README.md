@@ -15,7 +15,7 @@ cost, and how many netphysd nodes and how much FDB commit capacity would the spa
 
 **A zone on the current engine holds no player at the 64 Hz tick.** One held entity pulls an idle
 zone from 61.3 Hz to 45.5 Hz. One player with 20 held entities pulls it to 10.8 Hz. The tick waits on
-FDB, not on FlowRV: FlowRV costs 0.17 ms per held body-tick, but each held entity adds 3.7 ms to the
+FDB, not on FlowRV: FlowRV costs 0.175 ms per held body-tick, but each held entity adds 3.7 ms to the
 loop's time per tick, because netphysd waits for one FDB transaction per awake cube per tick and one
 per accepted STATE push, in its single loop.
 
@@ -39,7 +39,9 @@ The two-core column ran while the desk and the lab cluster were busier than for 
 
 ### Node counts for 156,716 players (3,134,320 held entities)
 
-One zone per netphysd node; held entities per zone from the runs above.
+One zone per netphysd node; held entities per zone from the runs above. "At the 64 Hz tick" means the
+zone keeps at least 97 % of its idle rate: netphysd does not catch up a late tick, so an idle zone runs
+at 61 Hz, not 64.
 
 | criterion (FlowRV, desk core (Ryzen 7 3800X, WSL2), current engine) | held entities per zone | netphysd nodes |
 |---|---:|---:|
@@ -52,14 +54,15 @@ One zone per netphysd node; held entities per zone from the runs above.
 FDB capacity for the same space, as the current engine uses FDB:
 
 - **STATE**: 47,014,800 transactions with a commit per second (each STATE push is read version + 3
-  reads + set + commit). That is 22,422 times the lab cluster's measured rate for that shape (2,097/s),
-  and 117.5 times the 400K single-row commits/s of one logical database in
+  reads + set + commit). That is 8,028 times the lab cluster's ceiling for that shape (5,856/s), and
+  117.5 times the 400K single-row commits/s of one logical database in
   [`commit-scaling.md`](../../docs/design/commit-scaling.md) (spike 5012).
 - **Snapshots**: 200,596,480 read transactions per second at 64 Hz (one per awake cube per tick), 20,182
-  times the lab's measured rate for that shape (9,939/s).
+  times the lab's rate for that shape from one client process (9,939/s, not saturated).
 - **Tick commits**: one per zone-tick, 3.1M/s for 48,974 zones at 64 Hz.
 
-[Pending: the lab ceiling with several client processes.]
+The lab cluster (3 fdbserver processes on the desk, double redundancy, ssd-2) saturates at about 16,200
+blind commits/s and 5,900 STATE-shaped transactions/s; past that, more clients only add latency.
 
 ## What the tick waits on
 
@@ -87,9 +90,11 @@ Code at `9bae96a`, `fdbserver/netphys/netphysd_main.cpp`:
 ## Gaps
 
 - **No avatar pose relay.** A player's entities ride the cube path: every pose update is a STATE push,
-  so an FDB transaction with a commit. The design relays poses outside FDB.
+  so an FDB transaction with a commit. The design relays poses at 30 Hz with interest
+  ([`one-engine.md`](../../docs/design/one-engine.md), step 10).
 - **No interest management.** The feed is all-to-all: every awake cube goes to every peer every tick,
-  O(awake × peers) datagrams per tick, and each datagram pumps every peer.
+  O(awake × peers) datagrams per tick, and each datagram pumps every peer. The design bounds each
+  player's downstream by distance.
 - **256 bodies per zone** at most (`NCUBE_MAX` in `mjc_world_guest.c`).
 - **Resting bodies are not free**: 0.121 ms per body-tick asleep (pinned) against 0.175 ms held.
 - **Settling is costly**: the worst settling tick costs about 1.6 ms per body; 16 settling bodies
@@ -192,10 +197,11 @@ Fly shared-cpu-1x (core 7, `CPUQuota=6.25%`, `CPUQuotaPeriodSec=80ms`, no burst)
 Fits over the runs where the feed keeps up with the tick (one core): loop ms per tick = 19.5 + 3.69 ×
 held entities (one session, 1–20 entities), and + 96 ms per 20-entity player (1–3 sessions).
 
-### FDB: the lab cluster's ceiling (`commit_ceiling`, one client process on cores 4–5)
+### FDB: the lab cluster's ceiling (`commit_ceiling`)
 
-The three shapes of netphysd's transactions. Latency stays near 12 ms from 32 to 128 threads for the
-blind write, so one process does not saturate the cluster.
+The three shapes of netphysd's transactions, first from one client process on cores 4–5. Latency
+stays near 12 ms from 32 to 128 threads for the blind write, so one process does not saturate the
+cluster.
 
 | shape | threads | transactions/s | p50 ms | p99 ms |
 |---|---:|---:|---:|---:|
@@ -212,7 +218,22 @@ blind write, so one process does not saturate the cluster.
 | readwrite | 32 | 1,163 | 26.70 | 48.13 |
 | readwrite | 128 | 2,097 | 58.64 | 97.42 |
 
-All thread counts (1–128) are in `data/commit-ceiling.jsonl`.
+Then P client processes of 120 threads each on cores 4–7 (rates summed, the worst process's latency).
+The rate stops rising at 4 processes; this is the ceiling.
+
+| shape | processes | transactions/s | p50 ms | p99 ms |
+|---|---:|---:|---:|---:|
+| write | 1 | 7,937 | 14.74 | 24.16 |
+| write | 2 | 13,424 | 16.85 | 37.99 |
+| write | 4 | 16,038 | 28.64 | 68.26 |
+| write | 8 | 16,199 | 57.00 | 184.08 |
+| readwrite | 1 | 3,516 | 33.19 | 52.93 |
+| readwrite | 2 | 5,055 | 44.45 | 100.89 |
+| readwrite | 4 | 5,856 | 83.53 | 180.43 |
+| readwrite | 8 | 5,498 | 180.64 | 531.42 |
+
+All rows are in `data/commit-ceiling.jsonl`. A first multi-process pass ran while another track's
+build held the desk at load 118; it was discarded and run again on a quiet desk (load 4).
 
 ## Method
 
@@ -232,12 +253,29 @@ All thread counts (1–128) are in `data/commit-ceiling.jsonl`.
 - **Fly shared-cpu-1x.** The quota is `CPUQuota=6.25%` with `CPUQuotaPeriodSec=80ms` on the whole unit,
   so the libfdb_c network thread shares it. The 5 s initial burst of a real machine is not emulated.
 
+## Re-run
+
+The scripts expect the lab (`~/.local/state/hidama-lab`: cluster file, pinned guest ELF, desk lock)
+and keep their own state in `~/.local/state/t5-sizing`; `T5_*` variables override the paths.
+
+```sh
+FORK=<datasource-foundationdb at 9bae96a> ./build.sh bin
+SEED_ZONES=$(seq -s, 9001 9060) <fork .#seed>/bin/seed <cluster-file> <mjc_world_guest.elf>
+for zone in $(seq 9001 9060); do bin/seed_players <cluster-file> "$zone" 1000 12; done
+./run_bodies.sh bin/tick_cost <mjc_world_guest.elf>
+./run_all_players.sh <fork .#netphys-loadclient>/bin/netphys_loadclient
+./run_commit_ceiling.sh bin/commit_ceiling
+python3 analyze.py
+```
+
 ## Provenance
 
 - netphysd: `/nix/store/idpcwkydxz34lh74df57lz3cnncpna6f-foundationdb-vsekai-netphysd-8.0.1`, fork
   `9bae96a` (the lab's build); libfdb_c 8.0 API 800 from
   `/nix/store/qj0wrsv1523h4h5x1a3sspd6v3k2f4c3-foundationdb-vsekai-8.0.1`.
-- Load client: `netphys_loadclient` from datasource-foundationdb PR #63 at `a8e5e24f27`.
+- Load client: `netphys_loadclient` from datasource-foundationdb PR #63 at `a8e5e24f27`, built with
+  the system g++ 13 from the PR's sources (the PR's later commits change only the self-test's
+  accounting and its diagnostics).
 - `tick_cost`, `commit_ceiling`, `seed_players`: `build.sh` (GCC 16.2.0, glibc 2.44; a musl build of
   `tick_cost` runs 10–15 % faster, as FlowRV's floating point goes through libc).
 - Desk: AMD Ryzen 7 3800X, WSL2, 8 vCPUs (`data/bodies-env.txt`).
