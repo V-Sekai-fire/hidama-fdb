@@ -29,6 +29,9 @@ Node `replica-bootstrap`, with gold, invariant, planted-false control and seeded
   gives the shortest one.
 * fuzz — on the seeded corpus replicas bootstrap from checkpoints, catch up op by op, start again
   after falling behind, and start after takeovers, and the control falls out of sync.
+
+Node `replica-bootstrap-pins` pins the shortest counterexample of the replica that starts from the
+seed.
 -/
 namespace Hidama.System
 
@@ -162,5 +165,20 @@ def replicaBootstrapNode (seedVerdict : Verdict) : SysNode :=
       require (afterOwning > 0) "no node started as a new replica after it stopped owning on the corpus"
       require (unsynced > 0) "the replica that starts from the seed never fell out of sync on the corpus"
       pure s!"{scheduleCorpus.length} schedules, {syncs.length} replica syncs: {fromCheckpoint} from a checkpoint, {caughtUp} op by op, {fellBehind} after falling behind, {afterOwning} after owning; the control falls out of sync on {unsynced}" } }
+
+/-! ## replica-bootstrap-pins -/
+
+/-- The shortest counterexample of the replica that starts from the seed, from the breadth-first
+    search of the bootstrap scope; Plausible's shrink at seed 0x5EED is the same 9 steps. A claims
+    the island and commits ticks 1 and 2; the checkpoint at tick 2 trims tick 1's op. B reads tick 2
+    as a new replica and starts from the seed, so it cannot replay tick 1 and stays behind. -/
+def pinnedSeedReplica : String :=
+  "[tick(A) deliver(0) deliver(0) tick(A) deliver(0) deliver(0) tick(A) deliver(0) tick(B)]"
+
+def replicaBootstrapPins : List Pin := [
+  { name := "replica that starts from the seed", config := seedReplicaConfig, violated := (·.replicaUnsynced),
+    schedule := pinnedSeedReplica, correct := replicaBootstrapConfig }]
+
+def replicaBootstrapPinsNode : SysNode := pinsNode "replica-bootstrap-pins" ["replica-bootstrap"] replicaBootstrapPins
 
 end Hidama.System
