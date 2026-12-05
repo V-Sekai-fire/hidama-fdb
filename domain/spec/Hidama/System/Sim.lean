@@ -16,7 +16,9 @@ request: commit while it holds the lease, claim when the lease is free, expired 
 ghosts (`missThreshold > 0`) a node without a world reads the island on each of its ticks; a read
 that sees the owner, epoch and tick of its last read is a miss, and once the misses reach the
 threshold while the lease is another node's and live, the rules send a takeover. A read that fails
-because the node is cut neither counts nor resets. `begin`
+because the node is cut neither counts nor resets. With a speculative chain (`chainDepth > 1`) an
+owner's world keeps stepping while its commit is pending: it holds up to `chainDepth` staged ticks
+and sends the oldest, one commit at a time. `begin`
 runs on the live store at the tick; the commit is a separate event, so other commits interleave and
 the read set is validated for real. A reply that never arrives, or arrives after the node gave up
 waiting, leaves the node to time out and act on a stale view — the stale writes the fence must stop.
@@ -60,10 +62,11 @@ structure Attempt where
   payload  : Payload
   deriving Repr, DecidableEq
 
-/-- A node. `worldUp` to `attempt` are an owner loop's world: whether it runs, the epoch it holds, the
-    payloads it has stepped through, how many turns it stepped, and its unresolved attempt. The last
-    two are a ghost's: the owner, epoch and tick its last successful read saw, and its misses,
-    counted up to the threshold. -/
+/-- A node. `worldUp` to `ahead` are an owner loop's world: whether it runs, the epoch it holds, the
+    payloads it has stepped through, how many turns it stepped, its oldest unresolved attempt (the
+    one it sends), and the attempts it staged behind that one, oldest first. The last two are a
+    ghost's: the owner, epoch and tick its last successful read saw, and its misses, counted up to
+    the threshold. -/
 structure NodeState where
   id       : Nat
   up       : Bool := true
@@ -79,8 +82,13 @@ structure NodeState where
   applied  : List Payload := []
   turns    : Nat := 0
   attempt  : Option Attempt := none
+  ahead    : List Attempt := []
   observed : Option (Nat × Nat × Nat) := none
   misses   : Nat := 0
+
+/-- The oldest unresolved attempt resolved: the next staged one becomes the one the node sends. -/
+def NodeState.resolveOldest (node : NodeState) : NodeState :=
+  { node with attempt := node.ahead.head?, ahead := node.ahead.tail }
 
 /-- How a node's transaction driver treats a `commitUnknown` reply. `reread` believes nothing and
     reads the island again before it acts. `countAsSuccess` is a planted-false control: it takes its
@@ -324,11 +332,11 @@ def refusedCommit (cfg : SimConfig) (s : SimState) (index : Nat) (request : List
     let refreshed := s.node index
     match ownCommit, cfg.ownerLoop.runsWorld with
     | true, _ =>
-      s.setNode index { refreshed with attempt := none, believed := refreshed.believed ++
+      s.setNode index { refreshed.resolveOldest with believed := refreshed.believed ++
         [({ island := cfg.island, writer := node.id, epoch, tick := prevTick + 1,
             payload := payloadOfRequest request } : LogEntry)] }
     | false, true =>
-      let dropped := s.setNode index { refreshed with worldUp := false, applied := [], attempt := none }
+      let dropped := s.setNode index { refreshed with worldUp := false, applied := [], attempt := none, ahead := [] }
       match refreshed.worldUp with
       | true => dropped.note cfg fun _ => .world node.id false 0 []
       | false => dropped
@@ -348,12 +356,13 @@ def sendAttempt (cfg : SimConfig) (s : SimState) (index : Nat) (attempt : Attemp
   | .denied _ => refusedCommit cfg s index request begun none
   | _ => settleBegin cfg s index request none begun
 
-/-- `LEASE_CONFLICT` on an owner's tick commit: the in-memory tick stays. `resendSameAttempt` keeps the
-    staged attempt for its next turn; the other loops drop it and step again. -/
+/-- `LEASE_CONFLICT` on an owner's tick commit: the in-memory tick stays. `resendSameAttempt` keeps its
+    staged attempts and sends the oldest again on its next turn; the other loops drop them and step
+    again. -/
 def leaseConflict (cfg : SimConfig) (node : NodeState) : NodeState :=
   match cfg.ownerLoop with
   | .resendSameAttempt => node
-  | _ => { node with attempt := none }
+  | _ => { node with attempt := none, ahead := [] }
 
 /-- A wait that gave up, with the commit possibly still in flight. A node without a world, or one
     waiting on a claim, reads the island again; an owner's tick commit takes it as `LEASE_CONFLICT`. -/
@@ -362,14 +371,30 @@ def timedOut (cfg : SimConfig) (node : NodeState) : NodeState :=
   | true => leaseConflict cfg node
   | false => { node with view := [] }
 
-/-- One turn of an owner loop. With a world the node commits a tick: `resendSameAttempt` sends its
-    staged attempt again, and otherwise the world steps and stages a new attempt at the in-memory
-    tick. Without a world the node only claims; one fenced out of a lease that still names it waits
-    for the TTL. -/
+/-- The world steps once more while its staged attempts are unresolved, when the chain has room: the
+    new attempt commits from the tick after the last staged one, under the same epoch. At depth 1
+    there is never room, so the world waits for each commit. -/
+def stageBehind (cfg : SimConfig) (s : SimState) (index : Nat) : SimState :=
+  let node := s.node index
+  let unresolved := node.attempt.toList.length + node.ahead.length
+  match node.worldUp, (node.attempt.toList ++ node.ahead).getLast?, decide (unresolved < cfg.chainDepth) with
+  | true, some last, true =>
+    let payload : Payload := { node := node.id, turn := node.turns + 1 }
+    let attempt : Attempt := { epoch := last.epoch, prevTick := last.prevTick + 1, payload }
+    let s := s.setNode index { node with turns := payload.turn, applied := node.applied ++ [payload],
+                                         ahead := node.ahead ++ [attempt] }
+    s.note cfg fun _ => .stage node.id (attempt.prevTick + 1) payload unresolved
+  | _, _, _ => s
+
+/-- One turn of an owner loop. With a world the node commits a tick: with an unresolved attempt the
+    world stages one more tick if the chain has room and the node sends the oldest attempt again
+    (only `resendSameAttempt` keeps one between turns); with none the world steps and stages a new
+    attempt at the in-memory tick. Without a world the node only claims; one fenced out of a lease
+    that still names it waits for the TTL. -/
 def ownerTurn (cfg : SimConfig) (s : SimState) (index : Nat) (node : NodeState) : SimState :=
-  match node.worldUp, cfg.ownerLoop, node.attempt with
-  | true, .resendSameAttempt, some attempt => sendAttempt cfg s index attempt
-  | true, _, _ =>
+  match node.worldUp, node.attempt with
+  | true, some attempt => sendAttempt cfg (stageBehind cfg s index) index attempt
+  | true, none =>
     match queryAll (decisionDb cfg node) "send_commit" 3 with
     | none => s.addError "send_commit"
     | some ([_, epoch, prevTick] :: _) =>
@@ -383,7 +408,7 @@ def ownerTurn (cfg : SimConfig) (s : SimState) (index : Nat) (node : NodeState) 
         sendAttempt cfg s index attempt
       | _, _ => s.addError "send_commit decode"
     | some _ => s.addError "a world whose view does not hold the lease"
-  | false, _, _ =>
+  | false, _ =>
     match chooseRequest cfg node with
     | .send request => if isTickCommit request then s else issue cfg s index request
     | .idle => s
@@ -407,6 +432,8 @@ def tickNode (cfg : SimConfig) (s : SimState) (index : Nat) : SimState :=
   match node.up, node.waiting, node.cut with
   | false, _, _ => s.setNode index clocked
   | true, true, _ =>
+    let s := stageBehind cfg (s.setNode index clocked) index
+    let clocked := s.node index
     if clocked.waited + 1 ≥ cfg.timeoutTicks then
       (s.setNode index (timedOut cfg { clocked with waiting := false, waited := 0 })).note cfg fun _ =>
         .timeout node.id node.sequence
@@ -443,7 +470,7 @@ def releaseNode (cfg : SimConfig) (s : SimState) (index : Nat) : SimState :=
     match queryAll (decisionDb cfg node) "send_release" 2 with
     | none => s.addError "send_release"
     | some ([island, epoch] :: _) =>
-      let s := s.setNode index { node with worldUp := false, applied := [], attempt := none }
+      let s := s.setNode index { node with worldUp := false, applied := [], attempt := none, ahead := [] }
       let s := match node.worldUp with
         | true => s.note cfg fun _ => .world node.id false 0 []
         | false => s
@@ -510,8 +537,8 @@ def takeWorld (cfg : SimConfig) (s : SimState) (index : Nat) (node : NodeState) 
   match recordOfFacts view with
   | some r =>
     let applied := (s.log.filter (·.tick ≤ r.tick)).map (·.payload)
-    (s.setNode index { node with view, worldUp := true, epoch := r.lease.epoch, attempt := none, applied,
-                                 observed := none, misses := 0 }).note cfg
+    (s.setNode index { node with view, worldUp := true, epoch := r.lease.epoch, attempt := none, ahead := [],
+                                 applied, observed := none, misses := 0 }).note cfg
       fun _ => .world node.id true r.lease.epoch applied
   | none => s.addError "claim view decode"
 
@@ -532,7 +559,7 @@ def receive (cfg : SimConfig) (s : SimState) (destination sequence : Nat) (reque
           settled.believed ++ [{ island := r.lease.island, writer := node.id, epoch := r.lease.epoch,
                                  tick := r.tick, payload := payloadOfRequest request }]
         | _, _ => settled.believed
-      s.setNode index { settled with view, believed, attempt := none }
+      s.setNode index { settled.resolveOldest with view, believed }
     match cfg.ownerLoop.runsWorld, outcome, cfg.unknownHandling with
     | false, .committed, _ => believe view
     | false, .unknown, .countAsSuccess => believe (expectedView cfg node.view request)
@@ -582,7 +609,7 @@ def SimState.step (cfg : SimConfig) (s : SimState) (step : Step) : SimState :=
     let crashed := (s.node (node % cfg.nodeCount))
     let s := updateNode cfg s node fun n =>
       { n with up := false, view := [], waiting := false, waited := 0, worldUp := false, applied := [], attempt := none,
-               observed := none, misses := 0 }
+               ahead := [], observed := none, misses := 0 }
     match crashed.worldUp with
     | true => s.note cfg fun _ => .world crashed.id false 0 []
     | false => s
@@ -608,9 +635,10 @@ def noUnknownCountedAsSuccess (s : SimState) : Bool :=
     still holds. -/
 def noFalseFence (s : SimState) : Bool := s.verdicts.all fun v => !v.fenced || !v.leaseHeld
 
-/-- The owner's world has stepped through the durable log and at most its one staged attempt, so a
-    hot ghost that replays the log stays with it. Only the staged attempt is pending: the owner still
-    resolves it. A commit whose transaction the owner destroyed is not. The FDB client fences a
+/-- The owner's world has stepped through the durable log and its unresolved staged attempts, so the
+    k-th committed tick is the k-th staged tick, and a hot ghost that replays the log stays with it.
+    Only the staged attempts are pending: the owner still resolves them, oldest first, and the oldest
+    may have landed already. A commit whose transaction the owner destroyed is not. The FDB client fences a
     commit it gave up on with a conflicting dummy commit before it reports 1021, but netphysd's 5 s
     timeout destroys the transaction with no fence, so that commit can still land later or die
     silently (by a conflict, the 5 s version window or a recovery), and the owner learns neither.
@@ -624,7 +652,8 @@ def appliedMatchesLog (s : SimState) : Bool :=
     let stored := recordOfStore s.store s.island
     s.nodes.all fun node =>
       let owner := node.worldUp && stored.any fun r => r.lease.owner == node.id && r.lease.epoch == node.epoch
-      !owner || node.applied == logged || node.attempt.any fun a => node.applied == logged ++ [a.payload]
+      let staged := (node.attempt.toList ++ node.ahead).map (·.payload)
+      !owner || (List.range (staged.length + 1)).any fun landed => node.applied == logged ++ staged.drop landed
 
 /-- The k-th committed tick is the k-th tick the owner's world staged: each logged payload is the
     payload the owner's world stepped at that position. `appliedMatchesLog` implies it; it is the
@@ -690,9 +719,14 @@ def digestNode (acc : UInt64) (n : NodeState) : UInt64 :=
   let a := digestLog (digestFacts (digestNat (digestNat a n.waited) n.sequence) n.view) n.believed
   let a := n.applied.foldl digestPayload (digestNat (digestNat (digestBool a n.worldUp) n.epoch) n.applied.length)
   let a := digestNat a n.turns
+  let digestAttempt (b : UInt64) (attempt : Attempt) : UInt64 :=
+    digestPayload (digestNat (digestNat b attempt.epoch) attempt.prevTick) attempt.payload
   let a := match n.attempt with
     | none => fnvB a 0
-    | some attempt => digestPayload (digestNat (digestNat (fnvB a 1) attempt.epoch) attempt.prevTick) attempt.payload
+    | some attempt => digestAttempt (fnvB a 1) attempt
+  let a := match n.ahead with
+    | [] => a
+    | ahead => ahead.foldl digestAttempt (digestNat (fnvB a 2) ahead.length)
   match n.observed with
   | none => a
   | some (owner, epoch, tick) => digestNat (digestNat (digestNat (digestNat a owner) epoch) tick) n.misses
