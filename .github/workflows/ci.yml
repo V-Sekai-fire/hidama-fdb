@@ -25,9 +25,9 @@ jobs:
         if: ${{ !cancelled() }}
         run: nix develop --command bash -lc 'cd domain/spec && lake exe store-corpus .lake/store-tuple-v1.txt && diff -u corpus/store-tuple-v1.txt .lake/store-tuple-v1.txt'
 
-  # The witness-DAG executables (four-check gates for FlowRV, SMP, RVWMO, RelEngine and the system
-  # slice). Each runs as its own step so a red gate names itself; the system witnesses build in a
-  # separate step after the baseline gates have run.
+  # The witness-DAG executables (four-check gates for FlowRV, SMP, RVWMO, RelEngine, the system
+  # slice and the fenced takeover). Each runs as its own step so a red gate names itself; the system
+  # and takeover witnesses build in separate steps after the baseline gates have run.
   witnesses:
     runs-on: ubuntu-latest
     steps:
@@ -48,6 +48,14 @@ jobs:
         run: nix develop --command bash -lc 'cd domain/spec && lake build system-witnesses'
       - name: System witnesses
         run: nix develop --command bash -lc 'cd domain/spec && lake exe system-witnesses'
+      # Runs even when the system witnesses are red, so each red gate names itself.
+      - name: Build the takeover witnesses
+        if: ${{ !cancelled() }}
+        run: nix develop --command bash -lc 'cd domain/spec && lake build takeover-witnesses'
+      - name: Takeover witnesses
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        run: nix develop --command bash -lc 'cd domain/spec && lake exe takeover-witnesses'
 
   # The local lab (lab/): its scripts pass shellcheck and its systemd user units verify. Neither
   # needs the flake, so this job uses the runner's own shellcheck and systemd.
@@ -55,12 +63,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Keep Windows account names out of the lab
+      - name: Keep Windows account names out of the repository
         run: |
-          # The repository is public and a Windows profile path names an account, so the lab finds such
-          # paths at run time. Only file:line is printed, so the log does not repeat the name.
-          if git grep -n -I -i -E '([a-z]:|/mnt/[a-z])[\\/]+users[\\/]+[a-z0-9_]' -- lab | cut -d: -f1,2 | grep .; then
-            echo "::error::a Windows profile path is in lab/ (see the lines above)"
+          # The repository is public and a Windows profile path names an account, so scripts find such
+          # paths at run time and docs write a placeholder. Only file:line is printed, so the log does not
+          # repeat the name.
+          if git grep -n -I -i -E '([a-z]:|/mnt/[a-z])[\\/]+users[\\/]+[a-z0-9_]' -- . | cut -d: -f1,2 | grep .; then
+            echo "::error::a Windows profile path is in the repository (see the lines above)"
             exit 1
           fi
       - name: Shellcheck the lab scripts

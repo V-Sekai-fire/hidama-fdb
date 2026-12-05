@@ -1,0 +1,284 @@
+import Hidama.System.Takeover
+/-!
+# hidama — the schedules file (`corpus/system-schedules-v1.txt`)
+
+The schedules the fork's C++ gates replay through a fault-injecting `MemTxn`: every pinned
+counterexample under its control and under its correct configuration, and the takeover's
+known-answer schedules, each with the trace of its recorded run. `system-witnesses --write <path>`
+writes the file; a plain run regenerates it and fails when the committed file differs, so the file
+cannot drift from the model. The header of the file states format 1.
+-/
+namespace Hidama.System
+
+open Hidama.RelEngine (Fact Rule)
+open Hidama.IslandLease (Op)
+open Hidama.Storage (Store)
+
+/-- A schedule under one configuration, as one block of the file. -/
+structure ScheduleCase where
+  name     : String
+  about    : String
+  config   : SimConfig
+  schedule : String
+
+/-! ## The configuration line -/
+
+def sameRules (left right : List Rule) : Bool :=
+  left.length == right.length && (left.zip right).all fun (a, b) =>
+    a.head == b.head && a.body == b.body && a.varCount == b.varCount
+
+/-- The fence, release and takeover modes of a lease program, found by comparing its rules with every
+    `leaseProgram`, so the line names what the configuration runs. -/
+def programModes (program : Program) : Option (String × String × String) :=
+  let fences := [(Fence.ownerAndEpoch, "owner-and-epoch"), (Fence.removed, "removed")]
+  let releases := [(ReleaseMode.monotone, "monotone"), (ReleaseMode.resetsToOne, "resets-to-one")]
+  let takeovers := [(TakeoverMode.bumpsEpoch, "bumps-epoch"), (TakeoverMode.keepsEpoch, "keeps-epoch")]
+  let combinations := fences.flatMap fun fence => releases.flatMap fun release => takeovers.map (fence, release, ·)
+  (combinations.find? fun (fence, release, takeover) =>
+    sameRules program.rules (leaseProgram fence.1 release.1 takeover.1).rules).map
+    fun (fence, release, takeover) => (fence.2, release.2, takeover.2)
+
+def ownerLoopName : OwnerLoop → String
+  | .noWorld => "none"
+  | .netphysdToday => "netphysd-today"
+  | .recognizeAnyAttempt => "recognize-any-attempt"
+  | .resendSameAttempt => "resend-same-attempt"
+
+def unknownName : UnknownHandling → String
+  | .reread => "reread"
+  | .countAsSuccess => "count-as-success"
+  | .replay => "replay"
+  | .replayRecognizingOwnCommit => "replay-recognizing-own-commit"
+
+def configLine (cfg : SimConfig) : Except String String := do
+  let some (fence, release, takeover) := programModes cfg.program
+    | throw "a configuration whose rules are no leaseProgram"
+  let ghosts := sameRules cfg.decisionRules ghostNodeRules
+  unless ghosts == decide (cfg.missThreshold > 0) && (ghosts || sameRules cfg.decisionRules nodeRules) do
+    throw "a configuration whose node rules do not match its miss threshold"
+  pure ("\t".intercalate ["config", s!"nodes={cfg.nodeCount}", s!"island={cfg.island}", s!"ttl={cfg.ttl}",
+    s!"timeout={cfg.timeoutTicks}", s!"owner-loop={ownerLoopName cfg.ownerLoop}",
+    s!"unknown={unknownName cfg.unknownHandling}", s!"fence={fence}", s!"release={release}",
+    s!"takeover={takeover}", s!"miss-threshold={cfg.missThreshold}"])
+
+/-! ## The trace -/
+
+/-- The stored island as fields: `owner= epoch= expiry=`, or `lease=absent` once a release that resets
+    the epoch has cleared the lease (fork `main`'s `leaseRelease` clears the key), then `tick=`. -/
+def islandFields (island : List Fact) : Except String (List String) := do
+  let some state := island.find? (·.rel == "state") | throw "an island without its tick"
+  let [_, tick] := state.args | throw s!"a malformed tick {state.args}"
+  let lease ← match island.find? (·.rel == "lease") with
+    | some lease =>
+      match lease.args with
+      | [_, owner, epoch, expiry] => pure [s!"owner={owner}", s!"epoch={epoch}", s!"expiry={expiry}"]
+      | args => throw s!"a malformed lease {args}"
+    | none => pure ["lease=absent"]
+  pure (lease ++ [s!"tick={tick}"])
+
+/-- A payload as `<node>/<turn>`. -/
+def payloadText (payload : Payload) : String := s!"{payload.node}/{payload.turn}"
+
+/-- A request as its op and arguments, in netphys call order. -/
+def opFields (request : List Fact) : Except String (List String) :=
+  let payload := match payloadOfRequest request with
+    | { node := 0, .. } => []
+    | payload => [s!"payload={payloadText payload}"]
+  match opOfRequest request with
+  | some (.claim me now ttl) => pure ["claim", s!"me={me}", s!"now={now}", s!"ttl={ttl}"]
+  | some (.renew me e now ttl) => pure ["renew", s!"me={me}", s!"epoch={e}", s!"now={now}", s!"ttl={ttl}"]
+  | some (.transfer frm dst e now ttl) =>
+    pure ["transfer", s!"from={frm}", s!"to={dst}", s!"epoch={e}", s!"now={now}", s!"ttl={ttl}"]
+  | some (.commit me e prevTick now ttl) =>
+    pure (["commit", s!"me={me}", s!"epoch={e}", s!"prev-tick={prevTick}", s!"now={now}", s!"ttl={ttl}"] ++ payload)
+  | some (.release me e) => pure ["release", s!"me={me}", s!"epoch={e}"]
+  | some (.takeover me o e t now ttl) =>
+    pure ["takeover", s!"me={me}", s!"owner={o}", s!"epoch={e}", s!"tick={t}", s!"now={now}", s!"ttl={ttl}"]
+  | none => throw "a request that is no lease op"
+
+def toldName : ReplyOutcome → String
+  | .committed => "committed"
+  | .conflict => "conflict"
+  | .unknown => "unknown"
+
+def storedName : StoreOutcome → String
+  | .applied => "applied"
+  | .conflict => "conflict"
+  | .lost => "lost"
+
+def flag (value : Bool) : String := if value then "1" else "0"
+
+/-- Transaction ids `t1`, `t2`, … in begin order: a begun transaction by its node and sequence, and
+    the last refused one of each node, which a verdict names. -/
+structure TxnNames where
+  count   : Nat := 0
+  begun   : List ((Nat × Nat) × Nat) := []
+  refused : List (Nat × Nat) := []
+
+def TxnNames.name (names : TxnNames) (node sequence : Nat) : Except String String :=
+  match names.begun.lookup (node, sequence) with
+  | some id => pure s!"t{id}"
+  | none => throw s!"no begin for node {node}, request {sequence}"
+
+def TxnNames.retry (names : TxnNames) (node : Nat) : Option Nat → Except String (List String)
+  | none => pure []
+  | some sequence => do pure [s!"retry={← names.name node sequence}"]
+
+/-- The lines of a recorded run's trace. -/
+def traceLines (trace : Array TraceEvent) : Except String (List String) := do
+  let mut names : TxnNames := {}
+  let mut lines : Array String := #[]
+  for event in trace do
+    match event with
+    | .step step => lines := lines.push s!"step\t{renderStep step}"
+    | .read node (some island) misses =>
+      lines := lines.push ("\t".intercalate (["read", toString node, "ok"] ++ (← islandFields island) ++ [s!"misses={misses}"]))
+    | .read node none misses => lines := lines.push ("\t".intercalate ["read", toString node, "failed", s!"misses={misses}"])
+    | .begin node sequence request retry =>
+      let id := names.count + 1
+      let retried ← names.retry node retry
+      names := { names with count := id, begun := ((node, sequence), id) :: names.begun }
+      lines := lines.push ("\t".intercalate (["begin", s!"t{id}", toString node] ++ (← opFields request) ++ retried))
+    | .refused node request retry =>
+      let id := names.count + 1
+      let retried ← names.retry node retry
+      names := { names with count := id, refused := (node, id) :: names.refused.filter (·.1 != node) }
+      lines := lines.push ("\t".intercalate (["refused", s!"t{id}", toString node] ++ (← opFields request) ++ retried))
+    | .commit node sequence stored told island =>
+      lines := lines.push ("\t".intercalate
+        (["commit", ← names.name node sequence, storedName stored, toldName told] ++ (← islandFields island)))
+    | .dropCommit node sequence => lines := lines.push s!"drop\t{← names.name node sequence}\tcommit"
+    | .dropReply node sequence => lines := lines.push s!"drop\t{← names.name node sequence}\treply"
+    | .reply node sequence told received =>
+      lines := lines.push
+        s!"reply\t{← names.name node sequence}\t{toldName told}\t{if received then "received" else "ignored"}"
+    | .timeout node sequence => lines := lines.push s!"timeout\t{← names.name node sequence}\t{node}"
+    | .verdict node fenced leaseHeld =>
+      let some id := names.refused.lookup node | throw s!"a verdict with no refused commit of node {node}"
+      lines := lines.push
+        s!"verdict\tt{id}\t{if fenced then "fenced" else "own-commit"}\tlease-held={flag leaseHeld}"
+    | .world node true epoch applied =>
+      lines := lines.push s!"world\t{node}\ttake\tepoch={epoch}\tapplied={",".intercalate (applied.map payloadText)}"
+    | .world node false _ _ => lines := lines.push s!"world\t{node}\tdrop"
+  return lines.toList
+
+/-! ## Blocks and the file -/
+
+def blockLines (case : ScheduleCase) : Except String (List String) := do
+  let some sched := Sched.parse case.schedule | throw s!"the {case.name} schedule does not parse"
+  let run := ({ case.config with record := true } : SimConfig).run sched.steps
+  unless run.errors.isEmpty do throw s!"the {case.name} run has evaluation errors {run.errors}"
+  let islandOf (store : Store) := islandFacts leaseSchema store (toString case.config.island)
+  let start ← islandFields (islandOf case.config.initial.store)
+  let final ← islandFields (islandOf run.store)
+  let expect := match run.brokenProperties with
+    | [] => "expect\tsafe"
+    | broken => "\t".intercalate ("expect" :: "broken" :: broken)
+  let logLines := run.log.map fun entry =>
+    "\t".intercalate (["log", s!"writer={entry.writer}", s!"epoch={entry.epoch}", s!"tick={entry.tick}"] ++
+      (if entry.payload.node == 0 then [] else [s!"payload={payloadText entry.payload}"]))
+  pure ([s!"schedule\t{case.name}", s!"about\t{case.about}", ← configLine case.config, expect,
+      "\t".intercalate ("steps" :: sched.steps.map renderStep),
+      "\t".intercalate ("start" :: start)] ++
+    (← (traceLines run.trace).mapError (s!"the {case.name} trace: " ++ ·)) ++
+    ["\t".intercalate ("record" :: final)] ++ logLines ++ ["end"])
+
+/-- A pin's name as a block name: lower case, words joined by `-`. -/
+def slug (text : String) : String :=
+  let spaced := String.ofList ((text.toLower.toList.filter (· ≠ '\'')).map fun c => if c.isAlphanum then c else ' ')
+  "-".intercalate ((spaced.splitOn " ").filter (· ≠ ""))
+
+/-- Each pin under its control and under its correct configuration. -/
+def pinCases (pin : Pin) : List ScheduleCase :=
+  [{ name := s!"{slug pin.name}/control", config := pin.config, schedule := pin.schedule,
+     about := s!"the pinned counterexample of {pin.name}, under the control" },
+   { name := s!"{slug pin.name}/correct", config := pin.correct, schedule := pin.schedule,
+     about := s!"the pinned counterexample of {pin.name}, under its correct configuration" }]
+
+def takeoverCases : List ScheduleCase := [
+  { name := "takeover/live-lease", config := takeoverConfig, schedule := liveTakeover,
+    about := "B takes the island over at its third read while A's lease is live; A's next commit is fenced" },
+  { name := "takeover/cut-ghost", config := takeoverConfig, schedule := cutGhost,
+    about := "B's read fails before its second and its third successful read; a failed read neither counts nor resets, so B sends its takeover at its third successful read" },
+  { name := "takeover/overtaken", config := takeoverConfig, schedule := overtakenTakeover,
+    about := "A commits its next tick while B's takeover is in flight, so the takeover conflicts" }]
+
+def scheduleCases : List ScheduleCase := (pins ++ takeoverPins).flatMap pinCases ++ takeoverCases
+
+def scheduleHeader : List String := [
+  "# hidama system schedules, format 1. Generated by `lake exe system-witnesses --write corpus/system-schedules-v1.txt`",
+  "# from the Lean spec; do not edit. `lake exe system-witnesses` fails when this file differs from what it generates.",
+  "# Fields are separated by tabs: positional fields first, then key=value fields. A reader skips line kinds and keys",
+  "# it does not know; a change that breaks a reader is format 2 in a new file.",
+  "# A block is one schedule under one configuration, from `schedule <name>` to `end`:",
+  "#   about, config, expect safe | expect broken <property>..., steps (the model's scheduler steps), start (the stored",
+  "#   record before the first step), the trace, record (the stored record after the last step), log writer= epoch=",
+  "#   tick= [payload=] (one line per committed tick, in store order; payload= when the commit carried one).",
+  "# Nodes are numbers (1 is A in the steps); owner 0 is nobody; a payload is <node>/<turn>; transactions are t1, t2, ...",
+  "# per block, in begin order, refused ones included. An island is owner= epoch= expiry= tick=, or lease=absent tick=",
+  "# once a release under release=resets-to-one has cleared the lease key (as fork main's leaseRelease does); start,",
+  "# record, read and commit lines all write it so. The trace has a `step` line per step, then the events it caused,",
+  "# in order:",
+  "#   read <node> ok owner= epoch= expiry= tick= misses=   a ghost's read; misses are counted up to miss-threshold",
+  "#   read <node> failed misses=                          the node is cut: the read fails and the count stays",
+  "#   begin <txn> <node> <op> <args> [retry=<txn>]        read the store here, the guard passed: in flight",
+  "#   refused <txn> <node> <op> <args> [retry=<txn>]      the guard failed here: nothing written",
+  "#   commit <txn> applied|conflict|lost committed|conflict|unknown owner= epoch= expiry= tick=",
+  "#                                                       what the store did, what the node was told, the record after",
+  "#   drop <txn> commit|reply                             the commit never reaches the store, or the reply never reaches the node",
+  "#   reply <txn> committed|conflict|unknown received|ignored",
+  "#   timeout <txn> <node>                                the node stopped waiting; the commit can still land later",
+  "#   verdict <txn> fenced|own-commit lease-held=0|1      the driver's conclusion on a refused tick commit",
+  "#   world <node> take epoch= applied=<payload,...> | world <node> drop",
+  "# Ops, in netphys call order: claim me= now= ttl= (leaseClaim); commit me= epoch= prev-tick= now= ttl= [payload=]",
+  "#   (leaseCommitTick); takeover me= owner= epoch= tick= now= ttl= (leaseTakeover); release me= epoch= (leaseRelease).",
+  "#   retry= marks the in-call replay after a 1021: the same call, a new transaction.",
+  "# A replay injects drop, lost (a 1021 that did not apply), told unknown (a 1021) and timeout; the code must produce",
+  "#   refused, applied, conflict (a 1020 from read-set validation), the record after each commit and the verdicts."]
+
+def scheduleText : Except String String := do
+  let blocks ← scheduleCases.mapM blockLines
+  pure ("\n".intercalate (scheduleHeader ++ blocks.flatten) ++ "\n")
+
+/-- The first line where two texts differ, with both versions. -/
+def firstDifference (expected actual : String) : Option (Nat × String × String) :=
+  let left := expected.splitOn "\n"
+  let right := actual.splitOn "\n"
+  (List.range (max left.length right.length)).findSome? fun i =>
+    let a := left.getD i "<end of file>"
+    let b := right.getD i "<end of file>"
+    if a == b then none else some (i + 1, a, b)
+
+def schedulesPath : String := "corpus/system-schedules-v1.txt"
+
+def generatedSchedules : IO String :=
+  match scheduleText with
+  | .ok text => pure text
+  | .error message => throw <| IO.userError s!"the schedules file cannot be generated: {message}"
+
+/-- The committed file is what the model generates now. -/
+def schedulesCurrent : Check :=
+  { label := s!"schedules file: {schedulesPath} is what the model generates", run := do
+      let generated ← generatedSchedules
+      unless ← System.FilePath.pathExists schedulesPath do
+        throw <| IO.userError s!"{schedulesPath} is missing; write it with `lake exe system-witnesses --write {schedulesPath}`"
+      let committed ← IO.FS.readFile schedulesPath
+      match firstDifference generated committed with
+      | none => pure s!"{scheduleCases.length} blocks, {(generated.splitOn "\n").length - 1} lines, unchanged"
+      | some (line, expected, found) =>
+        throw <| IO.userError s!"line {line} differs; the model gives `{expected}`, the file has `{found}`; write it with `lake exe system-witnesses --write {schedulesPath}`" }
+
+/-- The comparison has teeth: a file with one changed line is caught. -/
+def schedulesStaleControl : Check :=
+  { label := "schedules file control: a file with one stale record line is caught", run := do
+      let generated ← generatedSchedules
+      let lines := generated.splitOn "\n"
+      match lines.findIdx? (·.startsWith "record\t") with
+      | none => throw <| IO.userError "the generated file has no record line"
+      | some index =>
+        let stale := "\n".intercalate (lines.set index (lines.getD index "" ++ "0"))
+        match firstDifference generated stale with
+        | some (line, _, _) => pure s!"caught at line {line}"
+        | none => throw <| IO.userError "a stale line was not caught" }
+
+end Hidama.System
