@@ -57,6 +57,14 @@ jobs:
       - uses: actions/checkout@v4
       - name: Shellcheck the lab scripts
         run: shellcheck -x lab/*.sh
+      - name: Lay out the netphysd slots of each lab mode
+        run: |
+          # one: one netphysd hosts every island. four: four netphysd, one island each, slot 3 on node 1, no ghosts.
+          export HIDAMA_LAB_STATE="$(mktemp -d)"
+          lab/lab.sh mode one
+          bash -c 'source lab/lab.env && [ "${LAB_NETPHYSD_NODES[*]}" = "0" ]'
+          lab/lab.sh mode four
+          bash -c 'source lab/lab.env && [ "${LAB_NETPHYSD_NODES[*]}" = "0 1 2 1" ] && [ "$LAB_GHOSTS" = 0 ]'
       - name: Verify the lab's systemd user units, as lab.sh install lays them out
         run: |
           # systemd-analyze --user needs a runtime directory, and a runner has no user session.
