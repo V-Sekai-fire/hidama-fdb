@@ -21,6 +21,14 @@ jobs:
       - uses: actions/checkout@v4
       - uses: DeterminateSystems/nix-installer-action@main
       - uses: DeterminateSystems/magic-nix-cache-action@main
+      # The failover standby is a replica; "ghost" is retired across the model. This gate keeps it from
+      # creeping back. Scoped to the model, so Zone.lean's AOI ghost rows and the lab's standbys are untouched.
+      - name: The failover model uses "replica", not the retired "ghost"
+        run: |
+          if git grep -In -i ghost -- domain/spec/Hidama/System ; then
+            echo "::error::'ghost' is retired in the failover model (domain/spec/Hidama/System); use 'replica'."
+            exit 1
+          fi
       - name: Build the Lean spec (theorems)
         run: nix develop --command bash -lc 'cd domain/spec && lake build'
       - name: Replay the ETNF golden trace (spike 5013)
