@@ -130,6 +130,7 @@
   import { cubeSandboxProbe } from "./net/probe.mjs";
   import { quatToCodes } from "./net/rot.mjs";
   import { Holds } from "./net/holds.mjs";
+  import { dropPoint, footprintRadius, shadowOpacity } from "./net/drop-preview.mjs";
   import { PosePacer } from "./net/pose-pacer.mjs";
   import { HeldCubePrediction, tickAt, positionAtTickStartUm } from "./net/held-cube-prediction.mjs";
   import { PointerVelocity } from "./net/pointer-velocity.mjs";
@@ -454,6 +455,51 @@
       : "<b>no WebTransport</b> · frozen";
     statEl.innerHTML = `islands <b>${zonesDrawn().length}</b> · cubes <b>${cubes.size}</b> · held <b>${held}</b> · ${engine.getFps().toFixed(0)} fps<br>${mode}`;
   }, 250);
+
+  // Drop preview: a blob shadow under every held cube, where the cube lands if it is let go now. The
+  // module finds the surface from the cubes alone, so no drop ray meets a shadow.
+  const SHADOW_LIFT = 0.003; // metres along the normal: clear of z-fighting, and of the grid at 1 mm
+  const CUBE_HALF_EXTENTS = { x: CUBE / 2, y: CUBE / 2, z: CUBE / 2 };
+  function dropShadowGradient() {
+    const texture = new BABYLON.DynamicTexture("dropShadowGradient", 128, scene, false);
+    const context = texture.getContext(), gradient = context.createRadialGradient(64, 64, 0, 64, 64, 64);
+    gradient.addColorStop(0, "rgba(0, 0, 0, 1)"); gradient.addColorStop(0.5, "rgba(0, 0, 0, 0.65)"); gradient.addColorStop(1, "rgba(0, 0, 0, 0)");
+    context.fillStyle = gradient; context.fillRect(0, 0, 128, 128);
+    texture.update();
+    return texture;
+  }
+  const dropShadowMaterial = new BABYLON.StandardMaterial("dropShadow", scene);
+  dropShadowMaterial.diffuseColor = BABYLON.Color3.Black(); dropShadowMaterial.disableLighting = true;
+  dropShadowMaterial.opacityTexture = dropShadowGradient();
+  const dropShadows = new Map();
+  function dropShadowFor(cubeKey) {
+    let shadow = dropShadows.get(cubeKey);
+    if (shadow) return shadow;
+    shadow = BABYLON.MeshBuilder.CreateDisc("dropShadow" + cubeKey, { radius: 1, tessellation: 48 }, scene);
+    shadow.bakeTransformIntoVertices(BABYLON.Matrix.RotationX(Math.PI / 2)); // CreateDisc faces -Z: lay it flat, facing up
+    shadow.isPickable = false;
+    shadow.material = dropShadowMaterial;
+    shadow.rotationQuaternion = BABYLON.Quaternion.Identity();
+    dropShadows.set(cubeKey, shadow);
+    return shadow;
+  }
+  const drawnCube = (box) => ({ key: box.metadata.cubeKey, position: box.position, rotation: box.rotationQuaternion, halfExtents: CUBE_HALF_EXTENTS });
+  // A camera draws after every onBeforeRender observer, the VR grip's too, so the shadows follow the
+  // poses drawn this frame.
+  scene.onBeforeCameraRenderObservable.add(() => {
+    const drawn = [...cubes.values()].filter((box) => box.isVisible), surfaces = drawn.map(drawnCube);
+    for (const shadow of dropShadows.values()) shadow.isVisible = false;
+    for (const [index, box] of drawn.entries()) {
+      const drop = box.metadata.held ? dropPoint(surfaces[index], surfaces, ground.position.y) : null;
+      if (!drop) continue;
+      const shadow = dropShadowFor(box.metadata.cubeKey), normal = new BABYLON.Vector3(drop.normal.x, drop.normal.y, drop.normal.z);
+      shadow.position.set(drop.point.x, drop.point.y, drop.point.z).addInPlace(normal.scale(SHADOW_LIFT));
+      BABYLON.Quaternion.FromUnitVectorsToRef(BABYLON.Vector3.UpReadOnly, normal, shadow.rotationQuaternion);
+      shadow.scaling.setAll(footprintRadius(surfaces[index]));
+      shadow.visibility = shadowOpacity(drop.distance);
+      shadow.isVisible = true;
+    }
+  });
 
   // WebXR immersive-VR with controller grab/throw — runs on the Steam Frame's on-device browser. The
   // grip's velocity and orientation are tracked so the streamed transform carries a throw; no local sim.
