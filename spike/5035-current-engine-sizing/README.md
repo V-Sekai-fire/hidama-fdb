@@ -277,8 +277,8 @@ python3 analyze.py
   `9bae96a` (the lab's build); libfdb_c 8.0 API 800 from
   `/nix/store/qj0wrsv1523h4h5x1a3sspd6v3k2f4c3-foundationdb-vsekai-8.0.1`.
 - Load client: `netphys_loadclient` from datasource-foundationdb PR #63 at `a8e5e24f27`, built with
-  the system g++ 13 from the PR's sources (the PR's later commits change only the self-test's
-  accounting and its diagnostics).
+  the system g++ 13 from the PR's sources (the PR's later commits change only the self-test: its
+  accounting, its diagnostics and its stub server, which `run` does not use).
 - `tick_cost`, `commit_ceiling`, `seed_players`: `build.sh` (GCC 16.2.0, glibc 2.44; a musl build of
   `tick_cost` runs 10–15 % faster, as FlowRV's floating point goes through libc).
 - Desk: AMD Ryzen 7 3800X, WSL2, 8 vCPUs (`data/bodies-env.txt`).
