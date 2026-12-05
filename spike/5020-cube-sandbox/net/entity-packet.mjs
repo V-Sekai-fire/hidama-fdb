@@ -2,7 +2,7 @@
 // spec/Hidama/EntityPacket.lean (contract-entity-packet, RFD 2442/2443). Little-endian; nothing
 // on the wire is a float. pos (Int64) and hlc (UInt64) are BigInt so the wire stays exact.
 
-import { readPropPayload } from "./entity_prop_payload.mjs";
+import { ANG_VEL_PER_RAD_PER_SECOND, readPropPayload, writePropPayload } from "./entity_prop_payload.mjs";
 
 export const SIZE = 100;
 export const PAYLOAD_OFFSET = 62;
@@ -12,7 +12,6 @@ export const PAYLOAD_LEN = SIZE - PAYLOAD_OFFSET - RESERVED_LEN; // 36
 export const OFF = {
 	GID: 0, POS: 4, VEL: 28, ACCEL: 34, HLC: 40,
 	CLASS_OWNER: 48, SUB_INDEX: 52, ROT: 56,
-	ANGVEL: PAYLOAD_OFFSET, // angular velocity claims the payload's first slot (bytes 62..67)
 	RESERVED: SIZE - RESERVED_LEN,
 };
 
@@ -23,15 +22,15 @@ export const A_MAX_UM_PER_TICK2 = 2 * V_MAX_UM_PER_TICK; // 1000000
 // rotation-vector X, swing rotation-vector Z, twist about +Y). The codes ↔ orientation math lives in
 // net/rot.mjs (a port of domain/rot/HidamaRot.lean); the codec keeps `rot` verbatim as raw Int16.
 //
-// Angular velocity rides OFF.ANGVEL (bytes 62..67) as three Int16 codes: a rotation-vector rate,
-// rad/s × ANGVEL_PER_RADPS, so ±32767 is ±~31.999 rad/s, with 1/1024 rad/s resolution.
-export const ANGVEL_PER_RADPS = 1024;
+// A prop's payload (bytes 62-97) is read and written only with net/entity_prop_payload.mjs, copied from
+// contract-entity-packet: its angular velocity, a rotation-vector rate in ANG_VEL_PER_RAD_PER_SECOND codes
+// per rad/s, and its tick. Another class's payload is not a prop's, so it carries neither.
 
 const clampI16 = (n) => (n > 32767 ? 32767 : n < -32768 ? -32768 : n);
 // Round half away from zero (mirrors predict.mjs rdiv) so quantization is deterministic and odd.
 const iround = (x) => (x >= 0 ? Math.round(x) : -Math.round(-x));
-export const quantAngVel = (radps) => clampI16(iround(radps * ANGVEL_PER_RADPS));
-export const dequantAngVel = (code) => code / ANGVEL_PER_RADPS;
+export const quantAngVel = (radps) => clampI16(iround(radps * ANG_VEL_PER_RAD_PER_SECOND));
+export const dequantAngVel = (code) => code / ANG_VEL_PER_RAD_PER_SECOND;
 
 export const Class = Object.freeze({
 	unset: 0, avatar: 1, trackedPart: 2, persona: 3, prop: 4,
@@ -46,6 +45,7 @@ export function decode(bytes) {
 	const dv = viewOf(bytes);
 	const i16 = (o) => dv.getInt16(o, true);
 	const i64 = (o) => dv.getBigInt64(o, true);
+	const prop = readPropPayload(bytes.subarray(0, SIZE)); // null unless the packet is a prop
 	return {
 		gid: dv.getUint32(OFF.GID, true),
 		posUm: [i64(OFF.POS), i64(OFF.POS + 8), i64(OFF.POS + 16)],
@@ -55,14 +55,14 @@ export function decode(bytes) {
 		classOwner: dv.getUint32(OFF.CLASS_OWNER, true),
 		subIndex: dv.getUint32(OFF.SUB_INDEX, true),
 		rot: [i16(OFF.ROT), i16(OFF.ROT + 2), i16(OFF.ROT + 4)],
-		angVel: [i16(OFF.ANGVEL), i16(OFF.ANGVEL + 2), i16(OFF.ANGVEL + 4)],
+		angVel: prop?.angVel ?? [0, 0, 0],
 		payload: bytes.slice(PAYLOAD_OFFSET, PAYLOAD_OFFSET + PAYLOAD_LEN),
-		// A prop's island tick (net/entity_prop_payload.mjs); 0 when the sender does not stamp it.
-		tick: readPropPayload(bytes.subarray(0, SIZE))?.tick ?? 0n,
+		tick: prop?.tick ?? 0n, // the island tick; 0 when the sender does not stamp it
 	};
 }
 
-/** Encode a packet to a fresh 100-byte Uint8Array. Senders zero the two reserved tail bytes. */
+/** Encode a packet to a fresh 100-byte Uint8Array. Senders zero the two reserved tail bytes. A prop's
+ *  payload is its `angVel` and `tick`, each zero when not given, whatever raw `payload` it was given. */
 export function encode(p) {
 	const b = new Uint8Array(SIZE);
 	const dv = new DataView(b.buffer);
@@ -83,12 +83,7 @@ export function encode(p) {
 	dv.setInt16(OFF.ROT + 2, p.rot[1], true);
 	dv.setInt16(OFF.ROT + 4, p.rot[2], true);
 	if (p.payload) b.set(p.payload.subarray(0, PAYLOAD_LEN), PAYLOAD_OFFSET);
-	// Angular velocity overlays the payload's first slot after any raw payload bytes are laid down.
-	if (p.angVel) {
-		dv.setInt16(OFF.ANGVEL, p.angVel[0], true);
-		dv.setInt16(OFF.ANGVEL + 2, p.angVel[1], true);
-		dv.setInt16(OFF.ANGVEL + 4, p.angVel[2], true);
-	}
+	if (p.classOwner >>> 24 === Class.prop) writePropPayload(b, { angVel: p.angVel ?? [0, 0, 0], tick: BigInt(p.tick ?? 0) });
 	return b;
 }
 

@@ -84,7 +84,8 @@ authority keeps the last pushed codes between pushes, so extrapolating the jump 
 overshoot. The float port of the same makima in `net/rot.mjs` is only the reference that
 `net/rotation-gate.mjs` measures the kernel against: within 2 codes at lags up to 16.
 contract-entity-packet's `EntityPacket/PropPayload.lean` lays out a prop's payload, `angVel` and the
-tick, and emits `net/entity_prop_payload.mjs`.
+tick, and emits `net/entity_prop_payload.mjs`. The page's codec reads and writes a prop's payload only
+through it, and reads no angular velocity or tick from another class's payload.
 
 The page finds an island's owner through discovery. `disc` names a `/cert-hash` URL (Fly's by default),
 and `/owner?zone=N` on the same origin names the owner's `host:port:hashPort`. The page opens
@@ -237,7 +238,8 @@ hold never carries the velocity of the hold before it. The look follows the
 - **Prop payload** — `net/entity_prop_payload.mjs` and `net/prop_payload_golden.csv`, emitted by
   contract-entity-packet and copied unchanged (59b7c41). Update them by copying again, never by
   editing; `net/tick-gate.mjs` holds the copy to the golden rows and checks the frames ordered by
-  tick, the forgotten ticks and the push's tick.
+  tick, the forgotten ticks and the push's tick. `net/prop-payload-gate.mjs` checks that the page's
+  codec reads and writes a prop's payload only through the copy.
 - **Probe** — `net/probe.mjs` puts a read-only `globalThis.cubeSandbox` on the page for tests and
   the lab's per-island counts: `islandAuthority()` is the heartbeat report of each island and
   `freezeMeter()` its corrections. `net/probe-gate.mjs` holds its shape.
