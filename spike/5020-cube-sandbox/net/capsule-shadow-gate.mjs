@@ -27,7 +27,7 @@ async function shader() {
 		.replace(/\bfloat\s+(\w+)\s*\(([^)]*)\)\s*\{/g, (_, name, parameters) => `function ${name}(${parameters.replace(/\bfloat\s+/g, "")}) {`)
 		.replace(/\bfloat\s+(\w+)\s*=/g, "let $1 =");
 	assert.doesNotMatch(body, /\b(float|int|vec[234]|uniform)\b/, "the shader functions stay in float scalars");
-	const functions = new Function(...Object.keys(BUILTINS), `${body}\nreturn { capsuleShadowOcclusion, capsuleShadowVisibility };`)(...Object.values(BUILTINS));
+	const functions = new Function(...Object.keys(BUILTINS), `${body}\nreturn { capsuleShadowOcclusion, capsuleShadowVisibility, capsuleShadowReaches: typeof capsuleShadowReaches === "function" ? capsuleShadowReaches : null };`)(...Object.values(BUILTINS));
 	translated.set(CAPSULE_SHADOW_FUNCTIONS, functions);
 	return functions;
 }
@@ -178,6 +178,83 @@ test("a receiver gets the nearest capsules up to the cap, never its own", async 
 	assert.equal(uniforms.top.length, 64);
 	assert.deepEqual(uniforms.direct, lighting.direct);
 	assert.equal(capsuleShadowUniforms(row.slice(0, 1), { x: 0, y: 0, z: 0 }, "c0", lighting).count, 0, "a cube alone has no shadow on itself");
+});
+
+// The cost of a frame: how many capsules each ground pixel evaluates, over a fixed scene seen by the
+// page's own camera. A capsule that the cone test rejects costs no evaluation; a shader without the cone
+// test evaluates every capsule it gets.
+const SCENE_CUBES = [
+	...Array.from({ length: 16 }, (_, index) => ({ key: `rest${index}`, position: { x: (index % 4) * 0.4 - 0.6, y: 0.09, z: Math.floor(index / 4) * 0.4 - 0.6 } })),
+	{ key: "held", position: { x: 0.2, y: 1.2, z: -0.1 } },
+].map((cube) => ({ ...cube, rotation: UNTURNED, halfExtents: { x: 0.09, y: 0.09, z: 0.09 } }));
+const PIXELS = { width: 100, height: 65 };
+// The page's camera: alpha -pi/2.4, beta pi/2.9, radius 4.5 around (0, 0.9, 0), and the default 0.8 rad
+// vertical field of view.
+function groundPixels() {
+	const alpha = -Math.PI / 2.4, beta = Math.PI / 2.9, radius = 4.5, target = [0, 0.9, 0];
+	const eye = [target[0] + radius * Math.cos(alpha) * Math.sin(beta), target[1] + radius * Math.cos(beta), target[2] + radius * Math.sin(alpha) * Math.sin(beta)];
+	const unit = (v) => { const length = Math.hypot(...v); return v.map((c) => c / length); };
+	const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+	const forward = unit(target.map((c, i) => c - eye[i])), right = unit(cross([0, 1, 0], forward)), up = cross(forward, right);
+	const spread = Math.tan(0.4), aspect = 1000 / 650, points = [];
+	for (let row = 0; row < PIXELS.height; row++) for (let column = 0; column < PIXELS.width; column++) {
+		const across = ((2 * (column + 0.5)) / PIXELS.width - 1) * spread * aspect, down = (1 - (2 * (row + 0.5)) / PIXELS.height) * spread;
+		const ray = forward.map((c, i) => c + across * right[i] + down * up[i]);
+		if (ray[1] >= 0) continue;
+		const distance = -eye[1] / ray[1], point = eye.map((c, i) => c + distance * ray[i]);
+		if (Math.abs(point[0]) <= 5 && Math.abs(point[2]) <= 5) points.push({ point, eye });
+	}
+	return points;
+}
+async function evaluationsPerGroundPixel() {
+	const { fitCapsuleToBox, capsuleShadowLighting, capsuleShadowUniforms } = await capsuleShadow();
+	const { capsuleShadowReaches } = await shader();
+	const lighting = capsuleShadowLighting({ x: -0.5, y: -1, z: -0.4 }, 1.05, 0.9);
+	const capsules = SCENE_CUBES.map(fitCapsuleToBox), pixels = groundPixels();
+	let evaluations = 0;
+	for (const { point, eye } of pixels) {
+		const uniforms = capsuleShadowUniforms(capsules, { x: eye[0], y: eye[1], z: eye[2] }, undefined, lighting);
+		for (let index = 0; index < uniforms.count; index++) {
+			const top = uniforms.top.slice(4 * index, 4 * index + 4), bottom = uniforms.bottom.slice(4 * index, 4 * index + 4);
+			for (const [axis, coneCos, coneSin] of [[uniforms.direct, uniforms.cones?.[0], uniforms.cones?.[1]], [uniforms.sky, uniforms.cones?.[2], uniforms.cones?.[3]]])
+				evaluations += capsuleShadowReaches ? capsuleShadowReaches(...point, axis[0], axis[1], axis[2], coneCos, coneSin, ...top, ...bottom) : 1;
+		}
+	}
+	return { pixels: pixels.length, perPixel: evaluations / pixels.length };
+}
+// Every ground pixel evaluated 16 capsules for each of two cones before the cone test.
+const EVALUATIONS_PER_GROUND_PIXEL_BUDGET = 1;
+
+test("a ground pixel evaluates at most one capsule cone on average", async () => {
+	const { pixels, perPixel } = await evaluationsPerGroundPixel();
+	assert.ok(pixels > 3000, `${pixels} ground pixels`);
+	assert.ok(perPixel <= EVALUATIONS_PER_GROUND_PIXEL_BUDGET, `${perPixel.toFixed(2)} capsule evaluations per ground pixel, budget ${EVALUATIONS_PER_GROUND_PIXEL_BUDGET}`);
+});
+
+test("the cone test rejects only capsules that hide nothing", async () => {
+	const { capsuleShadowReaches } = await shader();
+	assert.ok(capsuleShadowReaches, "the shader has a cone test");
+	let seed = 7, rejected = 0;
+	const random = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
+	for (let sample = 0; sample < 20000; sample++) {
+		const halfAngle = 0.02 + random() * 0.5, axis = [random() - 0.5, 0.3 + random(), random() - 0.5], length = Math.hypot(...axis);
+		const unitAxis = axis.map((c) => c / length), point = [random() * 2 - 1, random() * 0.3, random() * 2 - 1];
+		const centre = [random() * 2 - 1, random() * 1.5, random() * 2 - 1], lean = [random() - 0.5, random() - 0.5, random() - 0.5];
+		const shape = capsule("s", centre.map((c, i) => c + lean[i] * 0.3), 0.02 + random() * 0.15, centre.map((c, i) => c - lean[i] * 0.3), 0.02 + random() * 0.15);
+		const reaches = capsuleShadowReaches(...point, ...unitAxis, Math.cos(halfAngle), Math.sin(halfAngle),
+			shape.top.x, shape.top.y, shape.top.z, shape.topRadius, shape.bottom.x, shape.bottom.y, shape.bottom.z, shape.bottomRadius);
+		if (reaches > 0) continue;
+		rejected++;
+		const hidden = await occlusion(point, unitAxis, halfAngle, shape);
+		assert.equal(hidden, 0, `rejected a capsule that hides ${hidden} at sample ${sample}`);
+	}
+	assert.ok(rejected > 10000, `${rejected} of 20000 rejected`);
+});
+
+test("the shader runs the cone test before each capsule's occlusion", async () => {
+	const { CAPSULE_SHADOW_APPLY } = await capsuleShadow();
+	assert.equal((CAPSULE_SHADOW_APPLY ?? "").match(/if \(capsuleShadowReaches\(/g)?.length, 2, "one test per cone");
+	assert.equal((CAPSULE_SHADOW_APPLY ?? "").match(/capsuleShadowOcclusion\(/g)?.length, 2);
 });
 
 const page = () => readFileSync(new URL("../index.html", import.meta.url), "utf8");
