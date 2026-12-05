@@ -6,8 +6,11 @@
 #   prefetch [page-dir]   online, once: root every store path, copy the pinned files, cache the vendor files
 #   pin                   write lab/offline.lock: every pinned path with its hash
 #   install               copy the scripts into the lab state and the units into ~/.config/systemd/user
-#   mode single [zones] | three   pick the topology (single: one fdbserver and one netphysd on node 0)
+#   mode single|fdb3 [zones] | three   pick the topology (single: one fdbserver and one netphysd on
+#                         node 0; fdb3: three fdbservers, netphysd on node 0 alone)
 #   up [N...]             start the nodes (configure and seed a fresh cluster once); N revives one node
+#   grow                  evolve a running one-node cluster into three nodes, with no wipe
+#   fdb-ladder | probe    the FDB-only kill ladder with recovery times | one status line
 #   down | wipe --yes     stop every lab unit | and delete the lab's cluster data
 #   kill N | freeze N | thaw N    SIGKILL, freeze or thaw every process of node N at once
 #   status | owners | seed | fdbcli ARGS... | page <dir> | check-offline | observe ARGS... | proof ARGS...
@@ -112,14 +115,22 @@ set_mode() {
 	single)
 		cat >"$LAB_STATE/mode.env" <<-EOF
 			LAB_NODES=(0)
+			LAB_NETPHYSD_NODES=(0)
 			LAB_CLUSTER_STRING="hidama:lab@127.0.0.1:4501"
 			LAB_REDUNDANCY=single
 			LAB_ZONES="${2:-7777}"
 		EOF
 		rm -f "$LAB_STATE/topology.env"
 		;;
+	fdb3) # three fdbservers, netphysd still on node 0 alone
+		cat >"$LAB_STATE/mode.env" <<-EOF
+			LAB_NETPHYSD_NODES=(0)
+			LAB_ZONES="${2:-7777}"
+		EOF
+		rm -f "$LAB_STATE/topology.env"
+		;;
 	three) rm -f "$LAB_STATE/mode.env" ;;
-	*) die "mode single [zones] | three" ;;
+	*) die "mode single [zones] | fdb3 [zones] | three" ;;
 	esac
 	say "mode $1 ${2:-}"
 }
@@ -175,8 +186,95 @@ up() {
 	configure_once
 	wait_available 180
 	seed_once
-	for node in "${nodes[@]}"; do units start "hidama-lab-netphysd@$node.service"; done
+	for node in "${nodes[@]}"; do
+		[[ " ${LAB_NETPHYSD_NODES[*]} " != *" $node "* ]] || units start "hidama-lab-netphysd@$node.service"
+	done
 	event "up ${nodes[*]}"
+}
+
+grow() { # evolve the running one-node cluster into three: new nodes join through node 0's cluster file
+	local node coordinators=()
+	for node in 1 2; do
+		mkdir -p "$LAB_STATE/node$node/fdb"
+		cp "$LAB_STATE/node0/fdb/fdb.cluster" "$LAB_STATE/node$node/fdb/fdb.cluster"
+		units start "hidama-lab-fdb@$node.service"
+	done
+	for node in 0 1 2; do coordinators+=("127.0.0.1:$(lab_fdb_port "$node")"); done
+	local tries=0
+	until fdbcli "configure $LAB_REDUNDANCY" >/dev/null 2>&1; do # the new processes take a moment to register
+		tries=$((tries + 1))
+		[ "$tries" -lt 30 ] || die "configure $LAB_REDUNDANCY kept failing"
+		sleep 1
+	done
+	event "configured $LAB_REDUNDANCY"
+	fdbcli "coordinators ${coordinators[*]}"
+	event "coordinators ${coordinators[*]}"
+	wait_available 180
+}
+
+fdb_probe() { # one line: available availability-tolerance data-tolerance master-zone (- when unknown)
+	if ! "$node_sh" fdbcli "${LAB_NODES[0]}" --timeout 3 --exec 'status minimal' 2>/dev/null |
+		grep -q 'The database is available'; then
+		echo "0 - - -"
+		return 0
+	fi
+	"$node_sh" fdbcli "${LAB_NODES[0]}" --timeout 10 --exec 'status json' 2>/dev/null |
+		"$LAB_NODE_ENV/bin/node" -e '
+		let text = ""; process.stdin.on("data", (d) => (text += d)).on("end", () => {
+			try {
+				const j = JSON.parse(text), c = j.cluster ?? {}, f = c.fault_tolerance ?? {};
+				const master = Object.values(c.processes ?? {}).find((p) => (p.roles ?? []).some((r) => r.role === "master"));
+				console.log(1, f.max_zone_failures_without_losing_availability ?? "-",
+					f.max_zone_failures_without_losing_data ?? "-", master?.locality?.zoneid ?? "-");
+			} catch { console.log("1 - - -"); }
+		});' || echo "1 - - -"
+}
+
+wait_for() { # wait_for <label> <timeout-s> <predicate on "available avail-tol data-tol master">
+	local label="$1" deadline=$((SECONDS + $2)) state start
+	start="$(date +%s%3N)"
+	shift 2
+	while :; do
+		state="$(fdb_probe || echo "0 - - -")" # fdbcli fails while the database is unavailable
+		local fields
+		read -r -a fields <<<"$state"
+		if "$@" "${fields[@]}"; then
+			event "$label after $(($(date +%s%3N) - start)) ms ($state)"
+			return 0
+		fi
+		[ "$SECONDS" -lt "$deadline" ] || {
+			event "$label NOT reached ($state)"
+			return 1
+		}
+		sleep 0.25
+	done
+}
+is_available() { [ "$1" = 1 ]; }
+is_unavailable() { [ "$1" = 0 ]; }
+is_tolerant() { [ "$1" = 1 ] && [ "$2" = 1 ] && [ "$3" = 1 ]; }
+
+fdb_ladder() { # kill one node (the master's, when it is not node 0), revive it, then kill two, revive both
+	local victim
+	victim="$(fdb_probe | awk '{print $4}' || true)"
+	victim="${victim#node}"
+	case "$victim" in 1 | 2) ;; *) victim=2 ;; esac
+	local other=$((3 - victim))
+	wait_for "tolerance 1 before the ladder" 300 is_tolerant
+	fault kill "$victim"
+	wait_for "available after killing node $victim" 120 is_available
+	fdb_probe | sed 's/^/state after kill: /' >&2
+	sleep 10
+	fdb_probe | sed 's/^/state 10 s after kill: /' >&2
+	up "$victim"
+	wait_for "tolerance 1 after reviving node $victim" 300 is_tolerant
+	fault kill "$victim"
+	fault kill "$other"
+	wait_for "unavailable after killing nodes $victim and $other" 60 is_unavailable
+	sleep 10
+	units start "hidama-lab-fdb@$victim.service" "hidama-lab-fdb@$other.service"
+	event "revive nodes $victim and $other"
+	wait_for "available after reviving nodes $victim and $other" 300 is_available
+	wait_for "tolerance 1 after reviving nodes $victim and $other" 300 is_tolerant
 }
 
 down() {
@@ -292,6 +390,9 @@ pin) pin ;;
 install) install_lab ;;
 mode) set_mode "$@" ;;
 up) up "$@" ;;
+grow) grow ;;
+fdb-ladder) fdb_ladder ;;
+probe) fdb_probe ;;
 down) down ;;
 wipe) wipe "$@" ;;
 kill | freeze | thaw) fault "$command" "${1:-}" ;;

@@ -67,7 +67,7 @@ const PROBE = `(() => {
 	const scale = rect.width / engine.getRenderWidth();
 	const cubes = scene.meshes.filter((m) => /^cube\\d+$/.test(m.name)).map((m) => {
 		const p = BABYLON.Vector3.Project(m.getAbsolutePosition(), BABYLON.Matrix.Identity(), scene.getTransformMatrix(), viewport);
-		return { name: m.name, visible: m.isVisible, pos: [m.position.x, m.position.y, m.position.z].map((v) => +v.toFixed(3)),
+		return { name: m.name, visible: m.isVisible, held: m.metadata?.held ?? null, pos: [m.position.x, m.position.y, m.position.z].map((v) => +v.toFixed(3)),
 			screen: [rect.left + p.x * scale, rect.top + p.y * scale] };
 	});
 	return { status: document.body.innerText.match(/authority[^\\n]*|connecting[^\\n]*/)?.[0] ?? "", cubes };
@@ -75,7 +75,10 @@ const PROBE = `(() => {
 
 async function launch(name, port, url, headless) {
 	const args = [`--remote-debugging-port=${port}`, `--user-data-dir=${PROFILE_ROOT}-${name}`, "--no-first-run",
-		"--no-default-browser-check", "--disable-features=msEdgeSidebarV2", "--window-size=960,760", "--new-window"];
+		"--no-default-browser-check", "--disable-features=msEdgeSidebarV2", "--window-size=960,760", "--new-window",
+		// Both windows must keep rendering and sending: an occluded or background window is throttled.
+		"--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding",
+		"--disable-background-timer-throttling", `--window-position=${name === "a" ? 0 : 970},0`];
 	if (headless) args.push("--headless=new", '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1');
 	spawn(EDGE, [...args, url], { detached: true, stdio: "ignore" }).unref();
 	const cdp = await Cdp.open(port);
@@ -102,8 +105,9 @@ async function mouse(cdp, type, [x, y]) {
 // release is a throw. Returns the cube's name.
 async function throwCube(cdp, name) {
 	const view = await cdp.eval(PROBE);
-	const cube = view.cubes.find((c) => c.visible && c.name === name) ?? view.cubes.find((c) => c.visible);
-	if (!cube) throw new Error("no visible cube to throw");
+	const free = (c) => c.visible && !c.held;
+	const cube = view.cubes.find((c) => free(c) && c.name === name) ?? view.cubes.find(free);
+	if (!cube) throw new Error("no visible, unheld cube to throw");
 	let [x, y] = cube.screen;
 	await mouse(cdp, "mousePressed", [x, y]);
 	for (let step = 0; step < 8; step++) {
@@ -113,6 +117,9 @@ async function throwCube(cdp, name) {
 		await sleep(16);
 	}
 	await mouse(cdp, "mouseReleased", [x, y]);
+	await sleep(300);
+	const outcome = (await cdp.eval(PROBE)).status.match(/COMMITTED|DENIED|CONFLICT|ERR/g)?.at(-1) ?? "no reply";
+	log("throw", cube.name, outcome);
 	return cube.name;
 }
 
@@ -167,10 +174,13 @@ async function play({ url, out, headless, keep }) {
 		await sleep(3000);
 		result.lateJoinerVisibleCubesAfterReset = (await b.eval(PROBE)).cubes.filter((c) => c.visible).length;
 	}
-	const watchA = watchMotion(a, "cube12", 4000);
-	await sleep(300);
-	const thirdThrow = await throwCube(b, "cube12");
-	result.bThrowSeenByA = { thrown: thirdThrow, ...(await watchA) };
+	for (const candidate of ["cube12", "cube13", "cube14"]) { // a cube another session holds is DENIED: try the next
+		const watchA = watchMotion(a, candidate, 4000);
+		await sleep(300);
+		const thirdThrow = await throwCube(b, candidate);
+		result.bThrowSeenByA = { thrown: thirdThrow, ...(await watchA) };
+		if (thirdThrow === candidate && result.bThrowSeenByA.movedM > 0.05) break;
+	}
 	await screenshot(a, join(out, "a.png"));
 	await screenshot(b, join(out, "b.png"));
 	result.pass = result.aThrowSeenByB.movedM > 0.05 && result.bThrowSeenByA.movedM > 0.05;

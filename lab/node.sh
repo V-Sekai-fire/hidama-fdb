@@ -95,7 +95,7 @@ netphysd)
 		--setenv NETPHYSD_LEASE 1 \
 		--setenv NETPHYSD_NODE_ID "$(lab_node_id "$node")" \
 		--setenv NETPHYSD_NODE_INDEX "$node" \
-		--setenv NETPHYSD_NODE_COUNT "${#LAB_NODES[@]}" \
+		--setenv NETPHYSD_NODE_COUNT "${#LAB_NETPHYSD_NODES[@]}" \
 		--setenv NETPHYSD_ADVERTISE_HOST 127.0.0.1 \
 		--setenv NETPHYSD_BIND 127.0.0.1 \
 		--setenv NETPHYSD_PORT "$(lab_udp_port "$node")" \
