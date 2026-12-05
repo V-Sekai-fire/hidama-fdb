@@ -99,6 +99,17 @@ test("a cube just outside another cube's footprint drops past it onto the ground
 	for (const [x, z] of [[0.3 + past, -0.4], [0.3 - past, -0.4], [0.3, -0.4 + past], [0.3, -0.4 - past]]) {
 		assertLanding(await dropOf(cube("held", [x, 1, z]), [resting]), { x, y: 0, z }, UP);
 	}
+	// A cube tipped 45 degrees about X reaches HALF * sqrt(2) out along z, at its side edges.
+	const tipped = cube("tipped", [0, HALF * Math.SQRT2, 0], turned("x", 45)), pastEdge = HALF * Math.SQRT2 + 0.001;
+	for (const z of [pastEdge, -pastEdge]) {
+		assertLanding(await dropOf(cube("held", [0.05, 1, z]), [tipped]), { x: 0.05, y: 0, z }, UP);
+	}
+});
+
+test("a cube above the held cube, or around its centre, is not below it", async () => {
+	const held = cube("held", [0.3, 1.2, -0.4]);
+	assertLanding(await dropOf(held, [cube("above", [0.3, 1.6, -0.4])]), { x: 0.3, y: 0, z: -0.4 }, UP);
+	assertLanding(await dropOf(held, [cube("around", [0.32, 1.25, -0.4])]), { x: 0.3, y: 0, z: -0.4 }, UP);
 });
 
 test("the held cube is never its own surface, wherever the page draws it", async () => {
