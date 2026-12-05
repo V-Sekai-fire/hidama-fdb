@@ -1,7 +1,7 @@
 # hidama lab offline lock: written by lab.sh pin, checked by lab.sh check-offline
 # kind name path hash
 store fdbserver /nix/store/h26nj4hx1k8s2myd2f5cr58pwqlxnfmz-foundationdb-vsekai-fdbserver-8.0.1 sha256:055aiqvnyhylavhmbkzswnhcii3m3yih2ydsbpfbc9nl1bjjjmy7
-store netphysd /nix/store/idpcwkydxz34lh74df57lz3cnncpna6f-foundationdb-vsekai-netphysd-8.0.1 sha256:1skd7c7cg59lbzf04sxd11j8gv0442755phg95drgcsca9nn132s
+store netphysd /nix/store/g8b0axigm6iccnqx9j18jh65x37pkcj7-foundationdb-vsekai-netphysd-8.0.1 sha256:0yrd5g0laigk1j19837dzd9mgcbd7ralpj23vmd6d41d2f53bkr9
 store seed /nix/store/1758db69kx5zm2vf2szq6acxhk71c1hv-foundationdb-vsekai-seed-8.0.1 sha256:1j2fzqq31gkzpka6bxbh9kx0c83wsff204n9ik73ywvjx3p9bkby
 store netphys_wtclient /nix/store/jkm6ssgjdvgbzcr6kgcxchwcqa00grxn-foundationdb-vsekai-netphys-wtclient-8.0.1 sha256:0m5x975g4hykhm6fdmk4cni4xg2c3n40zj6lh0lcr5mbdxc9vnvr
 store bwrap /nix/store/dk88liwfgr1c3zgv1ic54kd01x58if5q-bubblewrap-0.13.1 sha256:1z59vyha8bgkpknx3s8xz6d29ap6xzs2g8f2ha0xrkq2kk2v9xpw
