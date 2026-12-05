@@ -86,6 +86,14 @@ jobs:
           [ "$(gap | tail -n 1)" = "3515.6 false" ]
           # A window that ends 4469 ms after the last advance, with no tick since, ends inside a longer stall.
           [ "$(gap --to 9000 | tail -n 1)" = "4469 true" ]
+      - name: Lay out the netphysd slots of each lab mode
+        run: |
+          # one: one netphysd hosts every island. four: four netphysd, one island each, slot 3 on node 1, no ghosts.
+          export HIDAMA_LAB_STATE="$(mktemp -d)"
+          lab/lab.sh mode one
+          bash -c 'source lab/lab.env && [ "${LAB_NETPHYSD_NODES[*]}" = "0" ]'
+          lab/lab.sh mode four
+          bash -c 'source lab/lab.env && [ "${LAB_NETPHYSD_NODES[*]}" = "0 1 2 1" ] && [ "$LAB_GHOSTS" = 0 ]'
       - name: Verify the lab's systemd user units, as lab.sh install lays them out
         run: |
           # systemd-analyze --user needs a runtime directory, and a runner has no user session.
