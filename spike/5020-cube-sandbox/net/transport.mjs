@@ -11,6 +11,11 @@ export const Status = Object.freeze({ down: "down", connecting: "connecting", re
 // A request with no reply this long is lost: the page lets the grab go, and the transport forgets it.
 export const REPLY_TIMEOUT_MS = 1500;
 
+// A page with no session starts its next attempt this long after the last one fails, plus up to 25% jitter
+// so pages returning after a redeploy don't retry in lockstep. It never backs off: each attempt asks
+// discovery for the island's owner, so a new owner is reached one interval after the attempt in flight fails.
+export const RECONNECT_INTERVAL_MS = 500;
+
 // The browser drops a datagram it could not send in this long (three 64 Hz ticks), so a stale pose never
 // delays what is queued behind it. Requests share the queue: Holds lets a dropped GRAB go after
 // REPLY_TIMEOUT_MS and sends RELEASE, and sends a dropped RELEASE again.
@@ -37,7 +42,7 @@ export class NetphysClient {
 		this.writer = null;
 		this.status = Status.down;
 		this.closed = false;
-		this.attempt = 0;      // consecutive failed attempts; drives the backoff and the "attempt N" banner
+		this.attempt = 0;      // consecutive failed attempts, for the "attempt N" banner
 		this.retryTimer = null;
 		// The effective owner endpoint for this.config.zone, resolved from discovery each connect and on a
 		// redirect. Starts as the baked gateway so a no-discovery / routing-off deploy is unchanged.
@@ -96,14 +101,6 @@ export class NetphysClient {
 
 	setStatus(s) { this.status = s; this.handlers.onStatus?.(s); }
 
-	// Exponential backoff: 500 ms, 1 s, 2 s, 4 s, … capped at 30 s, plus up to +25% jitter so clients
-	// returning after a redeploy don't retry in lockstep. Retries continue at the cap indefinitely.
-	backoffMs() {
-		const BASE = 500, CAP = 30000;
-		const delay = Math.min(CAP, BASE * 2 ** this.attempt);
-		return delay + Math.floor(Math.random() * delay * 0.25);
-	}
-
 	async connect() {
 		if (typeof WebTransport === "undefined") { this.setStatus(Status.down); return false; }
 		this.setStatus(this.attempt === 0 ? Status.connecting : Status.reconnecting);
@@ -125,7 +122,7 @@ export class NetphysClient {
 			limitDatagramAge(wt.datagrams);
 			this.transport = wt;
 			this.writer = wt.datagrams.writable.getWriter();
-			this.attempt = 0; // success: reset the backoff to base
+			this.attempt = 0;
 			this.setStatus(Status.up);
 			this.pumpDatagrams(wt.datagrams.readable);
 			wt.closed.catch(() => {}).finally(() => this.onDrop());
@@ -146,13 +143,13 @@ export class NetphysClient {
 
 	onDrop() { this.scheduleReconnect(); }
 
-	// Tear the dead session down and queue the next attempt with exponential backoff. The guard keeps a
+	// Tear the dead session down and queue the next attempt one RECONNECT_INTERVAL_MS out. The guard keeps a
 	// single pending timer even when both the failed write and wt.closed report the same drop.
 	scheduleReconnect() {
 		this.transport = null; this.writer = null;
 		this.pendingRequests.clear();
 		if (this.closed || this.retryTimer) return;
-		const delay = this.backoffMs();
+		const delay = RECONNECT_INTERVAL_MS + Math.floor(Math.random() * RECONNECT_INTERVAL_MS * 0.25);
 		this.attempt++;
 		this.setStatus(Status.reconnecting);
 		this.retryTimer = setTimeout(() => { this.retryTimer = null; if (!this.closed) this.connect(); }, delay);

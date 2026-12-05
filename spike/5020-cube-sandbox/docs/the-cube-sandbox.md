@@ -86,6 +86,15 @@ reconciles (only position must match the authority to the micrometre; the wire o
 exact integer swing-twist codes). The authoritative `EntityPacket.lean` spec models the same packet
 and should gain the matching angular-velocity payload field to stay in sync.
 
+The page finds an island's owner through discovery. `disc` names a `/cert-hash` URL (Fly's by default),
+and `/owner?zone=N` on the same origin names the owner's `host:port:hashPort`. The page opens
+WebTransport to `https://host:port/zone`, pinned with the hash from `host:hashPort/cert-hash`, which it
+asks in the scheme of `disc`: plain http in the lab, https on Fly. A page with no session starts its
+next attempt `RECONNECT_INTERVAL_MS` (500 ms, plus up to 25% jitter) after the last one fails, and never
+backs off. Once discovery names a new owner, the page reaches it one interval after the attempt in
+flight fails. That attempt fails within milliseconds at a closed port, and takes about 9 s when
+discovery and the old owner's host do not answer. `?route=0` skips `/owner` and keeps the page on `gw`.
+
 Authority requests are a 13-byte datagram: `action` (`GRAB=0 TAKE=1 STATE=2 RELEASE=3`) then `zone`,
 `gid`, `player` as big-endian UInt32. The reply is the `outcome` (`COMMITTED=0 DENIED=1 CONFLICT=2
 ERR=3`) and the `gid`. The client reconciles the STATE feed against its prediction: the owning

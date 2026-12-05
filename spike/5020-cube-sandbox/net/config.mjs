@@ -28,8 +28,9 @@ export function ownerUrlOf(config, zone) {
 }
 
 // Resolve an island's OWNER node to a connect target. The authority stores the owner endpoint as
-// "host:port:hashPort"; this turns it into the WebTransport url (/zone path) and the owner's own
-// discovery url (so the cert pin is fetched from the owner, not the node we first asked). Returns null
+// "host:port:hashPort"; this turns it into the WebTransport url (/zone path, always https) and the owner's
+// own discovery url (so the cert pin is fetched from the owner, not the node we first asked), in the
+// configured discovery's scheme: plain http in the lab, https on Fly. Returns null
 // when routing is off, discovery is absent, the island is unleased, or the endpoint is empty -- the
 // caller then keeps the baked config.url, which is the common "first connect is already direct" case.
 export async function resolveOwner(config, zone) {
@@ -45,10 +46,11 @@ export async function resolveOwner(config, zone) {
 		const parts = String(j.endpoint).split(":"); // host:port:hashPort
 		if (parts.length < 3) return null;
 		const [host, port, hashPort] = parts;
+		const discoveryScheme = new URL(config.discoveryUrl, globalThis.location?.href).protocol;
 		return {
 			owner: j.owner >>> 0,
 			url: `https://${host}:${port}/zone`,
-			discoveryUrl: `https://${host}:${hashPort}/cert-hash`,
+			discoveryUrl: `${discoveryScheme}//${host}:${hashPort}/cert-hash`,
 		};
 	} catch (_e) {
 		return null; // discovery unreachable: fall back to the baked gateway and let the handshake decide
