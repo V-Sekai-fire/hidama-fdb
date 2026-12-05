@@ -56,4 +56,31 @@ test("a reply names the island of the request it answers", async () => {
 		[[Outcome.COMMITTED, 5, 7779], [Outcome.DENIED, 5, 7780]]);
 });
 
+test("a request never answered ages out, so the next reply for that gid names the right island", async () => {
+	const { NetphysClient, REPLY_TIMEOUT_MS } = await import("./transport.mjs");
+	const replies = [];
+	const { client } = clientWithWriter(NetphysClient, { onReply: (reply) => replies.push(reply) });
+	let nowMs = 1000;
+	client.now = () => nowMs;
+	await client.send(Op.RELEASE, 5, 101, 7779); // lost: no reply comes
+	nowMs += REPLY_TIMEOUT_MS + 1;
+	await client.send(Op.GRAB, 5, 101, 7780);
+	client.routeHandlers.onReply(decodeReply(new Uint8Array([Outcome.COMMITTED, 0, 0, 0, 5])));
+	client.routeHandlers.onReply(decodeReply(new Uint8Array([Outcome.DENIED, 0, 0, 0, 5]))); // answers nothing open
+	assert.deepEqual(replies.map((reply) => reply.zone), [7780, undefined]);
+});
+
+test("a dropped session forgets its open requests", async () => {
+	const { NetphysClient } = await import("./transport.mjs");
+	const replies = [];
+	const { client } = clientWithWriter(NetphysClient, { onReply: (reply) => replies.push(reply) });
+	client.closed = true; // no reconnect timer in a unit test
+	await client.send(Op.GRAB, 5, 101, 7779);
+	client.onDrop();
+	client.writer = { write: async () => {} };
+	await client.send(Op.GRAB, 5, 101, 7780);
+	client.routeHandlers.onReply(decodeReply(new Uint8Array([Outcome.COMMITTED, 0, 0, 0, 5])));
+	assert.deepEqual(replies.map((reply) => reply.zone), [7780]);
+});
+
 await run();

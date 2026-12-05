@@ -91,9 +91,17 @@ Authority requests are a 13-byte datagram: `action` (`GRAB=0 TAKE=1 STATE=2 RELE
 ERR=3`) and the `gid`. The client reconciles the STATE feed against its prediction: the owning
 `fdbserver` is truth, the predictor fills the gaps between snapshots.
 
+A STATE packet's `subIndex` is its island's zone, and gids repeat across islands, so the client keys
+every cube by (zone, gid). A request names its cube's island. A reply names no island, so the client
+pairs it with the island of the oldest open request for that gid.
+
 ## Rendering and VR
 
-Babylon.js draws the cubes posed from the decoded state each frame. WebXR (`navigator.xr`
+Babylon.js draws the cubes posed from the decoded state each frame. It draws every island the
+session receives. netphysd sends island-local positions, so the page places each island on screen
+itself: a square grid in zone order (`net/island-layout.mjs`; `?islands=7778,7777` fixes the order).
+This layout is a stopgap until the server sends world origins (PR E); then the page drops it. A held
+cube's push subtracts the island's place again, so the wire stays island-local. WebXR (`navigator.xr`
 immersive-VR, local-floor reference space) enters VR on the headset's own browser; controller
 squeeze/trigger grab and throw map to the authority opcodes, with velocity taken from the controller
 delta. A desktop pointer-drag is the non-VR fallback. The look follows the
@@ -105,7 +113,8 @@ delta. A desktop pointer-drag is the non-VR fallback. The look follows the
 - **Client** — this repository: `index.html`, `tokens.css`, `net/*.mjs`.
 - **Codec + predictor** — `net/entity-packet.mjs` and `net/predict.mjs`, ports of hidama's
   `spec/Hidama/EntityPacket.lean` and `EntityPacket/Predict.lean`; `net/selftest.mjs` checks them
-  offline (the spec vectors, a round-trip, predictor odd-symmetry).
+  offline (the spec vectors, a round-trip, predictor odd-symmetry). `net/space-view.mjs` checks the
+  island layout and that requests and replies name their island.
 - **Packaging** — `tools/pack-web-assets.py` writes the site into FDB under `("web", …)`.
 - **Server** — the `fdbserver` HTTP/3 GET handler and the WebTransport authority path live in hidama
   (its edge-transport design and the fdbserver data-plane work); the FDB cluster, OpenBao and the fork

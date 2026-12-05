@@ -8,6 +8,9 @@ import { resolveCertHashes, resolveOwner } from "./config.mjs";
 
 export const Status = Object.freeze({ down: "down", connecting: "connecting", reconnecting: "reconnecting", up: "up" });
 
+// A request with no reply this long is lost: the page lets the grab go, and the transport forgets it.
+export const REPLY_TIMEOUT_MS = 1500;
+
 // Sort an incoming datagram to the right handler purely by its length (the wire has no tag byte).
 export function routeDatagram(bytes, handlers) {
 	if (bytes.length >= SIZE) handlers.onState?.(decode(bytes));
@@ -27,6 +30,10 @@ export class NetphysClient {
 		// The effective owner endpoint for this.config.zone, resolved from discovery each connect and on a
 		// redirect. Starts as the baked gateway so a no-discovery / routing-off deploy is unchanged.
 		this.target = { url: config.url, discoveryUrl: config.discoveryUrl };
+		// A reply carries only its gid, and gids repeat across islands, so each request's island waits
+		// here (oldest first per gid) for the reply that answers it. netphysd answers each request for an
+		// island it hosts once; a request lost or left unanswered ages out, and a dropped session forgets all.
+		this.pendingZones = new Map();
 		// Replies are routed through here so a REDIRECT is handled by the transport, not the app.
 		this.routeHandlers = {
 			onState: (p) => this.handlers.onState?.(p),
@@ -37,16 +44,41 @@ export class NetphysClient {
 	// A REDIRECT means this node is not the island's owner: re-resolve the owner and reconnect there. Any
 	// other reply is the app's. The guard stops a redirect storm if resolution keeps pointing back.
 	onReply(r) {
+		const zone = this.takePendingZone(r.gid);
 		if (r.outcome === Outcome.REDIRECT) {
 			if (!this.redirecting) { this.redirecting = true; this.reconnectToOwner(); }
 			return;
 		}
-		this.handlers.onReply?.(r);
+		this.handlers.onReply?.({ ...r, zone });
+	}
+
+	now() { return performance.now(); }
+
+	// The open requests for `gid`, oldest first, without those older than REPLY_TIMEOUT_MS.
+	openRequests(gid) {
+		const nowMs = this.now();
+		const open = (this.pendingZones.get(gid) ?? []).filter((request) => nowMs - request.sentAtMs <= REPLY_TIMEOUT_MS);
+		if (open.length) this.pendingZones.set(gid, open); else this.pendingZones.delete(gid);
+		return open;
+	}
+
+	// The island of the oldest open request for `gid`; undefined when none is open, so a late reply
+	// never acts on a guessed island.
+	takePendingZone(gid) {
+		const open = this.openRequests(gid);
+		const answered = open.shift();
+		if (!open.length) this.pendingZones.delete(gid);
+		return answered?.zone;
+	}
+
+	rememberPendingZone(gid, zone) {
+		this.pendingZones.set(gid, [...this.openRequests(gid), { zone, sentAtMs: this.now() }]);
 	}
 
 	async reconnectToOwner() {
 		try { await this.transport?.close(); } catch (_e) { /* already gone */ }
 		this.transport = null; this.writer = null;
+		this.pendingZones.clear();
 		if (!this.closed) this.connect();
 	}
 
@@ -105,6 +137,7 @@ export class NetphysClient {
 	// single pending timer even when both the failed write and wt.closed report the same drop.
 	scheduleReconnect() {
 		this.transport = null; this.writer = null;
+		this.pendingZones.clear();
 		if (this.closed || this.retryTimer) return;
 		const delay = this.backoffMs();
 		this.attempt++;
@@ -112,10 +145,11 @@ export class NetphysClient {
 		this.retryTimer = setTimeout(() => { this.retryTimer = null; if (!this.closed) this.connect(); }, delay);
 	}
 
-	// Fire one GRAB/TAKE/RELEASE for a cube; drops silently when the link is down (toy-sim covers it).
-	async send(action, gid, player) {
+	// Fire one GRAB/TAKE/RELEASE/RESET for a cube of island `zone`; drops silently when the link is down.
+	async send(action, gid, player, zone = this.config.zone) {
 		if (!this.writer) return false;
-		try { await this.writer.write(encodeRequest(action, this.config.zone, gid, player)); return true; }
+		this.rememberPendingZone(gid, zone);
+		try { await this.writer.write(encodeRequest(action, zone, gid, player)); return true; }
 		catch (_e) { this.onDrop(); return false; }
 	}
 
