@@ -371,6 +371,8 @@ def payloadOfRequest (request : List Fact) : Payload :=
   (request.findSome? fun requested =>
     match requested.rel, requested.args.map String.toNat? with
     | "req_payload", [some node, some turn] => some { node, turn }
+    | "req_payload", [some node, some turn, some inputNode, some inputSeq] =>
+      some { node, turn, input := some (inputNode, inputSeq) }
     | _, _ => none).getD {}
 
 /-- A tick commit the guard refused. It is the node's own landed commit when the lease is still the
@@ -412,10 +414,14 @@ def refusedCommit (cfg : SimConfig) (s : SimState) (index : Nat) (request : List
 def sendAttempt (cfg : SimConfig) (s : SimState) (index : Nat) (attempt : Attempt) : SimState :=
   let node := s.node index
   let island := toString cfg.island
+  let payloadFacts := [toString attempt.payload.node, toString attempt.payload.turn] ++
+    (match attempt.payload.input with
+     | none => []
+     | some (inputNode, inputSeq) => [toString inputNode, toString inputSeq])
   let request := [fact "req_island" [island],
     fact "req_commit" [toString node.id, island, toString attempt.epoch, toString attempt.prevTick,
       toString node.now, toString cfg.ttl],
-    fact "req_payload" [toString attempt.payload.node, toString attempt.payload.turn]]
+    fact "req_payload" payloadFacts]
   let begun := begin cfg.program request s.store
   match begun with
   | .denied _ => refusedCommit cfg s index request begun none
@@ -436,6 +442,14 @@ def timedOut (cfg : SimConfig) (node : NodeState) : NodeState :=
   | true => leaseConflict cfg node
   | false => { node with view := [] }
 
+/-- The client input a world applies at a tick it is about to commit, and its holds afterwards. It
+    drops every hold due at or before this tick: the eligible one due at this tick is applied, and
+    the rest are missed and refused. A hold is eligible once the owner has read its commit back as
+    durable; under the planted control a hold is eligible as soon as the owner began it. -/
+def consumeInput (cfg : SimConfig) (node : NodeState) (tick : Nat) : Option (Nat × Nat) × List InputHold :=
+  let eligible (h : InputHold) : Bool := h.due == tick && (cfg.applyUncommittedInput || h.durable)
+  ((node.holds.find? eligible).map (fun h => (node.id, h.seq)), node.holds.filter (·.due > tick))
+
 /-- The world steps once more while its staged attempts are unresolved, when the chain has room: the
     new attempt commits from the tick after the last staged one, under the same epoch. At depth 1
     there is never room, so the world waits for each commit. -/
@@ -444,10 +458,11 @@ def stageBehind (cfg : SimConfig) (s : SimState) (index : Nat) : SimState :=
   let unresolved := node.attempt.toList.length + node.ahead.length
   match node.worldUp, (node.attempt.toList ++ node.ahead).getLast?, decide (unresolved < cfg.chainDepth) with
   | true, some last, true =>
-    let payload : Payload := { node := node.id, turn := node.turns + 1 }
+    let (input, holds) := consumeInput cfg node (last.prevTick + 2)
+    let payload : Payload := { node := node.id, turn := node.turns + 1, input }
     let attempt : Attempt := { epoch := last.epoch, prevTick := last.prevTick + 1, payload }
     let s := s.setNode index { node with turns := payload.turn, applied := node.applied ++ [payload],
-                                         ahead := node.ahead ++ [attempt] }
+                                         ahead := node.ahead ++ [attempt], holds }
     s.note cfg fun _ => .stage node.id (attempt.prevTick + 1) payload unresolved
   | _, _, _ => s
 
@@ -465,10 +480,11 @@ def ownerTurn (cfg : SimConfig) (s : SimState) (index : Nat) (node : NodeState) 
     | some ([_, epoch, prevTick] :: _) =>
       match epoch.toNat?, prevTick.toNat? with
       | some epoch, some prevTick =>
-        let payload : Payload := { node := node.id, turn := node.turns + 1 }
+        let (input, holds) := consumeInput cfg node (prevTick + 1)
+        let payload : Payload := { node := node.id, turn := node.turns + 1, input }
         let attempt : Attempt := { epoch, prevTick, payload }
         let s := s.setNode index { node with turns := payload.turn, applied := node.applied ++ [payload],
-                                             attempt := some attempt }
+                                             attempt := some attempt, holds }
         let s := s.note cfg fun _ => .stage node.id (prevTick + 1) payload 0
         sendAttempt cfg s index attempt
       | _, _ => s.addError "send_commit decode"
