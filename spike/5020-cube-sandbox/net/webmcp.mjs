@@ -8,7 +8,7 @@
 // The facade is the page's side of the contract, so this module holds no rendering or wire code:
 //   status()                   -> { authorityOnline, gatewayUrl, zone, playerId }
 //   cubes()                    -> [{ index, gid, positionMetres: [x, y, z], heldBy: "you" | "other" | null }]
-//   grab(index)                -> Promise<outcome name> ("COMMITTED", "DENIED", "CONFLICT", "ERR", ...)
+//   grab(index)                -> Promise<what the page decided> ("COMMITTED", "DENIED", "NO_REPLY", ...)
 //   pushHeld(index, velocity)  -> Promise, moves the held cube one tick along velocity (m/s)
 //   release(index)             -> void
 //   reset()                    -> boolean, whether RESET was sent
@@ -65,7 +65,8 @@ export function registerWebMcpTools(modelContext, facade) {
 		},
 		{
 			name: "grab_cube",
-			description: "Grab a cube as this page's player. Reports the authority's reply outcome.",
+			description: "Grab a cube as this page's player. Reports what the page decided: COMMITTED, or why it let "
+				+ "the grab go (the authority's outcome, or NO_REPLY).",
 			inputSchema: objectSchema({ cube: cubeSchema }, ["cube"]),
 			execute: cubeTool(facade, async (cube) => describeOutcome(cube, await facade.grab(cube))),
 		},

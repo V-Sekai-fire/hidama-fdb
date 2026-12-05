@@ -93,7 +93,18 @@ ERR=3`) and the `gid`. The client reconciles the STATE feed against its predicti
 
 A STATE packet's `subIndex` is its island's zone, and gids repeat across islands, so the client keys
 every cube by (zone, gid). A request names its cube's island. A reply names no island, so the client
-pairs it with the island of the oldest open request for that gid.
+pairs it with the island and action of the oldest open request for that gid.
+
+netphysd keeps a hold until a RELEASE commits, so every grab and release goes through
+`net/holds.mjs`. It sends RELEASE whenever the page lets go of a cube: when a GRAB is not COMMITTED
+or gets no reply in time, when a COMMITTED arrives after the page gave up, when a RELEASE gets no
+reply (up to 3 more times), after a dropped session comes back, and on `pagehide`. Pairing a reply
+with the oldest open request can name the wrong action after a lost datagram, or after a reply later
+than `REPLY_TIMEOUT_MS`, so the cube's state decides: any COMMITTED confirms an open grab, and a later
+GRAB reply that is not COMMITTED takes it back. A grab resolves with what Holds decided (COMMITTED,
+the outcome it let the grab go with, or `NO_REPLY`), and the WebMCP `grab_cube` tool reports that, so
+the tool never contradicts what the page shows. Requests on their own reliable streams will end the
+pairing. If every RELEASE is lost, only a hold lease on the server can free the cube.
 
 ## Rendering and VR
 

@@ -39,7 +39,7 @@
             { nativeBuildInputs = [ pkgs.nodejs ]; } ''
             cd ${./spike/5020-cube-sandbox}
             status=0
-            for suite in selftest loopback hazards webmcp-gate space-view; do
+            for suite in selftest loopback hazards webmcp-gate space-view hold-gate; do
               echo "== net/$suite.mjs"
               node net/$suite.mjs || status=1
             done
