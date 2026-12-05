@@ -563,13 +563,15 @@ Every run held the desk lock.
   20-entity player to 10.8 Hz: 3.7 ms more loop time per held entity-tick, 96 ms per player-tick. Two
   cores do not help. Under the Fly quota the idle zone ticks at 22 Hz and one session takes it to 0.4 Hz.
 - FDB: 1.0 commits per zone-tick idle, 2.0 at one player, 4.0 at three. The lab cluster (3 processes,
-  double, ssd-2) ran 10,248 blind commits/s, 2,097 STATE-shaped transactions/s and 9,939
-  snapshot-shaped transactions/s from one client process.
+  double, ssd-2) saturates at about 16,200 blind commits/s and 5,900 STATE-shaped transactions/s
+  (four to eight client processes of 120 threads each); one client process ran 9,939 snapshot-shaped
+  transactions/s.
 
 **Result.** No player fits a zone at the 64 Hz tick: the loop waits on one FDB snapshot per awake cube
 per tick, one FDB transaction per accepted STATE and one fenced tick commit, and the wait spins on the
 level-triggered UDP socket. For 3,134,320 held entities: no node count at 64 Hz; 313,432 one-core nodes
 at a 15 Hz tick; 48,974 with FDB off the tick path (FlowRV alone). As the engine uses FDB today, the
-space needs 47.0M STATE commits/s, 117.5 times one logical database's 400K. Gaps named: no avatar
+space needs 47.0M STATE commits/s: 8,028 times the lab's STATE-shaped ceiling and 117.5 times one
+logical database's 400K. Gaps named: no avatar
 pose relay, no interest management (all-to-all feed), one datagram slot each way, 256 bodies per zone.
 Step 10 measures again on the one engine.
