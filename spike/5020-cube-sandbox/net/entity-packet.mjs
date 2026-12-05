@@ -98,6 +98,9 @@ export function splitClassOwner(w) {
 
 export const COMMAND_DATA_LEN = 78;
 
+/** A command's type, the low 16 bits of its sub_index. A node sends a heartbeat for each island it hosts. */
+export const CommandType = Object.freeze({ heartbeat: 1 });
+
 /** A command's sub_index: low 16 bits = type, high 16 bits = used bytes (<= 78), else null. */
 export function splitCommandSubIndex(w) {
 	w = w >>> 0;
@@ -125,6 +128,8 @@ export function encodeRequest(action, zone, gid, player) {
 	dv.setUint32(9, player >>> 0, false);
 	return b;
 }
+
+export const REPLY_SIZE = 5;
 
 /** Reply: outcome u8 + gid big-endian u32. */
 export function decodeReply(bytes) {

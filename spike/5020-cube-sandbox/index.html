@@ -301,7 +301,7 @@
     },
     onState: (p) => {
       try {
-        if (p.gid === 0) return; // gid 0 names no cube; a 100-byte command datagram uses it
+        if (p.gid === 0) return; // gid 0 names no cube
         if (!feed.ingest(p)) return; // a stale packet is not a fresh sample
         sampleClock.record(p.subIndex, p.gid, performance.now());
         cubeFor(p.subIndex, p.gid);
