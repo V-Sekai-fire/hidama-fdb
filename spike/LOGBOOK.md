@@ -561,7 +561,8 @@ Every run held the desk lock.
   15.625 ms budget at p95, 4 under the Fly quota.
 - netphysd: an idle zone ticks at 61.3 Hz on 0.19 core. One held entity takes it to 45.5 Hz, one
   20-entity player to 10.8 Hz: 3.7 ms more loop time per held entity-tick, 96 ms per player-tick. Two
-  cores do not help. Under the Fly quota the idle zone ticks at 22 Hz and one session takes it to 0.4 Hz.
+  cores do not help: in eight runs that took turns under one hold of the desk lock, 20 entities ticked
+  at 11.0–11.5 Hz on one core and at 10.4–11.4 Hz on two. Under the Fly quota the idle zone ticks at 22 Hz and one session takes it to 0.4 Hz.
 - FDB: 1.0 commits per zone-tick idle, 2.0 at one player, 4.0 at three. The lab cluster (3 processes,
   double, ssd-2) saturates at about 16,200 blind commits/s and 5,900 STATE-shaped transactions/s
   (four to eight client processes of 120 threads each); one client process ran 9,939 snapshot-shaped
