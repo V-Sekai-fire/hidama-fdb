@@ -26,7 +26,7 @@ per accepted STATE push, in its single loop.
 | one session holding 20 entities | 10.8 Hz | 9.9 Hz | 0.3 Hz (2 of 20 grabs done) |
 | players (20 entities) per zone at the 64 Hz tick | 0 | 0 | 0 |
 | held entities per zone at the 64 Hz tick | 0 | 0 | 0 |
-| held entities per zone at a 15 Hz tick | 10 | 5 | 0 |
+| held entities per zone at a 15 Hz tick | 10 | 5 (10 in turn with one core) | 0 |
 | loop time added per held entity-tick | 3.7 ms | 4.4 ms | – |
 | loop time added per 20-entity player-tick | 96 ms | 105 ms | – |
 | FlowRV time per held body-tick | 0.175 ms | 0.175 ms | – |
@@ -35,10 +35,16 @@ per accepted STATE push, in its single loop.
 | FDB commits per zone-tick | 1.0 idle, 2.0 at one player, 4.0 at three | same | – |
 
 The two-core column ran while the desk and the lab cluster were busier than for the one-core column
-(load average 6–8 against 4–5, lab commits 140–230/s against 65–125/s). [Pending: interleaved A/B.]
+(load average 6–8 against 4–5, lab commits 140–230/s against 65–125/s). To compare the two sizes on equal
+terms, eight runs took turns between them under one hold of the desk lock (load average 4.5–5.6, lab
+commits 164–212/s). The sizes did not differ. At 10 entities the tick ran at 17.4–18.1 Hz on one core
+and at 18.1–18.7 Hz on two. At 20 entities it ran at 11.0–11.5 Hz and at 10.4–11.4 Hz. The two-core
+column's lower rates came from its busier desk. On equal terms a two-core zone holds the same 10
+entities at a 15 Hz tick as a one-core zone.
 
 **Per node.** netphysd steps every zone it serves on one loop thread, so a node's maximum is its zone's
-maximum: a second core only gives the libfdb_c network thread room (netphysd used at most 1.15 cores).
+maximum: a second core only gives the libfdb_c network thread room (netphysd used 1.00 core on one
+core and at most 1.17 cores on two).
 
 ### Node counts for 156,716 players (3,134,320 held entities)
 
@@ -50,7 +56,8 @@ at 61 Hz, not 64.
 |---|---:|---:|
 | 64 Hz tick, as designed | 0 | none: a zone with one held entity overruns |
 | 15 Hz tick (the STATE rate), one core | 10 | 313,432 |
-| 15 Hz tick, two cores | 5 | 626,864 |
+| 15 Hz tick, two cores (ramp, busier desk) | 5 | 626,864 |
+| 15 Hz tick, two cores in turn with one core | 10 | 313,432 |
 | FlowRV alone (FDB off the tick path), one core | 64 | 48,974 |
 | FlowRV alone, Fly shared-cpu-1x | 4 | 783,580 |
 
@@ -200,6 +207,21 @@ Fly shared-cpu-1x (core 7, `CPUQuota=6.25%`, `CPUQuotaPeriodSec=80ms`, no burst)
 Fits over the runs where the feed keeps up with the tick (one core): loop ms per tick = 19.5 + 3.69 ×
 held entities (one session, 1–20 entities), and + 96 ms per 20-entity player (1–3 sessions).
 
+One core and two cores in turn (one session, `run_interleaved.sh`): eight runs under one hold of the
+desk lock, started after the 1-minute load average stayed under 6. The lab's own three netphysd nodes
+ran as well, on any core.
+
+| order | size | entities | tick Hz | loop ms/tick | netphysd cores | STATE committed/s | lab probe read version / read / commit ms | load |
+|---:|---|---:|---:|---:|---:|---:|---|---|
+| 1 | one | 10 | 18.1 | 55.3 | 0.99 | 18.0 | 3.6 / 0.3 / 3.9 | 4.52 6.15 8.62 |
+| 2 | one | 20 | 11.0 | 91.0 | 1.00 | 11.0 | 2.4 / 0.6 / 3.8 | 4.49 5.99 8.49 |
+| 3 | two | 10 | 18.1 | 55.2 | 1.13 | 18.2 | 2.7 / 0.2 / 4.3 | 5.61 6.12 8.46 |
+| 4 | two | 20 | 11.4 | 88.0 | 1.17 | 11.4 | 1.9 / 0.4 / 4.4 | 5.33 5.99 8.34 |
+| 5 | one | 10 | 17.4 | 57.4 | 1.00 | 17.5 | 2.1 / 0.3 / 4.2 | 5.06 5.86 8.22 |
+| 6 | one | 20 | 11.5 | 86.9 | 1.00 | 11.6 | 1.9 / 0.6 / 3.5 | 4.51 5.66 8.08 |
+| 7 | two | 10 | 18.7 | 53.4 | 1.14 | 18.5 | 2.1 / 0.5 / 4.3 | 4.49 5.54 7.96 |
+| 8 | two | 20 | 10.4 | 96.2 | 1.14 | 10.2 | 1.8 / 0.2 / 6.8 | 4.87 5.53 7.88 |
+
 ### FDB: the lab cluster's ceiling (`commit_ceiling`)
 
 The three shapes of netphysd's transactions, first from one client process on cores 4–5. Latency
@@ -244,7 +266,7 @@ build held the desk at load 118; it was discarded and run again on a quiet desk 
   `NetphysCore::stepWorldTick` once per tick with netphysd's RESET op (`p[0]` = bodies) and, in `held`,
   one HOLD op per cube per tick, the target the load client streams. No FDB, no network. Core 7, the
   lab's fdbservers moved off it, the desk lock held (`run_bodies.sh`).
-- **Players.** Per run, a fresh zone (9001–9024, seeded by the fork's `seed` and by `seed_players` for
+- **Players.** Per run, a fresh zone (9001–9032, seeded by the fork's `seed` and by `seed_players` for
   the bots' players) on a fresh netphysd with the lab's netphysd settings (lease mode, op log, debug
   log), RESET to max(16, sessions × entities) cubes. The bots open N sessions, grab E cubes each and
   stream STATE for each at 15 Hz (`run_players.sh`). netphysd runs under
@@ -267,6 +289,7 @@ SEED_ZONES=$(seq -s, 9001 9060) <fork .#seed>/bin/seed <cluster-file> <mjc_world
 for zone in $(seq 9001 9060); do bin/seed_players <cluster-file> "$zone" 1000 12; done
 ./run_bodies.sh bin/tick_cost <mjc_world_guest.elf>
 ./run_all_players.sh <fork .#netphys-loadclient>/bin/netphys_loadclient
+./run_interleaved.sh <fork .#netphys-loadclient>/bin/netphys_loadclient
 ./run_commit_ceiling.sh bin/commit_ceiling
 python3 analyze.py
 ```
