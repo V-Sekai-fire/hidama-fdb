@@ -148,4 +148,19 @@ def clientInputsNode : SysNode :=
       require (control > 0) "the control never referenced a non-durable input"
       pure s!"{inputCorpus.length} schedules, {begun} inputs begun, {committed} committed, {refused} refused; {applied} durable inputs applied at their due ticks; the control references a non-durable input on {control}" } }
 
+/-! ## input-pins -/
+
+/-- The shortest counterexample of the owner that applies an uncommitted input, from the breadth-first
+    search of the input scope. A claims the island and begins an input due at tick 2; A commits tick 1
+    before the input's own commit is delivered, so the input conflicts and is not durable; the control
+    applies it at tick 2 anyway, so the committed tick 2 references an input not in the durable log. -/
+def pinnedUncommittedInput : String :=
+  "[tick(A) deliver(0) deliver(0) tick(A) input(1) deliver(0) deliver(1) tick(A) deliver(1)]"
+
+def inputPins : List Pin := [
+  { name := "owner that applies an uncommitted input", config := uncommittedInputConfig,
+    violated := (·.undurableInput), schedule := pinnedUncommittedInput, correct := inputConfig }]
+
+def inputPinsNode : SysNode := pinsNode "input-pins" ["client-inputs"] inputPins
+
 end Hidama.System

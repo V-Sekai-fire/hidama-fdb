@@ -15,7 +15,7 @@ def main : IO Unit := do
   let restagedVerdict ← checkSeeded scheduleInstances scheduleSize fun (s : Sched) =>
     !(restagingConfig.run s.steps).restaged
   let green ← runDag [fencedTakeoverNode keepsEpochVerdict, takeoverPinsNode, speculativeChainNode restagedVerdict,
-    chainPinsNode, clientInputsNode]
+    chainPinsNode, clientInputsNode, inputPinsNode]
   IO.println s!"takeover witnesses peak memory {← peakMemory}"
   unless green do throw <| IO.userError "takeover witnesses are red"
   IO.println "all takeover witnesses resolved as asserted"
