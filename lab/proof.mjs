@@ -7,6 +7,12 @@
 //          reply, which is the authority op round trip the player sees
 //   play   two players: A throws and B sees the cube move; B joins late, after the cubes rest, and is
 //          checked for what it draws; then B throws and A sees it move
+//   failover   the T4 proof. Each phase starts from a fresh space with every cube drawn. Two players throw
+//          cubes of island 7777 on node 0, and one page per other node throws in that node's islands, while
+//          lab.sh kills, freezes and revives nodes. Per page and island: the stall in frames, the largest
+//          correction, time offline, the STATE gap and hlc order (page-metrics.mjs). Per island, from the FDB
+//          observer: the commit rate, the longest gap against delta_fail and every owner change (ticks.mjs).
+//          --phases a,b picks phases; --headless runs Edge headless.
 //
 // Options: --url <page url> (required), --out <dir> for screenshots and the JSON result, --keep to leave
 // the browsers open, --engine chromium|edge:
@@ -15,10 +21,13 @@
 //   edge     Windows Edge on the Windows GPU, reached over CDP through WSL's mirrored 127.0.0.1, with the
 //            flags that keep a covered or background window rendering. Use it when frame timing matters.
 // lab.sh proof sets LAB_PLAYWRIGHT_CORE and PLAYWRIGHT_BROWSERS_PATH from lab.env.
-import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { execFile, execFileSync, spawn } from "node:child_process";
+import { appendFileSync, mkdirSync, openSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { V_MAX, agreement, pageView } from "./page-metrics.mjs";
 
 const { chromium } = createRequire(import.meta.url)(process.env.LAB_PLAYWRIGHT_CORE ?? "playwright-core");
 const EDGE = "/mnt/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe";
@@ -30,15 +39,46 @@ const stamp = () => new Date().toISOString().slice(11, 23);
 const log = (...parts) => console.error(stamp(), ...parts);
 
 // Runs in the page before its scripts: record every WebMCP tool, and keep each WebTransport for getStats.
+// It also records, for the failover proof, every STATE datagram (time, zone, gid, hlc, position) as the page
+// receives it, and the drawn positions get_space reports at every display frame.
 const INIT = () => {
 	window.__webmcpTools = {};
 	const recorder = { registerTool(tool) { window.__webmcpTools[tool.name] = tool; return Promise.resolve(); } };
 	Object.defineProperty(document, "modelContext", { value: recorder, configurable: true });
 	window.__labTransports = [];
+	window.__labDatagrams = []; // flat: wall ms, zone, gid, hlc ms, hlc counter, x, y, z (um)
+	window.__labFrames = []; // per frame: [wall ms, online, then zone, gid, x, y, z (m), held per drawn cube]
 	const Native = window.WebTransport;
 	if (Native) window.WebTransport = class extends Native {
-		constructor(...args) { super(...args); window.__labTransports.push(this); }
+		constructor(...args) {
+			super(...args);
+			window.__labTransports.push(this);
+			const duplex = this.datagrams;
+			const tap = new TransformStream({ transform(chunk, controller) {
+				if (chunk.byteLength >= 100) { // an EntityPacket: subIndex (52) carries the zone on the STATE feed
+					const view = new DataView(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+					const hlc = view.getBigUint64(40, true);
+					window.__labDatagrams.push(performance.timeOrigin + performance.now(), view.getUint32(52, true),
+						view.getUint32(0, true), Number(hlc >> 16n), Number(hlc & 0xffffn), Number(view.getBigInt64(4, true)),
+						Number(view.getBigInt64(12, true)), Number(view.getBigInt64(20, true)));
+				}
+				controller.enqueue(chunk);
+			} });
+			Object.defineProperty(duplex, "readable", { value: duplex.readable.pipeThrough(tap), configurable: true });
+		}
 	};
+	const HELD = { null: 0, you: 1 }; // 0 free, 1 held by this page, 2 held by another player
+	const frame = async (at) => {
+		const tool = window.__webmcpTools.get_space;
+		if (tool) {
+			const space = JSON.parse((await tool.execute({}, {})).content[0].text);
+			const row = [performance.timeOrigin + at, space.authorityOnline ? 1 : 0];
+			for (const cube of space.cubes) row.push(cube.zone ?? 0, cube.gid, ...cube.positionMetres, HELD[cube.heldBy] ?? 2);
+			window.__labFrames.push(row);
+		}
+		requestAnimationFrame(frame);
+	};
+	requestAnimationFrame(frame);
 };
 
 async function callTool(page, name, input = {}) {
@@ -99,16 +139,19 @@ async function throwFree(player, preferIndex, velocity = [1.0, 3.0, 0.0]) {
 }
 
 class Lab {
-	constructor(engine) { this.engine = engine; this.browsers = []; }
+	static edgeLaunches = 0;
+	constructor(engine, headless = false) { this.engine = engine; this.headless = headless; this.browsers = []; }
 
 	async player(label, url) {
 		let context;
 		if (this.engine === "edge") { // one Edge instance per player, each with its own profile
-			const port = 9231 + this.browsers.length;
-			spawn(EDGE, [`--remote-debugging-port=${port}`, `--user-data-dir=${edgeProfile(label)}`, "--no-first-run",
+			// Two sets of ports and profiles in turn, so a phase never meets the Edge its previous phase closed
+			const port = 9231 + (Lab.edgeLaunches++ % 8);
+			spawn(EDGE, [`--remote-debugging-port=${port}`, `--user-data-dir=${edgeProfile(`${label}-${port}`)}`, "--no-first-run",
 				"--no-default-browser-check", "--disable-features=msEdgeSidebarV2", "--window-size=960,760", "--new-window",
 				"--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding",
-				"--disable-background-timer-throttling", `--window-position=${970 * this.browsers.length},0`, "about:blank"],
+				"--disable-background-timer-throttling", `--window-position=${970 * this.browsers.length},0`,
+				...(this.headless ? ["--headless=new"] : []), "about:blank"],
 			{ detached: true, stdio: "ignore" }).unref();
 			let browser;
 			for (let i = 0; !browser; i++) {
@@ -222,9 +265,243 @@ async function play({ url, out, engine, keep }) {
 	await lab.close(keep);
 }
 
+// ---- failover: the T4 proof. Pages throw cubes without pause while lab.sh kills, freezes and revives
+// nodes; each phase starts from a fresh space with every cube drawn. ----------------------------------------
+const runFile = promisify(execFile);
+const HERE = dirname(fileURLToPath(import.meta.url));
+const ZONE = 7777; // Morton places it on node 0 (node ID 1), and node 2 (node ID 3) ghosts it
+const DELTA_FAIL_MS = (31 * 1000) / 64; // increment 3: the 390 ms tlog stall plus the 6-tick latency floor
+const A_HALF = 9.81 / 2;
+const OWNERS = { 7777: 1, 7778: 2, 7801: 2, 7802: 3 }; // node IDs, as Morton places the lab's islands in mode three
+// [label, node, islands it throws in]. A page on main draws only the islands of the node it is connected to, so
+// each node gets a page; the two players share ZONE.
+const PAGES = [["A", 0, [ZONE]], ["B", 0, [ZONE]], ["N1", 1, [7778, 7801]], ["N2", 2, [7802]]];
+const CUBE = 6; // values per drawn cube in a frame row: zone, gid, x, y, z, held (0 free, 1 by this page, 2 by another)
+const nodeUrl = (base, node, zone) => { // the same page, pinned to another node's gateway
+	const url = new URL(base);
+	url.searchParams.set("gw", `https://127.0.0.1:${7443 + 10 * node}/zone`);
+	url.searchParams.set("disc", `http://127.0.0.1:${7444 + 10 * node}/cert-hash`);
+	url.searchParams.set("zone", String(zone));
+	return url.toString();
+};
+const PHASES = { // [seconds after play starts, lab.sh command...]; kill-adopter kills whichever node took ZONE
+	steady: { seconds: 40, steps: [] },
+	"kill-owner": { seconds: 80, steps: [[15, "kill", "0"], [55, "up", "0"]] },
+	"kill-non-owner": { seconds: 60, steps: [[15, "kill", "1"], [40, "up", "1"]] },
+	"kill-two": { seconds: 85, steps: [[15, "kill", "1"], [15, "kill", "2"], [45, "up", "1", "2"]] },
+	"freeze-owner": { seconds: 70, steps: [[15, "freeze", "0"], [25, "thaw", "0"]] },
+	"revive-then-kill-adopter": { seconds: 105, steps: [[15, "kill", "0"], [30, "up", "0"], [50, "kill-adopter"], [80, "up-adopter"]] },
+};
+
+async function labsh(...args) {
+	const started = Date.now();
+	try {
+		return (await runFile(join(HERE, "lab.sh"), args, { timeout: 600000, maxBuffer: 64 << 20 })).stdout;
+	} catch (error) {
+		log("lab.sh", args.join(" "), "failed after", Date.now() - started, "ms:", String(error.message).split("\n")[0]);
+		return null;
+	}
+}
+
+async function ownerOf(zone) { // from the first node whose discovery answers
+	for (const port of [7444, 7454, 7464]) {
+		try {
+			const answer = await (await fetch(`http://127.0.0.1:${port}/owner?zone=${zone}`, { signal: AbortSignal.timeout(1000) })).json();
+			if (answer?.owner) return answer;
+		} catch { /* that node is down */ }
+	}
+	return null;
+}
+
+async function fdbRoles() { // the node of each FDB role, cluster controller and master included
+	const text = (await labsh("fdbcli", "--exec", "status json")) ?? "";
+	try {
+		const roles = {};
+		for (const process of Object.values(JSON.parse(text.slice(text.indexOf("{"))).cluster.processes)) {
+			for (const { role } of process.roles ?? []) (roles[role] ??= new Set()).add(process.locality?.zoneid ?? process.address);
+		}
+		return Object.fromEntries(Object.entries(roles).map(([role, nodes]) => [role, [...nodes].sort().join(",")]));
+	} catch (error) {
+		return { error: String(error).slice(0, 200) };
+	}
+}
+
+async function freshSpace() { // every node up, FDB tolerant, the lab's zones reseeded, ZONE on node 0 and staying
+	for (let attempt = 1; attempt <= 3; attempt++) {
+		await labsh("up");
+		await labsh("wait-healthy", "300");
+		await labsh("fresh-space");
+		await labsh("up");
+		await sleep(12000); // past netphysd's start: a slow start loses its own lease to the neighbour's ghost
+		const owner = await ownerOf(ZONE);
+		if (owner?.owner === 1) return attempt;
+		log("fresh space:", ZONE, "is", JSON.stringify(owner), "-- once more");
+	}
+	throw new Error(`${ZONE} did not settle on node 0`);
+}
+
+async function throwLoop(player, zones, state) { // grab, push, release through WebMCP; a lost GRAB costs the reply timeout
+	while (!state.stop) {
+		const started = Date.now();
+		const velocity = [Math.random() * 4 - 2, 6 + Math.random() * 2, Math.random() * 4 - 2].map((v) => +v.toFixed(2));
+		let outcome;
+		try {
+			const free = (await getSpace(player)).cubes.filter((cube) => cube.heldBy === null && zones.includes(cube.zone));
+			const cube = free[Math.floor(Math.random() * free.length)];
+			outcome = cube ? (await callTool(player.page, "throw_cube", { cube: cube.index, velocity })) : { isError: true, value: "no free cube" };
+		} catch (error) {
+			outcome = { isError: true, value: `exception: ${error.message}` };
+		}
+		state.throws.push({ at: started, player: player.label, ok: !outcome.isError, ms: Date.now() - started,
+			outcome: String(outcome.value).slice(0, 70) });
+		await sleep(outcome.isError ? 400 : 600);
+	}
+}
+
+const quantile = (sorted, q) => (sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))] : null);
+const round = (value, digits = 1) => (value === null || value === undefined ? null : +value.toFixed(digits));
+
+async function failoverPhase(name, spec, { url, engine, out, headless }) {
+	const mark = (text) => appendFileSync(join(out, "marks.tsv"), `${Date.now()}\t${new Date().toISOString()}\t${text}\n`);
+	const zonesOf = Object.fromEntries(PAGES.map(([label, , zones]) => [label, zones]));
+	const drawnOf = async (page) => (await getSpace(page)).cubes.filter((cube) => zonesOf[page.label].includes(cube.zone)).length;
+	let attempts = 0, roles, lab, pages, drawn = [];
+	for (;;) { // a new peer or a RESET can crash netphysd on main (bug B): then set the phase up again
+		attempts += await freshSpace();
+		roles = await fdbRoles();
+		lab = new Lab(engine, headless);
+		pages = [];
+		for (const [label, node, zones] of PAGES) pages.push(await lab.player(label, node ? nodeUrl(url, node, zones[0]) : url));
+		for (const page of pages) await waitOnline(page);
+		// One RESET per node's page wakes every cube of its islands, so each page draws them all (a page that joins
+		// a quiet island gets no snapshot if its session comes up late: bug G). A lost RESET is sent again.
+		const resetters = pages.filter((page, i) => i === 0 || PAGES[i][1] !== PAGES[i - 1][1]);
+		for (let i = 0; i < 60; i++) {
+			if (i % 10 === 0) for (const page of resetters) await callTool(page.page, "reset_world").catch(() => null);
+			drawn = await Promise.all(pages.map(drawnOf));
+			if (drawn.every((count, k) => count >= 16 * PAGES[k][2].length)) break;
+			await sleep(250);
+		}
+		await sleep(3000);
+		const owners = await Promise.all(Object.keys(OWNERS).map(async (zone) => (await ownerOf(zone))?.owner));
+		if (owners.every((owner, i) => owner === Object.values(OWNERS)[i])) break;
+		if (attempts >= 6) throw new Error(`${name}: the islands did not stay with their owners: ${owners}`);
+		log(name, "owners after the pages joined:", owners.join(","), "-- setting the phase up again");
+		await lab.close(false);
+	}
+	const data = Object.fromEntries(pages.map((page) => [page.label, { frames: [], datagrams: [] }]));
+	const drain = async () => {
+		for (const page of pages) {
+			const got = await page.page.evaluate(() => ({ frames: window.__labFrames.splice(0), datagrams: window.__labDatagrams.splice(0) })).catch(() => null);
+			if (!got) continue;
+			for (const row of got.frames) data[page.label].frames.push(row);
+			for (const value of got.datagrams) data[page.label].datagrams.push(value);
+		}
+	};
+	await drain(); // drop what the pages recorded before play
+	for (const page of pages) { data[page.label].frames.length = 0; data[page.label].datagrams.length = 0; }
+	const state = { stop: false, throws: [] };
+	const start = Date.now();
+	mark(`${name} start`);
+	const thrower = Promise.all(pages.map((page) => throwLoop(page, zonesOf[page.label], state)));
+	const drainer = (async () => { while (!state.stop) { await sleep(2000); await drain(); } })();
+	const faults = [];
+	let adopter = null;
+	for (const [second, action, ...args] of spec.steps) {
+		await sleep(Math.max(0, start + second * 1000 - Date.now()));
+		let command = [action, ...args];
+		if (action === "kill-adopter") {
+			const owner = await ownerOf(ZONE);
+			adopter = owner && owner.owner !== 1 ? String(owner.owner - 1) : null;
+			if (!adopter) { faults.push({ at: Date.now(), command: "kill-adopter skipped", owner }); continue; }
+			command = ["kill", adopter];
+		} else if (action === "up-adopter") {
+			if (!adopter) continue;
+			command = ["up", adopter];
+		}
+		const at = Date.now();
+		mark(`${name} ${command.join(" ")}`);
+		await labsh(...command);
+		faults.push({ at, tookMs: Date.now() - at, command: command.join(" "), owner: await ownerOf(ZONE) });
+		log(name, command.join(" "), "done");
+	}
+	await sleep(Math.max(0, start + spec.seconds * 1000 - Date.now()));
+	state.stop = true;
+	await Promise.all([thrower, drainer]);
+	await drain();
+	const end = Date.now();
+	mark(`${name} end`);
+	await lab.close(false);
+	const faultAt = faults[0]?.at ?? null;
+	const views = Object.fromEntries(PAGES.map(([label, , zones]) => [label, Object.fromEntries(zones.map((zone) => [zone, {
+		whole: pageView(data[label].frames, data[label].datagrams, zone, start, end),
+		beforeFault: faultAt ? pageView(data[label].frames, data[label].datagrams, zone, start, faultAt) : null,
+	}]))]));
+	const throws = Object.fromEntries(PAGES.map(([label]) => {
+		const mine = state.throws.filter((t) => t.player === label);
+		return [label, { ok: mine.filter((t) => t.ok).length, failed: mine.filter((t) => !t.ok).length,
+			failures: [...new Set(mine.filter((t) => !t.ok).map((t) => t.outcome.replace(/\d+/g, "#")))] }];
+	}));
+	const result = { phase: name, start: new Date(start).toISOString(), seconds: (end - start) / 1000, freshSpaceAttempts: attempts,
+		cubesDrawnAtStart: Object.fromEntries(PAGES.map(([label], k) => [label, drawn[k]])), fdbRolesBeforeFault: roles,
+		faults: faults.map((f) => ({ ...f, at: new Date(f.at).toISOString().slice(11, 23) })), throws,
+		deltaFailMs: round(DELTA_FAIL_MS), ghostBoundM: round(V_MAX * (DELTA_FAIL_MS / 1000) + A_HALF * (DELTA_FAIL_MS / 1000) ** 2, 2),
+		agreement: { [ZONE]: agreement(data.A.frames, data.B.frames, ZONE, start, end) }, pages: views };
+	writeFileSync(join(out, `${name}.json`), JSON.stringify(result, null, 1));
+	writeFileSync(join(out, `${name}.raw.json`), JSON.stringify({ pages: PAGES, cubeStride: CUBE, data, throws: state.throws }));
+	return result;
+}
+
+// The authority side of a phase, from the FDB observer's trace: per island the commit rate, the longest gap
+// between two commits that moved its tick, and every owner/epoch change (ticks.mjs).
+async function authority(out, from, to) {
+	const { stdout } = await runFile(process.execPath, [join(HERE, "ticks.mjs"), join(out, "observe.tsv"), "--from", String(from), "--to", String(to)],
+		{ maxBuffer: 64 << 20 }).catch((error) => ({ stdout: JSON.stringify({ error: String(error.message).split("\n")[0] }) }));
+	const summary = JSON.parse(stdout);
+	return { outages: summary.outages, islands: Object.fromEntries(Object.entries(summary.islands ?? {}).map(([zone, island]) => [zone, {
+		hz: island.hz, longestGapMs: island.longestGap.ms, gapFrom: island.longestGap.from, gapToEnd: !!island.longestGap.untilWindowEnd,
+		deltaFails: round(island.longestGap.ms / DELTA_FAIL_MS, 1), ownerChanges: island.ownerChanges }])) };
+}
+
+async function failover(options) {
+	const names = options.phases ? options.phases.split(",") : Object.keys(PHASES);
+	for (const name of names) if (!PHASES[name]) throw new Error(`unknown phase ${name}; phases: ${Object.keys(PHASES).join(", ")}`);
+	const results = [];
+	const began = new Date();
+	// The observer reads every island's lease, tick and poses from FDB every 4 ms for the whole run, in its own
+	// process group so that it can be stopped with its sandbox.
+	const observer = spawn(join(HERE, "lab.sh"), ["observe", "86400"], { detached: true,
+		stdio: ["ignore", openSync(join(options.out, "observe.tsv"), "w"), "ignore"] });
+	for (const name of names) {
+		log("phase", name);
+		const result = await failoverPhase(name, PHASES[name], options);
+		result.authority = await authority(options.out, Date.parse(result.start), Date.parse(result.start) + result.seconds * 1000);
+		writeFileSync(join(options.out, `${name}.json`), JSON.stringify(result, null, 1));
+		results.push(result);
+		for (const [zone, island] of Object.entries(result.authority.islands)) {
+			log(name, `authority ${zone}: ${island.hz} Hz, gap ${island.longestGapMs} ms = ${island.deltaFails} x delta_fail from ${island.gapFrom}`
+				+ `${island.gapToEnd ? " to the end" : ""}; ${island.ownerChanges.map((c) => `${c.owner}@e${c.epoch} at ${c.at}`).join(", ") || "no owner change"}`);
+		}
+		for (const [label, zones] of Object.entries(result.pages)) {
+			for (const [zone, { whole: v }] of Object.entries(zones)) {
+				log(name, `${label} ${zone}: ${v.fps} fps, ${v.cubesDrawn} cubes, throws ${result.throws[label].ok}/${result.throws[label].ok + result.throws[label].failed},`
+					+ ` stall ${v.stall.frames} frames ${v.stall.ms} ms from ${v.stall.from}, correction ${v.correction.excessM} m (jump ${v.correction.m} m) at ${v.correction.at},`
+					+ ` offline ${v.longestOfflineMs} ms, STATE gap ${v.state.longestGapMs} ms, hlc regressions ${v.state.hlcRegressions}, runaway ${v.runawayCubes}`);
+			}
+		}
+	}
+	try { process.kill(-observer.pid, "SIGTERM"); } catch { /* already gone */ }
+	writeFileSync(join(options.out, "failover.json"), JSON.stringify(results, null, 1));
+	// netphysd's own account of the run: claims, failovers, fences and process exits
+	const journal = await runFile("journalctl", ["--user", "-u", "hidama-lab-netphysd@*", "--since", began.toISOString().replace("T", " ").slice(0, 19) + " UTC",
+		"--no-pager", "-o", "short-iso-precise"], { maxBuffer: 256 << 20 }).catch(() => ({ stdout: "" }));
+	writeFileSync(join(options.out, "netphysd-events.txt"), journal.stdout.split("\n")
+		.filter((line) => /status=|CLAIMED|FENCED|FAILOVER|LOST|dropping/.test(line)).join("\n") + "\n");
+}
+
 const [scenario, ...rest] = process.argv.slice(2);
-const options = { keep: rest.includes("--keep"), engine: "chromium" };
-for (const key of ["url", "out", "engine"]) {
+const options = { keep: rest.includes("--keep"), headless: rest.includes("--headless"), engine: "chromium" };
+for (const key of ["url", "out", "engine", "phases"]) {
 	const at = rest.indexOf(`--${key}`);
 	if (at >= 0) options[key] = rest[at + 1];
 }
@@ -237,7 +514,10 @@ switch (scenario) {
 	case "play":
 		await play(options);
 		break;
+	case "failover":
+		await failover(options);
+		break;
 	default:
-		console.error("usage: proof.mjs rtt|play --url <page url> [--out dir] [--engine chromium|edge] [--keep]");
+		console.error("usage: proof.mjs rtt|play|failover --url <page url> [--out dir] [--engine chromium|edge [--headless]] [--phases a,b] [--keep]");
 		process.exit(64);
 }
