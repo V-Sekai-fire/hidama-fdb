@@ -1,4 +1,5 @@
 import Hidama.Tuple
+import Hidama.EntityPacket
 /-!
 # hidama — the codec cases of the relational store v1 format
 
@@ -166,8 +167,6 @@ def refused : List Refused := [
   ⟨"2^64 inside a nested tuple", [.nested [.integer 18446744073709551616]]⟩
 ]
 
-def hexOf (bytes : List UInt8) : String :=
-  let digit (value : Nat) : Char := "0123456789ABCDEF".toList[value]!
-  String.ofList (bytes.flatMap fun byte => [digit (byte.toNat / 16), digit (byte.toNat % 16)])
+def hexOf (bytes : List UInt8) : String := EntityPacket.hex bytes.toArray
 
 end Hidama.StoreCases
