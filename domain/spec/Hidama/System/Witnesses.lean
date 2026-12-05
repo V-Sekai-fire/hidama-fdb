@@ -397,6 +397,8 @@ def pinnedResetting : String :=
   "[tick(B) deliver(0) deliver(0) tick(B) deliver(0) deliver(0) release(B) deliver(0) tick(A) deliver(0) deliver(0) deliver(0) tick(A) unknown(0,applied)]"
 def pinnedCounting : String := "[tick(A) deliver(0) deliver(0) tick(A) unknown(0,lost) deliver(0)]"
 def pinnedReplay : String := "[tick(A) deliver(0) deliver(0) tick(A) unknown(0,applied) deliver(0)]"
+def pinnedToday : String := "[tick(A) deliver(0) deliver(0) tick(A) tick(A) tick(A)]"
+def pinnedAnyAttempt : String := "[tick(B) deliver(0) deliver(0) tick(B) deliver(0) tick(B) tick(B) tick(B)]"
 
 /-- A pinned schedule, the control it breaks, how it breaks it, and the correct configuration it is
     safe under. -/
@@ -414,7 +416,11 @@ def pins : List Pin := [
   { name := "commitUnknown counted as success", config := countingConfig, violated := (·.falseBelief),
     schedule := pinnedCounting },
   { name := "fork main's replay", config := replayConfig, violated := (·.falseFence), schedule := pinnedReplay,
-    correct := recognizingConfig }]
+    correct := recognizingConfig },
+  { name := "netphysd today", config := netphysdTodayConfig, violated := (·.broken), schedule := pinnedToday,
+    correct := resendConfig },
+  { name := "recognizing any attempt", config := anyAttemptConfig, violated := (·.falseBelief),
+    schedule := pinnedAnyAttempt, correct := resendConfig }]
 
 /-- A payload as the node letter and its turn, as in `A2`; a node without a world sends none (`-`). -/
 def renderPayload (payload : Payload) : String :=
