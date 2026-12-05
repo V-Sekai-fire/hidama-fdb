@@ -21,7 +21,7 @@ Witness-DAG nodes, each with gold, invariant, planted-false controls and seeded 
   control is fork `main`'s replay, which reads that commit as fenced.
 * `applied-matches-log` — owner loops that run a world, as netphysd does: each turn steps the world
   and commits the turn's payload. Under the same-attempt resend (the remedy on #116), the owner's
-  world is always the durable log plus at most one pending attempt, a node believes only payloads
+  world is always the durable log plus at most its one staged attempt, a node believes only payloads
   that landed, and no fence is false, also when a timed-out commit lands late. The controls are
   netphysd today, which steps again after `LEASE_CONFLICT`, and a loop that recognizes its own commit
   on any attempt while it steps again.
@@ -307,7 +307,7 @@ def appliedMatchesLogNode (todayVerdict anyAttemptVerdict : Verdict) : SysNode :
         resendConfig.historyGold (resendConfig.run s.steps)
       expectHolds verdict (countWhere scheduleCorpus fun steps =>
         !resendConfig.historyGold (resendConfig.run steps)) scheduleCorpus.length },
-    invariant := { label := "invariant: under the same-attempt resend, the owner's world is the log plus at most one pending attempt, each belief has the logged payload, and no fence is false", run := do
+    invariant := { label := "invariant: under the same-attempt resend, the owner's world is the log plus at most its one staged attempt, each belief has the logged payload, and no fence is false", run := do
       let verdict ← checkSeeded scheduleInstances scheduleSize (safeUnder resendConfig)
       let summary ← expectHolds verdict (countWhere scheduleCorpus fun steps => !(resendConfig.run steps).safe)
         scheduleCorpus.length

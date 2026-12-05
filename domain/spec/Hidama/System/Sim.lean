@@ -405,10 +405,14 @@ def noUnknownCountedAsSuccess (s : SimState) : Bool :=
     still holds. -/
 def noFalseFence (s : SimState) : Bool := s.verdicts.all fun v => !v.fenced || !v.leaseHeld
 
-/-- The owner's world has stepped through the durable log and at most one pending attempt, so a hot
-    ghost that replays the log stays with it. A pending attempt is the owner's staged one, or a tick
-    commit of its still in flight: a commit that timed out may yet land. The owner is the node with a
-    world under the stored lease; a stale owner is fenced on its next commit and drops its world. -/
+/-- The owner's world has stepped through the durable log and at most its one staged attempt, so a
+    hot ghost that replays the log stays with it. Only the staged attempt is pending: the owner still
+    resolves it. A commit whose transaction the owner destroyed is not. The FDB client fences a
+    commit it gave up on with a conflicting dummy commit before it reports 1021, but netphysd's 5 s
+    timeout destroys the transaction with no fence, so that commit can still land later or die
+    silently (by a conflict, the 5 s version window or a recovery), and the owner learns neither.
+    The owner is the node with a world under the stored lease; a stale owner is fenced on its next
+    commit and drops its world. -/
 def appliedMatchesLog (s : SimState) : Bool :=
   match s.nodes.any (·.worldUp) with
   | false => true
@@ -417,13 +421,7 @@ def appliedMatchesLog (s : SimState) : Bool :=
     let stored := recordOfStore s.store s.island
     s.nodes.all fun node =>
       let owner := node.worldUp && stored.any fun r => r.lease.owner == node.id && r.lease.epoch == node.epoch
-      let inFlight := s.pending.filterMap fun event =>
-        match event with
-        | .completion source _ request _ =>
-          if source == node.id && isTickCommit request then some (payloadOfRequest request) else none
-        | .reply .. => none
-      let pendingPayloads := node.attempt.toList.map (·.payload) ++ inFlight
-      !owner || node.applied == logged || pendingPayloads.any fun p => node.applied == logged ++ [p]
+      !owner || node.applied == logged || node.attempt.any fun a => node.applied == logged ++ [a.payload]
 
 def SimState.safe (s : SimState) : Bool :=
   s.errors.isEmpty && atMostOneWriter s.log && noUnknownCountedAsSuccess s && noFalseFence s &&
