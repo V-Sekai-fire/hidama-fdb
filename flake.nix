@@ -41,6 +41,11 @@
             { nativeBuildInputs = [ pkgs.nodejs ]; } ''
             cd ${./spike/5020-cube-sandbox}
             export PAGES_WORKFLOW_FILE=${./.github/workflows/cube-sandbox-pages.yml}
+            # The scene library build the page loads, for the headless VR check of the capsule shadows.
+            export SCENE_LIBRARY_SCRIPT=${pkgs.fetchurl {
+              url = "https://cdn.jsdelivr.net/npm/babylonjs@7.54.3/babylon.js";
+              sha256 = "0fjjxbvxnwcgs9w0cssmmagl25bgfg3hgqiwf28jbhii9ky8h022";
+            }}
             status=0
             for suite in selftest loopback hazards webmcp-gate space-view hold-gate send-queue-gate discovery-gate divergence-gate pointer-velocity-gate rotation-gate datagram-gate bad-internet-gate heartbeat-gate correction-gate probe-gate tick-gate prop-payload-gate capsule-shadow-gate holder-mark-gate; do
               echo "== net/$suite.mjs"
