@@ -31,12 +31,14 @@ test("stale datagram: older hlc after newer is dropped", () => {
 	assert.equal(track.posUm[0], 100n);
 });
 
-// The ordering must not wedge a cube if the authority's clock restarts (a world reset).
+// The ordering must not wedge a cube if the authority's clock restarts (a world reset). A restarted
+// authority keeps sending, a frame a tick, for longer than any run of reordered frames lasts.
 test("clock restart: a run of older hlc is accepted as a new epoch, not frozen out", () => {
 	const feed = new SandboxState();
-	feed.ingest(packet(7777, 1, 101, 1000000, 100n));
-	for (let hlc = 0; hlc < 12; hlc++) feed.ingest(packet(7777, 1, 101, hlc, BigInt(hlc)));
-	assert.equal(feed.get(7777, 1).hlc, 11n);
+	const tickMs = 1000 / 64;
+	feed.ingest(packet(7777, 1, 101, 1000000, 100n), 0);
+	for (let hlc = 0; hlc < 20; hlc++) feed.ingest(packet(7777, 1, 101, hlc, BigInt(hlc)), (hlc + 1) * tickMs);
+	assert.equal(feed.get(7777, 1).hlc, 19n);
 });
 
 // Hazard 4 (the issue's numbering; 2 and 3 are still open): the same gid on two islands must keep separate sample times.
