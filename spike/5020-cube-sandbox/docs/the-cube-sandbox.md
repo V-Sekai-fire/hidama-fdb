@@ -215,15 +215,18 @@ hold never carries the velocity of the hold before it. The look follows the
 [contract-design-chibifire](https://github.com/V-Sekai-fire/contract-design-chibifire) tokens
 (`tokens.css`, Observatory scheme).
 
-A blob shadow under every held cube, the player's own and other players', shows where the cube lands
-if it is let go now. The shadow lies where a ray from the cube's centre, straight down, first meets
-the ground or a face of another cube (`net/drop-preview.mjs`). Each other cube is a box turned by its
-own rotation, so the ray meets it in its own frame. The held cube is never its own surface, and a cube
-above it or around its centre is not below it. The shadow is a soft dark disc, as wide as the cube's
-footprint seen from above, and it fades as the drop grows. It lies along the surface's normal, 3 mm
-above the surface. It does not show where a throw lands: a thrown cube flies an arc. The page finds
-the surface from the cubes alone, so no drop ray meets a shadow. A grab never lands on a shadow, and
-no shadow casts a shadow.
+Every drawn cube casts a capsule shadow on the ground and on the other cubes (`net/capsule-shadow.mjs`).
+The page fits a capsule to each cube: the tapered capsule of Godot PR 116707, with a top radius, a
+bottom radius and a mid height. A cube is the same at both ends, so its two radii are equal. Each pixel
+of a receiver looks from its own point along two cones. The direct cone points at the sun. Its
+half-angle is half the sun's source angle (`SUN_SOURCE_ANGLE_DEGREES`, 8), so the penumbra widens as
+the gap from caster to receiver grows. The sky cone points straight up and is broad
+(`SKY_CONE_HALF_ANGLE_DEGREES`, 20). It darkens the ground under a cube, and under a held cube it shows
+where the cube falls. The sky shadow is never darker than `SKY_MINIMUM_VISIBILITY` (0.25). Each capsule
+hides the part of a cone that a sphere covers: the sphere at the capsule's point nearest the cone's
+axis. A receiver takes the 16 capsules nearest to it (`CAPSULE_SHADOW_CAP`). For the ground, these are
+the capsules nearest the camera. A cube never shadows itself. The shadow is computed in the material's
+fragment shader, so there is no shadow mesh to pick or to cast a shadow.
 
 Every held cube shows who holds it: an outline of the cube and a tag above it, both in the holder's
 color. The tag says "you" for this page's player, and for any other player the hex id that the
@@ -265,10 +268,10 @@ each cube's `holderId` beside `heldBy`.
   editing; `net/tick-gate.mjs` holds the copy to the golden rows and checks the frames ordered by
   tick, the forgotten ticks and the push's tick. `net/prop-payload-gate.mjs` checks that the page's
   codec reads and writes a prop's payload only through the copy.
-- **Drop preview** — `net/drop-preview.mjs` finds where a held cube lands if it is dropped straight
-  down, and the width and opacity of its shadow. `net/drop-preview-gate.mjs` checks it over bare
-  ground, resting and stacked cubes, turned and tipped cubes, near misses, cubes above the held cube,
-  and the held cube itself.
+- **Capsule shadows** — `net/capsule-shadow.mjs` fits a capsule to each cube, chooses each receiver's
+  capsules and holds the shader. `net/capsule-shadow-gate.mjs` runs the shader's own occlusion text
+  in node. It checks a capsule on and off the cone's axis, a taper, the direct and sky cones, the
+  penumbra against distance, a receiver inside a capsule, the cap, and no shadow of a cube on itself.
 - **Probe** — `net/probe.mjs` puts a read-only `globalThis.cubeSandbox` on the page for tests and
   the lab's per-island counts: `islandAuthority()` is the heartbeat report of each island and
   `freezeMeter()` its corrections. `net/probe-gate.mjs` holds its shape.
