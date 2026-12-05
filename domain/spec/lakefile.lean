@@ -18,6 +18,10 @@ lean_exe «etnf-golden» where
 lean_exe «store-vectors» where
   root := `Hidama.StoreVectors
 
+-- Writes the codec corpus the C++ codec reads; CI fails if the committed file differs.
+lean_exe «store-corpus» where
+  root := `Hidama.StoreCorpus
+
 -- Runs the FlowRV frontier witnesses through plausible's deepening ladder.
 lean_exe «flowrv-witnesses» where
   root := `Hidama.FlowRVWitnesses
