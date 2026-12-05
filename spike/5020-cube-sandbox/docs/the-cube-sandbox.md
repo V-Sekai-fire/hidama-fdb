@@ -224,7 +224,8 @@ the gap from caster to receiver grows. The sky cone points straight up and is br
 (`SKY_CONE_HALF_ANGLE_DEGREES`, 20). It darkens the ground under a cube, and under a held cube it shows
 where the cube falls. The sky shadow is never darker than `SKY_MINIMUM_VISIBILITY` (0.25). Each capsule
 hides the part of a cone that a sphere covers: the sphere at the capsule's point nearest the cone's
-axis. A receiver takes the 16 capsules nearest to it (`CAPSULE_SHADOW_CAP`). For the ground, these are
+axis. Before that, a cheap test of the cone against the sphere that bounds the capsule skips every
+capsule that cannot shade the pixel, so most pixels evaluate none. A receiver takes the 16 capsules nearest to it (`CAPSULE_SHADOW_CAP`). For the ground, these are
 the capsules nearest the camera. A cube never shadows itself. The shadow is computed in the material's
 fragment shader, so there is no shadow mesh to pick or to cast a shadow.
 
@@ -272,6 +273,8 @@ each cube's `holderId` beside `heldBy`.
   capsules and holds the shader. `net/capsule-shadow-gate.mjs` runs the shader's own occlusion text
   in node. It checks a capsule on and off the cone's axis, a taper, the direct and sky cones, the
   penumbra against distance, a receiver inside a capsule, the cap, and no shadow of a cube on itself.
+  It also counts the capsule evaluations of each ground pixel over a fixed scene and the page's camera,
+  against a budget of one, and checks that the cone test skips only capsules that hide nothing.
 - **Probe** — `net/probe.mjs` puts a read-only `globalThis.cubeSandbox` on the page for tests and
   the lab's per-island counts: `islandAuthority()` is the heartbeat report of each island and
   `freezeMeter()` its corrections. `net/probe-gate.mjs` holds its shape.

@@ -255,6 +255,9 @@ test("the shader runs the cone test before each capsule's occlusion", async () =
 	const { CAPSULE_SHADOW_APPLY } = await capsuleShadow();
 	assert.equal((CAPSULE_SHADOW_APPLY ?? "").match(/if \(capsuleShadowReaches\(/g)?.length, 2, "one test per cone");
 	assert.equal((CAPSULE_SHADOW_APPLY ?? "").match(/capsuleShadowOcclusion\(/g)?.length, 2);
+	const flat = (CAPSULE_SHADOW_APPLY ?? "").replace(/\s+/g, " ");
+	assert.match(flat, /capsuleShadowDirect\.x, capsuleShadowDirect\.y, capsuleShadowDirect\.z, capsuleShadowCones\.x, capsuleShadowCones\.y, capsuleTop\.x/, "the direct cone's own cosine and sine");
+	assert.match(flat, /capsuleShadowSky\.x, capsuleShadowSky\.y, capsuleShadowSky\.z, capsuleShadowCones\.z, capsuleShadowCones\.w, capsuleTop\.x/, "the sky cone's own cosine and sine");
 });
 
 const page = () => readFileSync(new URL("../index.html", import.meta.url), "utf8");

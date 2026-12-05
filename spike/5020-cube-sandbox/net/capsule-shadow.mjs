@@ -46,10 +46,12 @@ export function fitCapsuleToBox(box) {
 // The cones of the page's lights. The direct cone points against the direction the sun shines.
 export function capsuleShadowLighting(sunDirection, sunIntensity, skyIntensity) {
 	const length = Math.hypot(sunDirection.x, sunDirection.y, sunDirection.z);
+	const directHalfAngle = radians(SUN_SOURCE_ANGLE_DEGREES) / 2, skyHalfAngle = radians(SKY_CONE_HALF_ANGLE_DEGREES);
 	return {
 		direct: [-sunDirection.x / length, -sunDirection.y / length, -sunDirection.z / length, radians(SUN_SOURCE_ANGLE_DEGREES) / 2],
 		sky: [0, 1, 0, radians(SKY_CONE_HALF_ANGLE_DEGREES)],
 		strength: [sunIntensity, skyIntensity, SKY_MINIMUM_VISIBILITY, 0],
+		cones: [Math.cos(directHalfAngle), Math.sin(directHalfAngle), Math.cos(skyHalfAngle), Math.sin(skyHalfAngle)],
 	};
 }
 
@@ -107,6 +109,26 @@ float capsuleShadowOcclusion(float pointX, float pointY, float pointZ, float axi
 	return capsuleShadowConeOcclusion(coneHalfAngle, sphereAngularRadius, angleToSphere);
 }
 
+// 1.0 when the cone can meet the capsule's bounding sphere, so only those capsules pay for the occlusion.
+// It works in the plane of the axis and the sphere's centre: along the axis, and across it.
+float capsuleShadowReaches(float pointX, float pointY, float pointZ, float axisX, float axisY, float axisZ, float coneCos, float coneSin,
+		float topX, float topY, float topZ, float topRadius, float bottomX, float bottomY, float bottomZ, float bottomRadius) {
+	float towardX = 0.5 * (topX + bottomX) - pointX;
+	float towardY = 0.5 * (topY + bottomY) - pointY;
+	float towardZ = 0.5 * (topZ + bottomZ) - pointZ;
+	float halfLengthX = 0.5 * (topX - bottomX);
+	float halfLengthY = 0.5 * (topY - bottomY);
+	float halfLengthZ = 0.5 * (topZ - bottomZ);
+	float boundRadius = sqrt(halfLengthX * halfLengthX + halfLengthY * halfLengthY + halfLengthZ * halfLengthZ) + max(topRadius, bottomRadius) + 0.0001;
+	float distanceSquared = towardX * towardX + towardY * towardY + towardZ * towardZ;
+	float along = towardX * axisX + towardY * axisY + towardZ * axisZ;
+	float across = sqrt(max(distanceSquared - along * along, 0.0));
+	if (across * coneCos - along * coneSin > boundRadius) return 0.0;
+	// Behind the apex, the nearest point of the cone is the apex itself.
+	if (along * coneCos + across * coneSin < 0.0) return distanceSquared <= boundRadius * boundRadius ? 1.0 : 0.0;
+	return 1.0;
+}
+
 float capsuleShadowVisibility(float directOcclusion, float skyOcclusion, float normalDotSun, float sunIntensity, float skyIntensity, float skyMinimumVisibility) {
 	float sunLight = sunIntensity * max(normalDotSun, 0.0);
 	float light = sunLight + skyIntensity;
@@ -119,11 +141,11 @@ float capsuleShadowVisibility(float directOcclusion, float skyOcclusion, float n
 const UNIFORMS = [
 	["capsuleShadowTop", 4, "vec4", CAPSULE_SHADOW_CAP], ["capsuleShadowBottom", 4, "vec4", CAPSULE_SHADOW_CAP],
 	["capsuleShadowDirect", 4, "vec4"], ["capsuleShadowSky", 4, "vec4"], ["capsuleShadowStrength", 4, "vec4"],
-	["capsuleShadowCount", 1, "float"],
+	["capsuleShadowCones", 4, "vec4"], ["capsuleShadowCount", 1, "float"],
 ];
 
 // Each capsule hides its own share of each cone; the shares that are left multiply.
-const APPLY = `
+export const CAPSULE_SHADOW_APPLY = `
 #ifdef CAPSULE_SHADOW
 	float capsuleShadowDirectLeft = 1.0;
 	float capsuleShadowSkyLeft = 1.0;
@@ -131,12 +153,18 @@ const APPLY = `
 		if (float(capsuleIndex) >= capsuleShadowCount) break;
 		vec4 capsuleTop = capsuleShadowTop[capsuleIndex];
 		vec4 capsuleBottom = capsuleShadowBottom[capsuleIndex];
-		capsuleShadowDirectLeft *= 1.0 - capsuleShadowOcclusion(vPositionW.x, vPositionW.y, vPositionW.z,
-			capsuleShadowDirect.x, capsuleShadowDirect.y, capsuleShadowDirect.z, capsuleShadowDirect.w,
-			capsuleTop.x, capsuleTop.y, capsuleTop.z, capsuleTop.w, capsuleBottom.x, capsuleBottom.y, capsuleBottom.z, capsuleBottom.w);
-		capsuleShadowSkyLeft *= 1.0 - capsuleShadowOcclusion(vPositionW.x, vPositionW.y, vPositionW.z,
-			capsuleShadowSky.x, capsuleShadowSky.y, capsuleShadowSky.z, capsuleShadowSky.w,
-			capsuleTop.x, capsuleTop.y, capsuleTop.z, capsuleTop.w, capsuleBottom.x, capsuleBottom.y, capsuleBottom.z, capsuleBottom.w);
+		if (capsuleShadowReaches(vPositionW.x, vPositionW.y, vPositionW.z, capsuleShadowDirect.x, capsuleShadowDirect.y, capsuleShadowDirect.z,
+				capsuleShadowCones.x, capsuleShadowCones.y, capsuleTop.x, capsuleTop.y, capsuleTop.z, capsuleTop.w,
+				capsuleBottom.x, capsuleBottom.y, capsuleBottom.z, capsuleBottom.w) > 0.0)
+			capsuleShadowDirectLeft *= 1.0 - capsuleShadowOcclusion(vPositionW.x, vPositionW.y, vPositionW.z,
+				capsuleShadowDirect.x, capsuleShadowDirect.y, capsuleShadowDirect.z, capsuleShadowDirect.w,
+				capsuleTop.x, capsuleTop.y, capsuleTop.z, capsuleTop.w, capsuleBottom.x, capsuleBottom.y, capsuleBottom.z, capsuleBottom.w);
+		if (capsuleShadowReaches(vPositionW.x, vPositionW.y, vPositionW.z, capsuleShadowSky.x, capsuleShadowSky.y, capsuleShadowSky.z,
+				capsuleShadowCones.z, capsuleShadowCones.w, capsuleTop.x, capsuleTop.y, capsuleTop.z, capsuleTop.w,
+				capsuleBottom.x, capsuleBottom.y, capsuleBottom.z, capsuleBottom.w) > 0.0)
+			capsuleShadowSkyLeft *= 1.0 - capsuleShadowOcclusion(vPositionW.x, vPositionW.y, vPositionW.z,
+				capsuleShadowSky.x, capsuleShadowSky.y, capsuleShadowSky.z, capsuleShadowSky.w,
+				capsuleTop.x, capsuleTop.y, capsuleTop.z, capsuleTop.w, capsuleBottom.x, capsuleBottom.y, capsuleBottom.z, capsuleBottom.w);
 	}
 	color.rgb *= capsuleShadowVisibility(1.0 - capsuleShadowDirectLeft, 1.0 - capsuleShadowSkyLeft, dot(normalW, capsuleShadowDirect.xyz),
 		capsuleShadowStrength.x, capsuleShadowStrength.y, capsuleShadowStrength.z);
@@ -160,7 +188,7 @@ export function capsuleShadowPlugin(BABYLON, material, uniformsFor) {
 			};
 		}
 		getCustomCode(shaderType) {
-			return shaderType === "fragment" ? { CUSTOM_FRAGMENT_DEFINITIONS: CAPSULE_SHADOW_FUNCTIONS, CUSTOM_FRAGMENT_BEFORE_FOG: APPLY } : null;
+			return shaderType === "fragment" ? { CUSTOM_FRAGMENT_DEFINITIONS: CAPSULE_SHADOW_FUNCTIONS, CUSTOM_FRAGMENT_BEFORE_FOG: CAPSULE_SHADOW_APPLY } : null;
 		}
 		bindForSubMesh(uniformBuffer, scene, engine, subMesh) {
 			const uniforms = uniformsFor(subMesh.getMesh());
@@ -175,6 +203,7 @@ export function capsuleShadowPlugin(BABYLON, material, uniformsFor) {
 			uniformBuffer.updateFloat4("capsuleShadowDirect", ...uniforms.direct);
 			uniformBuffer.updateFloat4("capsuleShadowSky", ...uniforms.sky);
 			uniformBuffer.updateFloat4("capsuleShadowStrength", ...uniforms.strength);
+			uniformBuffer.updateFloat4("capsuleShadowCones", ...uniforms.cones);
 			uniformBuffer.updateFloat("capsuleShadowCount", uniforms.count);
 		}
 	}
