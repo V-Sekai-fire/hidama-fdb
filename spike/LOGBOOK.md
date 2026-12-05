@@ -568,11 +568,15 @@ Every run held the desk lock.
   (four to eight client processes of 120 threads each); one client process ran 9,939 snapshot-shaped
   transactions/s.
 
-**Result.** No player fits a zone at the 64 Hz tick: the loop waits on one FDB snapshot per awake cube
-per tick, one FDB transaction per accepted STATE and one fenced tick commit, and the wait spins on the
-level-triggered UDP socket. For 3,134,320 held entities: no node count at 64 Hz; 313,432 one-core nodes
-at a 15 Hz tick; 48,974 with FDB off the tick path (FlowRV alone). As the engine uses FDB today, the
-space needs 47.0M STATE commits/s: 8,028 times the lab's STATE-shaped ceiling and 117.5 times one
-logical database's 400K. Gaps named: no avatar
-pose relay, no interest management (all-to-all feed), one datagram slot each way, 256 bodies per zone.
-Step 10 measures again on the one engine.
+**Result.** No player fits a zone at the 64 Hz tick. The tick is bound by its serial FDB waits: the
+loop waits, one after another, on one FDB snapshot per awake cube per tick, one FDB transaction per
+accepted STATE and one fenced tick commit, and the wait spins on the level-triggered UDP socket. These
+waits are 90–97 % of a loaded tick and FlowRV is 3–10 %; of the 3.69 ms per held entity-tick, 0.175 ms
+is FlowRV and 3.52 ms is FDB. By Amdahl's law no core count speeds a zone up by more than 1.03–1.11
+times, as the two-core runs show; the process-per-island speedup measured at rest does not carry over
+to loaded islands. For 3,134,320 held entities, serial-FDB-bound (current engine): no node count at
+64 Hz and 313,432 one-core nodes at a 15 Hz tick. With the serial fraction removed (the Flow-pipelined
+target, FlowRV alone): 48,974. As the engine uses FDB today, the space needs 47.0M STATE commits/s:
+8,028 times the lab's STATE-shaped ceiling and 117.5 times one logical database's 400K. Gaps named: no
+avatar pose relay, no interest management (all-to-all feed), one datagram slot each way, 256 bodies per
+zone. Step 10 measures again on the one engine.
