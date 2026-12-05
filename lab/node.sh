@@ -63,6 +63,13 @@ sandbox=(
 	--hostname "node$node"
 )
 
+discovery_urls() { # every netphysd slot's discovery, in slot order, for the page server's front
+	local slot urls=()
+	for slot in "${!LAB_NETPHYSD_NODES[@]}"; do urls+=("http://127.0.0.1:$(lab_hash_port "$slot")"); done
+	local IFS=,
+	echo "${urls[*]}"
+}
+
 slot_data() { # a slot's data dir: node N's own slot keeps node<N>/netphysd, an extra slot gets its own
 	local home="${LAB_NETPHYSD_NODES[$1]}"
 	if [ "$1" = "$home" ]; then echo "$LAB_STATE/node$home/netphysd"; else echo "$LAB_STATE/node$home/netphysd-$1"; fi
@@ -134,7 +141,7 @@ page) # Node from pixi links the desk's glibc, so this role alone also sees /usr
 		--ro-bind "$LAB_STATE/page" /page \
 		--ro-bind "$LAB_STATE/bin" /lab/bin --ro-bind "$LAB_NODE_ENV" "$LAB_NODE_ENV" \
 		--tmpfs /data --chdir /page -- \
-		"$LAB_NODE_ENV/bin/node" /lab/bin/serve.mjs /page 127.0.0.1 "$LAB_PAGE_PORT"
+		"$LAB_NODE_ENV/bin/node" /lab/bin/serve.mjs /page 127.0.0.1 "$LAB_PAGE_PORT" "$(discovery_urls)"
 	;;
 fdbcli | seed | observe | wtclient)
 	data="$LAB_STATE/tools"
