@@ -11,7 +11,7 @@
 #   up [N...]             start the nodes (configure and seed a fresh cluster once); N revives one node
 #   grow                  evolve a running one-node cluster into three nodes, with no wipe
 #   fresh-space           clear this lab's zones on the running cluster, reseed them, derive the ghost ring
-#   fdb-ladder | probe    the FDB-only kill ladder with recovery times | one status line
+#   fdb-ladder | probe | wait-healthy [s]   the FDB-only kill ladder | one status line | wait for tolerance 1
 #   down | wipe --yes     stop every lab unit | and delete the lab's cluster data
 #   kill N | freeze N | thaw N    SIGKILL, freeze or thaw every process of node N at once
 #   status | owners | seed | fdbcli ARGS... | page <dir> | check-offline | observe ARGS... | proof ARGS...
@@ -417,6 +417,7 @@ up) up "$@" ;;
 grow) grow ;;
 fresh-space) fresh_space ;;
 fdb-ladder) fdb_ladder ;;
+wait-healthy) wait_for "tolerance 1" "${1:-300}" is_tolerant ;;
 probe) fdb_probe ;;
 down) down ;;
 wipe) wipe "$@" ;;
