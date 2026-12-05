@@ -128,28 +128,70 @@ test("one node going quiet gaps only its own islands", async () => {
 	assert.deepEqual(gaps.zonesInGap(500), [MIDDLE_ZONE]);
 });
 
-test("a lower epoch is a fenced node's: it neither takes the island nor keeps it out of a gap", async () => {
+test("a fenced node's lower epoch neither takes the island nor keeps it out of a gap", async () => {
 	const gaps = await gapsOf();
 	gaps.receive(beat(ZONE, 4, 2), 0);
 	const accepted = [];
-	everyPeriod(PERIOD_MS, 500, (timeMs) => accepted.push(gaps.receive(beat(ZONE, 3, 1), timeMs)));
-	assert.deepEqual(accepted, [false, false, false, false]);
+	// Node 3 lost the island's lease, and stops beating once it learns so.
+	everyPeriod(PERIOD_MS, 375, (timeMs) => accepted.push(gaps.receive(beat(ZONE, 3, 1), timeMs)));
+	assert.deepEqual(accepted, [false, false, false]);
 	assert.equal(gaps.inGap(ZONE, 500), true);
 	assert.equal(gaps.receive(beat(ZONE, 3, 1), 2000), false, "one stale heartbeat in a gap took the island");
 	const island = gaps.report(2000)[ZONE];
-	assert.deepEqual([island.owner, island.epoch, island.fenced, island.inGap], ["4", "2", 5, true]);
+	assert.deepEqual([island.owner, island.epoch, island.fenced, island.inGap], ["4", "2", 4, true]);
 });
 
-test("lower epochs that keep coming through a whole gap mean the epochs started again, and take the island", async () => {
+test("a fenced node that keeps beating never takes an island whose node keeps beating for it", async () => {
+	const gaps = await gapsOf();
+	const arrivals = [];
+	everyPeriod(0, 2000, (timeMs) => arrivals.push([timeMs, beat(ZONE, 4, 2)], [timeMs, beat(ZONE, 3, 1)]));
+	play(gaps, arrivals, 2000, () => {});
+	const island = gaps.report(2000)[ZONE];
+	assert.deepEqual([island.owner, island.epoch, island.heartbeats, island.fenced], ["4", "2", 17, 17]);
+});
+
+test("lower epochs from another node that keep coming for 375 ms mean the epochs started again, and take the island", async () => {
 	const gaps = await gapsOf();
 	gaps.receive(beat(ZONE, 3, 7), 0);
-	// A new cluster: the same node is back at epoch 1, and its heartbeats keep coming.
+	// A new cluster, where node 4 hosts the island at epoch 1, and its heartbeats keep coming.
 	const accepted = [];
-	everyPeriod(1000, 1375, (timeMs) => accepted.push(gaps.receive(beat(ZONE, 3, 1), timeMs)));
+	everyPeriod(1000, 1375, (timeMs) => accepted.push(gaps.receive(beat(ZONE, 4, 1), timeMs)));
 	assert.deepEqual(accepted, [false, false, false, true]);
 	assert.equal(gaps.inGap(ZONE, 1375), false);
-	assert.equal(gaps.report(1375)[ZONE].epoch, "1");
-	assert.equal(gaps.receive(beat(ZONE, 4, 2), 1400), true);
+	assert.deepEqual([gaps.report(1375)[ZONE].owner, gaps.report(1375)[ZONE].epoch], ["4", "1"]);
+	assert.equal(gaps.receive(beat(ZONE, 5, 2), 1400), true);
+});
+
+test("a node's own lower epoch means its epochs started again: every island it hosts takes it at once", async () => {
+	const gaps = await gapsOf();
+	gaps.receive(beat(ZONE, 3, 7), 0);
+	gaps.receive(beat(MIDDLE_ZONE, 3, 7), 0);
+	// A new cluster: node 3 is back at epoch 1 with both islands.
+	const arrivals = [];
+	everyPeriod(1000, 2000, (timeMs) => arrivals.push([timeMs, beat(ZONE, 3, 1)], [timeMs, beat(MIDDLE_ZONE, 3, 1)]));
+	play(gaps, arrivals, 2000, (timeMs) => {
+		if (timeMs >= 1000) assert.deepEqual(gaps.zonesInGap(timeMs), [], `gap at ${timeMs} ms`);
+	});
+	const report = gaps.report(2000);
+	for (const zone of [ZONE, MIDDLE_ZONE]) {
+		assert.deepEqual([report[zone].owner, report[zone].epoch, report[zone].heartbeats, report[zone].fenced], ["3", "1", 10, 0], `island ${zone}`);
+	}
+	assert.equal(gaps.receive(beat(MIDDLE_ZONE, 4, 2), 2010), true, "the old epoch 7 still fenced a takeover at epoch 2");
+});
+
+test("after the epochs start again, an island another node now hosts leaves a node that still beats for its other islands", async () => {
+	const gaps = await gapsOf();
+	gaps.receive(beat(ZONE, 3, 7), 0);
+	gaps.receive(beat(MIDDLE_ZONE, 3, 7), 0);
+	// A new cluster: node 3 hosts only the first island, and node 4 the middle one.
+	const accepted = [];
+	everyPeriod(1000, 2000, (timeMs) => {
+		gaps.receive(beat(ZONE, 3, 1), timeMs);
+		accepted.push(gaps.receive(beat(MIDDLE_ZONE, 4, 1), timeMs));
+	});
+	assert.deepEqual(accepted.slice(0, 5), [false, false, false, true, true]);
+	const island = gaps.report(2000)[MIDDLE_ZONE];
+	assert.deepEqual([island.owner, island.epoch, island.fenced, island.inGap], ["4", "1", 3, false]);
 });
 
 test("a higher epoch takes the island over at once and ends its gap", async () => {
